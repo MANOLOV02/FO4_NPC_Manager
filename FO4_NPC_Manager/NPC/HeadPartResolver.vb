@@ -34,7 +34,13 @@ Public Module HeadPartResolver
     ''' Type 0 Misc: should only appear as extras inside each main HDPT's HNAM; freestanding top-level
     ''' type=0 entries (rare/undocumented in vanilla) are preserved as additive to avoid data loss.
     ''' RACE.HeadParts per gender: Head Part\HEAD (con su propio INDX), declarado en la interfaz de cada
-    ''' juego con su propia colección — RaceFO4.MaleHeadParts/FemaleHeadParts, RaceSSE.HeadParts/HeadParts2.</summary>
+    ''' juego con su propia colección — RaceFO4.MaleHeadParts/FemaleHeadParts, RaceSSE.HeadParts/HeadParts2.
+    ''' <para><b>Ola SSE S5 F5.4 (D-S5-6, decided 15-nov-2026 «Corregir todo, como el juego»): ONE list for the view, the FaceGen bake, the
+    ''' preset and the pickers.</b> In Skyrim SE (the session's game, Canon.CanonBridge.SessionGame) this returns the ROOTS of
+    ''' <see cref="SseEngineHeadParts"/> - the parts of the first level, of the NPC and of the race, in the list's order, with the law of the
+    ''' unique types (a race scar enters next to the NPC's; an extra of a unique type already taken does not) - and
+    ''' <see cref="EnumerateHdptChain"/> expands them into exactly that list. Fallout 4 keeps <see cref="MergeHeadPartsByType"/> (the law
+    ''' above, today's: D-S5-6 is SkyrimSE.exe's law).</para></summary>
     ''' <param name="res">LA SEDE de resolución de head parts (<see cref="ResolucionDeHeadParts"/>), que
     ''' trae el orden de carga Y los borradores. ⛔ Es OBLIGATORIA y reemplazó al par
     ''' <c>pluginManager + Optional parseHdpt</c>: con el delegado opcional, un llamador que se olvidaba
@@ -47,6 +53,21 @@ Public Module HeadPartResolver
                                                    npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
                                                    res As ResolucionDeHeadParts,
                                                    Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing) As List(Of UInteger)
+        If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
+        If SessionIsSkyrimSe() Then
+            Return SseEngineHeadParts(raceFormID, isFemale, npcHeadPartFormIDs, res, parseRace).Where(Function(e) e.Parent = 0UI).Select(Function(e) e.FormID).ToList()
+        End If
+        Return MergeHeadPartsByType(raceFormID, isFemale, npcHeadPartFormIDs, res, parseRace)
+    End Function
+
+    ''' <summary>The law by type (Fallout 4's, and both games' before S5 F5.4): Canon.ResolverPartesDeCabeza over the sources [race, NPC] - see
+    ''' MergeHeadPartsWithRaceDefaults' first paragraph. Called for Fallout 4 by MergeHeadPartsWithRaceDefaults and, with the Skyrim SE data, by
+    ''' the membership control of CierreEnLoteNpcGate --mode headpart-list (the law of today, r2 rev-30).</summary>
+    Public Function MergeHeadPartsByType(raceFormID As UInteger,
+                                         isFemale As Boolean,
+                                         npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
+                                         res As ResolucionDeHeadParts,
+                                         Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing) As List(Of UInteger)
         If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
         Dim safeNpcParts As IReadOnlyList(Of UInteger) = If(npcHeadPartFormIDs, CType(New List(Of UInteger)(), IReadOnlyList(Of UInteger)))
         If raceFormID = 0UI Then Return safeNpcParts.ToList()
@@ -67,6 +88,246 @@ Public Module HeadPartResolver
             ' La resolución va por la SEDE: así el render, el bake, el guardado y el picker ven lo mismo,
             ' incluidos los borradores. Antes esto era un lambda local que iba derecho al PluginManager.
             Return Canon.ResolverPartesDeCabeza(fuentes, AddressOf res.Hdpt)
+    End Function
+
+    ''' <summary>One entry of <see cref="SseEngineHeadParts"/>: the head part, the part whose HNAM brought it (0 = an NPC or race root), its
+    ''' type as the law tests it (<c>[hdpt+0x6C]</c>, the record's PNAM: <c>TipoDeParte</c>), its EFFECTIVE type (the app's colour rule,
+    ''' <see cref="ResolveEffectivePartType"/>: a Misc reached by an HNAM takes its parent's; S5 F5.4) and its position in the list.</summary>
+    Public Structure SseEngineHeadPart
+        Public FormID As UInteger
+        Public Parent As UInteger
+        Public Type As Integer
+        Public EffectiveType As Integer
+        Public Position As Integer
+    End Structure
+
+    ''' <summary>The session's game is Skyrim SE (Canon.CanonBridge.SessionGame: the game every record of the session is read with) - the
+    ''' one test of which head-part law runs (S5 F5.4).</summary>
+    Friend Function SessionIsSkyrimSe() As Boolean
+        Return Canon.CanonBridge.SessionGame() = Canon.WbGame.Skyrim
+    End Function
+
+    ''' <summary>The head-part types the InitItem keeps once (<c>0x140390A50</c>: 1-4 and 6 - Face, Eyes, Hair, FacialHair, Eyebrows; Misc 0
+    ''' and Scar 5 repeat).</summary>
+    Private ReadOnly SseUniqueHeadPartTypes As New HashSet(Of Integer) From {1, 2, 3, 4, 6}
+
+    ''' <summary>S5 F2.1 (A3, F0.1; verifier tanda 2 T2-1): THE NPC's head-part list as Skyrim SE's InitItem builds it - the one seat of a head
+    ''' part's POSITION (ActorAssembly.HeadPart; r2 rev-30). TESNPC InitItem (vtable 0x14185EC20 slot 19, 0x1403C1570, 0x1403C1C4B..1CA8):
+    ''' 0x1403C39C0 builds the list, 0x1403C5850 empties [npc+0x238] / [npc+0x240], 0x1403C5960 copies the list there in order; Load3D's face
+    ''' without a FaceGen NIF (0x1403E7D10 -&gt; 0x140432B90, 0x140432BEF..C26) hangs the parts in that order.
+    ''' <list type="number">
+    ''' <item>The NPC's parts in order (0x1403CA2E0): each h is added unless it is already there (identity) or its type [h+0x6C] is already
+    ''' marked and unique (0x140390A50); its type is marked (0x1403CA3EF..3FD) and its extra parts (BGSHeadPart +0x70 / count +0x80, loaded
+    ''' by 0x140390280, 0x14039058A..5FD) follow in PREORDER with the same rule (0x1403CB8B0, recursive 0x1403CB9AB).</item>
+    ''' <item>Then the race's parts for the sex ([race+0x4A8 + 8 sex]+0xC0, 0x1403C3A07..3A4F; the RACE's Head Data, CanonInterpretacion.HeadPartsDe):
+    ''' each one whose type is missing or not unique, followed by its extras (0x1403C3B30..B39 -&gt; 0x1403CA1B0 -&gt; 0x1403CB8B0).</item>
+    ''' </list>
+    ''' A FormID that resolves to no head part (res.Hdpt Nothing) is not in the engine's arrays (a pointer it never had): skipped. The NPC's
+    ''' parts are the caller's (the NPC's PNAM, or the template's when it takes the traits from one: the state the preview holds).
+    ''' <para>THE common seat since S5 F5.4 (D-S5-6): MergeHeadPartsWithRaceDefaults returns its roots and EnumerateHdptChain its list, for the
+    ''' view, the bake, the preset and the pickers. Its membership = the law of today's (MergeHeadPartsByType + HnamChainBreadthFirst) in the
+    ''' 4,587 NPCs of the installed load order (F0.1b; CierreEnLoteNpcGate --mode headpart-list holds it).</para></summary>
+    Public Function SseEngineHeadParts(raceFormID As UInteger,
+                                       isFemale As Boolean,
+                                       npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
+                                       res As ResolucionDeHeadParts,
+                                       Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing) As List(Of SseEngineHeadPart)
+        If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
+        Dim delNpc As IReadOnlyList(Of UInteger) = If(npcHeadPartFormIDs, CType(New List(Of UInteger)(), IReadOnlyList(Of UInteger)))
+        Return SseInitItemList(delNpc, RaceHeadParts(raceFormID, isFemale, res, parseRace), res)
+    End Function
+
+    ''' <summary>THE walk of the InitItem (0x1403CA2E0 / 0x1403CB8B0; the race 0x1403C3A07..3A4F / 0x1403C3B30..B39; the unique types
+    ''' 0x140390A50): <paramref name="npcParts"/> in order, each one unless already there (identity) or of a unique type already marked,
+    ''' its type marked and its extras after it in preorder with the same rule; then <paramref name="raceParts"/> the same way (the race
+    ''' loop's tests - already there, type missing or not unique - are the visit's). SseEngineHeadParts calls it with the NPC's and the race's
+    ''' parts; EnumerateHdptChain with roots it already returned (no race): the roots of a list replay that list exactly, because a part the
+    ''' visit rejects changes nothing. A FormID that resolves to no head part (res.Hdpt Nothing) is skipped. Then each entry's effective
+    ''' type (AssignEffectiveTypes).</summary>
+    Private Function SseInitItemList(npcParts As IEnumerable(Of UInteger), raceParts As IEnumerable(Of UInteger),
+                                     res As ResolucionDeHeadParts) As List(Of SseEngineHeadPart)
+        Dim salida As New List(Of SseEngineHeadPart)
+        Dim vistos As New HashSet(Of UInteger)
+        Dim tipos As New HashSet(Of Integer)
+        Dim visitar As Action(Of UInteger, UInteger) = Nothing
+        visitar = Sub(fid As UInteger, padre As UInteger)
+                      If fid = 0UI Then Return
+                      Dim h = res.Hdpt(fid)
+                      If h Is Nothing Then Return
+                      Dim t = h.TipoDeParte()
+                      If vistos.Contains(fid) Then Return
+                      Dim reglaDeTipo = True
+#If DEBUG Then
+                      ' CierreEnLoteNpcGate --mode headpart-list [headpart-list] directed mutants (S5 F5.4): an extra of a unique type already
+                      ' taken enters (today's HNAM walk); a part added by hand (a draft of the sede) skips the rule of the types.
+                      If padre <> 0UI AndAlso NpcGateMutant.Activo("hp-extra-unique-added") Then reglaDeTipo = False
+                      If Borradores.EsFormIdDeBorrador(fid) AndAlso NpcGateMutant.Activo("hp-manual-bypass") Then reglaDeTipo = False
+#End If
+                      If reglaDeTipo AndAlso SseUniqueHeadPartTypes.Contains(t) AndAlso tipos.Contains(t) Then Return
+                      vistos.Add(fid) : tipos.Add(t)
+                      salida.Add(New SseEngineHeadPart With {.FormID = fid, .Parent = padre, .Type = t, .Position = salida.Count})
+#If DEBUG Then
+                      ' CierreEnLoteNpcGate --mode headpart-list directed mutant: the extras appended after every root, not in preorder.
+                      If NpcGateMutant.Activo("headpart-extras-last") Then Return
+#End If
+                      For Each e In h.PartesExtra()
+                          visitar(e, fid)
+                      Next
+                  End Sub
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode headpart-list directed mutant: the PNAM's order without the expansion (roots only, the race after).
+        If NpcGateMutant.Activo("headpart-pnam-order") Then
+            Dim soloRaices As New List(Of SseEngineHeadPart)
+            For Each fid In npcParts.Concat(raceParts)
+                If fid = 0UI OrElse res.Hdpt(fid) Is Nothing OrElse soloRaices.Any(Function(x) x.FormID = fid) Then Continue For
+                soloRaices.Add(New SseEngineHeadPart With {.FormID = fid, .Type = res.Hdpt(fid).TipoDeParte(), .Position = soloRaices.Count})
+            Next
+            AssignEffectiveTypes(soloRaices, res)
+            Return soloRaices
+        End If
+#End If
+        For Each fid In npcParts
+            visitar(fid, 0UI)
+        Next
+        For Each fid In raceParts
+#If DEBUG Then
+            ' CierreEnLoteNpcGate --mode headpart-list [headpart-list] directed mutant (S5 F5.4): today's rule for the race's scar - the NPC's
+            ' type 5 slot wins entire (Canon.ResolverPartesDeCabeza), so the race's scar is dropped when the NPC has one.
+            If NpcGateMutant.Activo("hp-race-scar-dropped") AndAlso tipos.Contains(5) AndAlso res.Hdpt(fid) IsNot Nothing AndAlso
+               res.Hdpt(fid).TipoDeParte() = 5 Then Continue For
+#End If
+            visitar(fid, 0UI)
+        Next
+#If DEBUG Then
+        If NpcGateMutant.Activo("headpart-extras-last") Then
+            ' the extras of every listed part, after the roots, in the parts' order (the mutant's second half)
+            Dim raices = salida.ToList()
+            For Each r In raices
+                Dim pila As New Stack(Of UInteger)
+                Dim h = res.Hdpt(r.FormID)
+                For Each e In h.PartesExtra().AsEnumerable().Reverse() : pila.Push(e) : Next
+                While pila.Count > 0
+                    Dim e = pila.Pop()
+                    Dim he = res.Hdpt(e)
+                    If e = 0UI OrElse he Is Nothing OrElse vistos.Contains(e) Then Continue While
+                    Dim te = he.TipoDeParte()
+                    If SseUniqueHeadPartTypes.Contains(te) AndAlso tipos.Contains(te) Then Continue While
+                    vistos.Add(e) : tipos.Add(te)
+                    salida.Add(New SseEngineHeadPart With {.FormID = e, .Parent = r.FormID, .Type = te, .Position = salida.Count})
+                    For Each e2 In he.PartesExtra().AsEnumerable().Reverse() : pila.Push(e2) : Next
+                End While
+            Next
+        End If
+#End If
+        AssignEffectiveTypes(salida, res)
+        Return salida
+    End Function
+
+    ''' <summary>Each entry's effective type (the app's colour rule, the one of the Fallout 4 walk, ResolveEffectivePartType): a root's own
+    ''' type, or a Misc root's promotion when another root lists it in its HNAM (BuildMiscToParentEffective over the list's roots); an
+    ''' extra's own type, or for a Misc the type its parent hands down (the parent's effective type when it is not 0, else what the parent
+    ''' itself inherited). The list is in preorder: a parent comes before its extras.</summary>
+    Private Sub AssignEffectiveTypes(lista As List(Of SseEngineHeadPart), res As ResolucionDeHeadParts)
+        Dim misc = BuildMiscToParentEffective(lista.Where(Function(e) e.Parent = 0UI).Select(Function(e) e.FormID).ToList(), res)
+        Dim hereda As New Dictionary(Of UInteger, Integer)
+        For i = 0 To lista.Count - 1
+            Dim e = lista(i)
+            Dim delPadre = -1
+            If e.Parent <> 0UI AndAlso Not hereda.TryGetValue(e.Parent, delPadre) Then delPadre = -1
+            e.EffectiveType = ResolveEffectivePartType(e.Type, delPadre, e.FormID, misc)
+            lista(i) = e
+            hereda(e.FormID) = If(e.EffectiveType <> 0, e.EffectiveType, delPadre)
+        Next
+    End Sub
+
+    ''' <summary>S5 F5.4 (P-S5-7, decided 15-nov-2026 «orden del Creation Kit»): THE order in which the Skyrim SE FaceGen bake writes the shapes
+    ''' of <paramref name="map"/> (BakeShapeMap): the head part's position in the list, DESCENDING - the CK writes the inverse of the expanded
+    ''' list (3,562 / 3,579 FaceGeom of the archives, s5_propuesta F0.3) and the game hangs the NIF's children from the last to the first
+    ''' (SkyrimSE.exe 0x1403C31BB..31C7, 0x1403C329F..32A8: firstAvail = 1 on an empty node appends), so it draws them in the list's order, as the view.
+    ''' FaceGenBuilder's loop calls it in Skyrim SE (through BakeShapeOrder); Fallout 4 keeps its order by (type, EditorID).
+    ''' CierreEnLoteNpcGate --mode bake-order runs it against the CK's NIFs without baking.</summary>
+    Public Function SseBakeShapeOrder(map As IEnumerable(Of KeyValuePair(Of String, HdptChainEntry))) As List(Of KeyValuePair(Of String, HdptChainEntry))
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode bake-order [bake-order] directed mutant: the order of before S5 F5.4, by (type, EditorID).
+        If NpcGateMutant.Activo("hp-bake-order-type") Then Return OrderByTypeAndEditorId(map)
+#End If
+        Return map.OrderByDescending(Function(p) p.Value.Position).ToList()
+    End Function
+
+    ''' <summary>S5 F5.4: THE order in which the FaceGen bake writes the shapes of <paramref name="map"/> (BakeShapeMap) - the one seat
+    ''' FaceGenBuilder's loop and the CLI's --shapeorder call. Skyrim SE (the session's game, the same test as the list's law):
+    ''' SseBakeShapeOrder (P-S5-7); Fallout 4: by (type, EditorID), as before (its order was neither measured nor decided in S5).</summary>
+    Public Function BakeShapeOrder(map As IEnumerable(Of KeyValuePair(Of String, HdptChainEntry))) As List(Of KeyValuePair(Of String, HdptChainEntry))
+        If SessionIsSkyrimSe() Then Return SseBakeShapeOrder(map)
+        Return OrderByTypeAndEditorId(map)
+    End Function
+
+    ''' <summary>The bake's order by (the head part's type, its EditorID): Fallout 4's, and Skyrim SE's before S5 F5.4.</summary>
+    Private Function OrderByTypeAndEditorId(map As IEnumerable(Of KeyValuePair(Of String, HdptChainEntry))) As List(Of KeyValuePair(Of String, HdptChainEntry))
+        Return map.OrderBy(Function(p) p.Value.Hdpt.TipoDeParte()).ThenBy(Function(p) p.Key).ToList()
+    End Function
+
+    ''' <summary>THE map of what the FaceGen bake may write (FaceGenBuilder.BuildAllowedShapeMap, CierreEnLoteNpcGate --mode bake-order): the
+    ''' list of the one seat (MergeHeadPartsWithRaceDefaults, then EnumerateHdptChain), by EditorID (case-insensitive; the first entry wins a
+    ''' collision; a part without EditorID is not written).</summary>
+    Public Function BakeShapeMap(raceFormID As UInteger, isFemale As Boolean, npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
+                                 res As ResolucionDeHeadParts) As Dictionary(Of String, HdptChainEntry)
+        Dim allowed As New Dictionary(Of String, HdptChainEntry)(StringComparer.OrdinalIgnoreCase)
+        Dim roots = MergeHeadPartsWithRaceDefaults(raceFormID, isFemale, npcHeadPartFormIDs, res)
+        For Each entry In EnumerateHdptChain(roots, res)
+            If String.IsNullOrEmpty(entry.Hdpt.EditorID) Then Continue For
+            If Not allowed.ContainsKey(entry.Hdpt.EditorID) Then allowed(entry.Hdpt.EditorID) = entry
+        Next
+        Return allowed
+    End Function
+
+    ''' <summary>S5 F5.4 (P-S5-8, decided 15-nov-2026 «como RaceMenu»): THE head parts a preset takes from an NPC's state
+    ''' (MainForm.BuildPresetFromState: the .jslot of Skyrim SE, Copy / Paste Look), each with its position. Skyrim SE = skee64's SavePreset
+    ''' (PresetInterface.cpp:343-366, :410-417): npc-&gt;headparts in index order - the InitItem's expanded list, SseEngineHeadParts - without
+    ''' the parts flagged Is Extra Part (DATA 0x08, GameForms.h:792 / :806), and `type` = the index in that array (partList.emplace(i, ...),
+    ''' :364 / :414): the Position here, with the extras counted. Fallout 4 (LooksMenu, unchanged): the roots by type (MergeHeadPartsByType)
+    ''' without the 0x08, Position -1.</summary>
+    Public Function PresetHeadParts(raceFormID As UInteger, isFemale As Boolean, npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
+                                    res As ResolucionDeHeadParts,
+                                    Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing) As List(Of (FormID As UInteger, Position As Integer))
+        If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
+        Dim r As New List(Of (FormID As UInteger, Position As Integer))
+        Dim sinFiltro = False
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode preset-list [preset-list] directed mutant: the 0x08 filter dropped.
+        sinFiltro = NpcGateMutant.Activo("preset-keeps-extras")
+#End If
+        Dim lista As IEnumerable(Of (FormID As UInteger, Position As Integer))
+        If SessionIsSkyrimSe() Then
+            lista = SseEngineHeadParts(raceFormID, isFemale, npcHeadPartFormIDs, res, parseRace).Select(Function(e) (e.FormID, e.Position))
+#If DEBUG Then
+            ' CierreEnLoteNpcGate --mode preset-list [preset-list] directed mutant: the list of before S5 F5.4 (the roots by type).
+            If NpcGateMutant.Activo("preset-merged-order") Then
+                lista = MergeHeadPartsByType(raceFormID, isFemale, npcHeadPartFormIDs, res, parseRace).Select(Function(f, i) (f, i))
+            End If
+#End If
+        Else
+            lista = MergeHeadPartsByType(raceFormID, isFemale, npcHeadPartFormIDs, res, parseRace).Select(Function(f) (f, -1))
+        End If
+        For Each e In lista
+            If e.FormID = 0UI Then Continue For
+            ' ⛔ Por la SEDE, sin guarda previa (MainForm.BuildPresetFromState): un head part BORRADOR resuelve aca.
+            Dim hd = res.Hdpt(e.FormID)
+            If hd Is Nothing Then Continue For
+            If hd.FlagsIsExtraPart AndAlso Not sinFiltro Then Continue For
+            r.Add(e)
+        Next
+        Return r
+    End Function
+
+    ''' <summary>The race's head parts for the sex, in the RACE's order (the one rule, CanonInterpretacion.HeadPartsDe); none without a race.</summary>
+    Private Function RaceHeadParts(raceFormID As UInteger, isFemale As Boolean, res As ResolucionDeHeadParts,
+                                   parseRace As Func(Of PluginRecord, Canon.IRace)) As List(Of UInteger)
+        If raceFormID = 0UI Then Return New List(Of UInteger)
+        Dim raceRec = res.Plugins.GetRecord(raceFormID)
+        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return New List(Of UInteger)
+        Dim race = If(parseRace IsNot Nothing, parseRace(raceRec), Canon.CanonRecords.Race(raceRec, res.Plugins))
+        Return Canon.CanonInterpretacion.HeadPartsDe(race, isFemale)
     End Function
 
     ''' <summary>Si <paramref name="hdptFormID"/> es valido para un NPC de <paramref name="raceFormID"/>. Pasa
@@ -420,6 +681,11 @@ Public Module HeadPartResolver
         ''' borradores de sesión —, pero «nadie lo lee» era una afirmación sin censo. El primer intento de <c>Tools\HdptBorradorRenderGate</c> se la comió y
         ''' reportó «la cadena no recorre el borrador» cuando sí lo recorría, con FormID 0.</para></summary>
         Public Property Fid As UInteger
+        ''' <summary>S5 F5.4: the part whose HNAM brought this entry (0 = a root).</summary>
+        Public Property Parent As UInteger
+        ''' <summary>S5 F5.4: the entry's position in Skyrim SE's list (SseEngineHeadParts, the InitItem's: the order the game hangs and the
+        ''' bake writes, SseBakeShapeOrder); -1 in Fallout 4's walk (HnamChainBreadthFirst), which has no position.</summary>
+        Public Property Position As Integer = -1
     End Class
 
     ''' <summary>Expansion BFS de una cadena de HDPT por <c>ExtraPartFormIDs</c> (extras HNAM). Devuelve cada
@@ -430,9 +696,32 @@ Public Module HeadPartResolver
     ''' necesita esta expansion: la malla del padre sola esta incompleta.</para>
     ''' <para>Regla de tipo efectivo (espeja el recorrido del render): un sub-part Misc(0) hereda el tipo efectivo
     ''' del padre que lo alcanzo por HNAM, y un Misc de primer nivel que ADEMAS es extra HNAM de otro root se
-    ''' promueve al tipo de ese padre, asi que el resultado no depende del orden.</para></summary>
+    ''' promueve al tipo de ese padre, asi que el resultado no depende del orden.</para>
+    ''' <para><b>S5 F5.4 (D-S5-6):</b> in Skyrim SE (the session's game) the walk is the InitItem's (SseInitItemList over the roots, in their
+    ''' order): the extras in PREORDER, an extra of a unique type already taken left out with its own extras, each entry with its Parent and
+    ''' its Position; with the roots of MergeHeadPartsWithRaceDefaults it yields exactly SseEngineHeadParts. Fallout 4 keeps this breadth
+    ''' walk (HnamChainBreadthFirst).</para></summary>
     Public Iterator Function EnumerateHdptChain(rootFormIDs As IEnumerable(Of UInteger),
                                                 res As ResolucionDeHeadParts) As IEnumerable(Of HdptChainEntry)
+        If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
+        If rootFormIDs Is Nothing Then Return
+        If SessionIsSkyrimSe() Then
+            For Each e In SseInitItemList(rootFormIDs.ToList(), Enumerable.Empty(Of UInteger)(), res)
+                Yield New HdptChainEntry With {.Hdpt = res.Hdpt(e.FormID), .EffectivePartType = e.EffectiveType, .Fid = e.FormID,
+                                               .Parent = e.Parent, .Position = e.Position}
+            Next
+            Return
+        End If
+        For Each e In HnamChainBreadthFirst(rootFormIDs, res)
+            Yield e
+        Next
+    End Function
+
+    ''' <summary>The HNAM walk by breadth (Fallout 4's, and both games' before S5 F5.4): the roots, then their extras level by level, a part
+    ''' once; the effective type by the shared rule. Called by EnumerateHdptChain in Fallout 4 and, with the Skyrim SE data, by the membership
+    ''' control of CierreEnLoteNpcGate --mode headpart-list (the law of today, r2 rev-30).</summary>
+    Public Iterator Function HnamChainBreadthFirst(rootFormIDs As IEnumerable(Of UInteger),
+                                                   res As ResolucionDeHeadParts) As IEnumerable(Of HdptChainEntry)
         If res Is Nothing Then Throw New ArgumentNullException(NameOf(res), SinSede)
         If rootFormIDs Is Nothing Then Return
         Dim roots = rootFormIDs.Where(Function(f) f <> 0UI).ToList()
@@ -442,9 +731,9 @@ Public Module HeadPartResolver
 
         Dim visited As New HashSet(Of UInteger)
         ' Queue of (FormID, parent effective type). Roots carry parentEff = -1.
-        Dim queue As New Queue(Of (Fid As UInteger, ParentEff As Integer))
+        Dim queue As New Queue(Of (Fid As UInteger, ParentEff As Integer, Parent As UInteger))
         For Each fid In roots
-            queue.Enqueue((fid, -1))
+            queue.Enqueue((fid, -1, 0UI))
         Next
         While queue.Count > 0
             Dim item = queue.Dequeue()
@@ -456,13 +745,13 @@ Public Module HeadPartResolver
             ' Effective type via the shared rule (same one the render walk uses).
             Dim effectiveType = ResolveEffectivePartType(hdpt.TipoDeParte(), item.ParentEff, fid, miscToParentEffective)
 
-            Yield New HdptChainEntry With {.Hdpt = hdpt, .EffectivePartType = effectiveType, .Fid = fid}
+            Yield New HdptChainEntry With {.Hdpt = hdpt, .EffectivePartType = effectiveType, .Fid = fid, .Parent = item.Parent}
 
             ' Children inherit this node's effective type (so a hairline under hair stays Hair).
             Dim childParentEff = If(effectiveType <> 0, effectiveType, item.ParentEff)
             If hdpt.PartesExtra() IsNot Nothing Then
                 For Each extraFid In hdpt.PartesExtra()
-                    If extraFid <> 0UI Then queue.Enqueue((extraFid, childParentEff))
+                    If extraFid <> 0UI Then queue.Enqueue((extraFid, childParentEff, fid))
                 Next
             End If
         End While

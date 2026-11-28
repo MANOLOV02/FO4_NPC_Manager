@@ -474,6 +474,9 @@ Public Class MainForm
         ''' parent name del socket está vacío, equivale al socket.Local respecto al root del
         ''' NIF (semántica engine de connect points sin parent explícito).</summary>
         Public HostSocketGlobalT As Transform_Class
+        ''' <summary>S5 F7h (D-S5-20, out\s5f7g\re_npc_cp\re_npc_cp.md 2.2): the global of the socket's parent node in the host's NIF
+        ''' (the identity when the parent name is empty) - the host-NIF part of P's world (P = host.ChunkToActor x this).</summary>
+        Public HostParentGlobalT As Transform_Class
         ''' <summary>True si el ParentBoneName del socket fue encontrado como NiNode en el
         ''' NIF del host (o si ParentBoneName="" → parent implícito = root del host NIF).
         ''' False = parent name no aparece en el NIF; consumer debe caer al path skeleton
@@ -611,6 +614,15 @@ Public Class MainForm
         ''' dentro del NIF del matched host. Path A: M_mesh = matchedHost.ChunkToActor × ESTE.
         ''' Nothing si el socket vino del skeleton (no aplica Path A).</summary>
         Public ResolvedHostSocketGlobalT As Transform_Class = Nothing
+        ''' <summary>S5 F7h (D-S5-20, re_npc_cp.md 2.2): HostParentGlobalT of the resolved PublisherSocketInfo (Path A: P's world =
+        ''' matchedHost.ChunkToActor x THIS). Nothing when the socket came from the skeleton.</summary>
+        Public ResolvedHostParentGlobalT As Transform_Class = Nothing
+        ''' <summary>S5 F7h (D-S5-20, re_npc_cp.md 2.1 / 2.2): the connect point's parent P the engine hangs this chunk from
+        ''' (0x14186E2AC -&gt; 0x14186E170: P by name), as EnsureChunkToActor resolved it - its world in the app's frame, its name in the
+        ''' actor's skeleton, and the socket M_mesh was built with (the point, 0x14186E2BD..312). Nothing = not computed / no ChunkToActor.</summary>
+        Public ConnectPointParentWorld As Transform_Class = Nothing
+        Public ConnectPointParentName As String = Nothing
+        Public ConnectPointSocket As BSConnectPointReader.ConnectPointInfo = Nothing
         ''' <summary>True si el ParentBoneName del socket fue encontrado como NiNode en el NIF
         ''' del matched host (o si el parent era vacío y se interpretó como root del host NIF).
         ''' False = consumer debe caer al path skeleton fallback en lugar de Path A.</summary>
@@ -763,6 +775,12 @@ Public Class MainForm
 
     Friend Class PreviewResolutionResult
         Public ReadOnly Shapes As New List(Of IRenderableShape)
+        ''' <summary>Every NIF the collector loaded for the preview, also one that gives no shape (S5 X16: the preview lists the shapes
+        ''' its loader leaves out - RenderRequest.SourceNifs -, as with the pieces that do give shapes).</summary>
+        Public ReadOnly SourceNifs As New List(Of Nifcontent_Class_Manolo)
+        ''' <summary>S5 F2.1: each drawn head part's position in its list, by HDPT FormID (NpcMeshCollector.HeadPartPositionsOf), read by the
+        ''' writer of IRenderableShape.ActorAssembly (NpcRenderHost.ApplyRenderToggleVisibility).</summary>
+        Public ReadOnly HeadPartPositions As New Dictionary(Of UInteger, Integer)
         Public SkeletonKey As String = ""
         Public ReadOnly Warnings As New List(Of String)
         ''' <summary>Shape reference -> mesh dictionary key path (for TRI file lookup).</summary>
@@ -6625,13 +6643,11 @@ Public Class MainForm
     End Sub
 
     Private Sub ButtonLightRig_Click(sender As Object, e As EventArgs) Handles ButtonLightRig.Click
-        ' AllowHiddenSegments = False: el render de NPC Manager DEPENDE de la oclusion por segmento
-        ' (swap de Pip-Boy 60/160, ocultado de head parts) y por eso Program.vb fuerza
-        ' Setting_DrawHiddenSegments = False al arrancar. El dialogo compartido no puede dejar tocarlo:
-        ' con False la casilla no se muestra y el valor no se escribe. Es el UNICO ajuste app-aware.
+        ' S5 F4.6 (D-S5-3): la casilla "Render hidden segments" esta habilitada tambien aca; su default (apagada) lo declara Program.vb.
         ' Using: ShowDialog NO dispone el form. Sin esto, cada apertura del dialogo compartido filtra
         ' los handles de una pestana entera de NUD, sliders y swatches; el Finally solo saca handlers.
-        Using form As New LightRigForm With {.AllowHiddenSegments = False}
+        ' rev-98: NPC Manager's main view is the composite one (the actor's pieces): the dialog's box is that class's.
+        Using form As New LightRigForm(HiddenSegmentsView.Composite)
             AddHandler form.LightsChanged, AddressOf OnLightRigChanged
             AddHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
             Try
@@ -6880,6 +6896,9 @@ Public Class MainForm
                                                                     FinalizeRenderCamera(capturedHost)
                                                                 End Sub
 
+        ' S5 F7i: the actor's assembly before the meshes are built - every decision the library fixes when it builds or extracts a mesh reads it
+        ' (NpcRenderHost.EscribirEnsamblajeAntesDeCargar; ApplyRenderToggleVisibility, after the load, only moves an entry with the toggles).
+        host.EscribirEnsamblajeAntesDeCargar(renderData)
         host.PreviewCtl.RenderShapes(request)
         Logger.LogLazy(Function() $"[PERF-R] RenderShapes (GL submit) done @ {_swR.ElapsedMilliseconds}ms")
 
@@ -7067,8 +7086,8 @@ Public Class MainForm
         ' dinámicamente del SkeletonDictionary (case-insensitive match contra "pipboy"). Sin
         ' hardcoding: razas distintas (Ghoul, Child, Synth) pueden traer otro nombre o ninguno.
         _mountingResolver.ApplyPipboySyntheticSkin(renderData, inst)
-        ' SSE: rigid biped items (shield slot 39, etc.) anchored to their Prn-named skeleton node.
-        _mountingResolver.ApplyPrnRigidAttach(renderData, inst)
+        ' S5 F2 P2 (L2): every whole model of the actor hung by its Prn, both games (the Pip-Boy keeps its anchor, above).
+        _mountingResolver.ApplyWholeMount(renderData, inst)
 
         Dim basePose = _morphPoseResolver.BuildMergedNpcPose(state, renderData, boneMorphsEnabled, bodyWeightEnabled,
                                           inst, Nothing, nodeTransformsEnabled:=nodeXfEnabled)  ' Nothing = no sculpt → base pose
@@ -7436,6 +7455,16 @@ Public Class MainForm
                 If _cand IsNot Nothing AndAlso _cand.Kind = MeshCandidateKind.Attachment AndAlso _cand.MountSocket IsNot Nothing Then
                     _mountingResolver.EnsureChunkToActor(_cand, _candByOrdinal, renderData, targetSkel, targetWB, ensureVisiting)
                 End If
+                ' S5 F7h (user decision D-S5-20): THE WRITER of the shape's connect point mount for the library (its world bound,
+                ' EngineWorldBound / NodeRestLayer.ConnectPointWorld): P and the point as EnsureChunkToActor resolved them, P named in the
+                ' actor's skeleton so the library reads its world each frame. Nothing for a shape the connect point does not hang.
+                Dim cpMount = If(_cand IsNot Nothing AndAlso _cand.Kind = MeshCandidateKind.Attachment AndAlso _cand.MountSocket IsNot Nothing,
+                                 NpcMountingResolver.ConnectPointMountOf(_cand, socket, targetSkel), Nothing)
+#If DEBUG Then
+                ' CierreEnLoteNpcGate --mode capture [cp-npc-bound] directed mutant: the host does not pass the point (F7g's state).
+                If NpcGateMutant.Activo("cp-mount-not-written") Then cpMount = Nothing
+#End If
+                shape.ConnectPointMount = cpMount
             Catch exJit As Exception
                 Dim shL = shape.ShapeName, msgL = exJit.Message
                 Logger.LogLazy(Function() $"[A_HOST-JIT] shape='{shL}' EXCEPTION: {msgL}")
@@ -8261,6 +8290,7 @@ Public Class MainForm
         Logger.LogLazy(Function() $"[PERF-BRP] meatcap + chunk-mount injection @ {_swBrp.ElapsedMilliseconds}ms")
         Dim request As New RenderRequest With {
             .Shapes = renderData.Shapes,
+            .SourceNifs = renderData.SourceNifs,
             .SkeletonResolver = skelResolver,
             .MorphResolver = morphResolver,
             .BaseGeometryProvider = headBake,
@@ -11341,21 +11371,16 @@ Public Class MainForm
 
         ' HeadParts. state.HeadPartFormIDs only carries explicit NPC.PNAM entries — slots that
         ' the NPC didn't override (Meatcaps for most humans, Teeth/HeadRear sometimes) get filled
-        ' by MergeHeadPartsWithRaceDefaults at render time, NOT before. LooksMenu's SavePreset
-        ' (CharGenInterface.cpp:79-103) reads npc->headParts which is the post-merge runtime list,
-        ' so for the JSON to round-trip we have to call the same merger here. Then filter the
-        ' IsExtraPart (flag 0x08) entries — those are addons (lashes, hairlines, AO meshes) that
-        ' the engine regenerates from each main HDPT's HNAM extras and shouldn't be in the JSON.
-        Dim merged = _meshCollector.MergeHeadPartsWithRaceDefaults(state)
-        For Each fid In merged
-            If fid = 0UI Then Continue For
-            ' ⛔ Por la SEDE, sin guarda previa: con el `GetRecord` que había acá, un head part
-            ' BORRADOR se caía del preset que se arma desde el estado — o sea que el gesto de
-            ' «fotografiar lo que se está viendo» perdía justo lo que el usuario acababa de crear.
-            Dim hd = _ctx.GetParsedHdpt(fid)
-            If hd Is Nothing Then Continue For
-            If hd.FlagsIsExtraPart Then Continue For
-            preset.HeadPartFormIDs.Add(fid)
+        ' by the race at render time, NOT before. LooksMenu's SavePreset (CharGenInterface.cpp:79-103)
+        ' and skee64's (PresetInterface.cpp:343-366) read npc->headParts, the runtime list, so the preset
+        ' takes THE list of the one seat (HeadPartResolver.PresetHeadParts: Skyrim SE the InitItem's list
+        ' in its order with `type` = the position, P-S5-8; Fallout 4 the roots by type, as before) without
+        ' the IsExtraPart (flag 0x08) entries — addons (lashes, hairlines, AO meshes) the engine regenerates
+        ' from each main HDPT's HNAM extras. ⛔ Por la SEDE, sin guarda previa: un head part BORRADOR resuelve.
+        For Each hp In HeadPartResolver.PresetHeadParts(state.RaceFormID, state.IsFemale, state.HeadPartFormIDs,
+                                                        _ctx.SedeDeHeadParts(), AddressOf _ctx.ParseRaceCanonCached)
+            preset.HeadPartFormIDs.Add(hp.FormID)
+            If hp.Position >= 0 Then preset.HeadPartPositions(hp.FormID) = hp.Position
         Next
 
         preset.HairColorFormID = state.HairColorFormID

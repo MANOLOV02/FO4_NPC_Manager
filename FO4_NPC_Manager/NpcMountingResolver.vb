@@ -802,6 +802,13 @@ Friend NotInheritable Class NpcMountingResolver
             If hostA IsNot Nothing Then
                 M_mesh = hostA.ComposeTransforms(cand.ResolvedHostSocketGlobalT)
                 usedPathA = True
+                ' S5 F7h (D-S5-20, re_npc_cp.md 2.1 / 2.2): P = the host's node of the socket's parent, in the app's frame; the point = the
+                ' host's socket M_mesh was built with.
+                If cand.ResolvedHostParentGlobalT IsNot Nothing Then
+                    cand.ConnectPointParentWorld = hostA.ComposeTransforms(cand.ResolvedHostParentGlobalT)
+                    cand.ConnectPointParentName = cand.MountSocket.ParentBoneName
+                    cand.ConnectPointSocket = cand.MountSocket
+                End If
             Else
                 ' [PATH B — SOCKET SOURCE SEPARATION] Per OpenAI Vuelta 17: el publisher chunk
                 ' socket usa chunk-internal naming (parent='Arm1' sin suffix), pero Path B
@@ -851,6 +858,11 @@ Friend NotInheritable Class NpcMountingResolver
                     .Scale = If(socketForPathB.Scale > 0.0F, socketForPathB.Scale, 1.0F)
                 }
                 M_mesh = parentBoneWorld.ComposeTransforms(socketLocal)
+                ' S5 F7h (D-S5-20, re_npc_cp.md 2.1 / 2.2): P = the actor's bone the socket names (with the apIdx substitution), the point =
+                ' the socket M_mesh was built with.
+                cand.ConnectPointParentWorld = parentBoneWorld
+                cand.ConnectPointParentName = parentForLookup
+                cand.ConnectPointSocket = socketForPathB
             End If
             cand.ChunkToActor = M_mesh.ComposeTransforms(G_CX.Inverse())
 
@@ -862,6 +874,30 @@ Friend NotInheritable Class NpcMountingResolver
         Finally
             If ordSelf <> 0 Then visiting.Remove(ordSelf)
         End Try
+    End Function
+
+    ''' <summary>S5 F7h (user decision D-S5-20: NPC Manager passes the connect point's point to the library; out\s5f7g\re_npc_cp\re_npc_cp.md
+    ''' 2.1 / 2.2): the mount of <paramref name="cand"/>'s shapes as Fallout 4's connect point hangs the chunk - P (0x14186E2AC -&gt;
+    ''' 0x14186E170, by name) and the point (0x14186E2BD..312, ConnectPointMount.PointLocalOf over the socket's quaternion w x y z, its
+    ''' translation and its scale as the file has it, [rsi+0x34]). P as EnsureChunkToActor resolved it (Path A: the host's node of the
+    ''' socket's parent; Path B: the actor's bone); without ChunkToActor, the actor's bone the injector hangs the chunk's bones from
+    ''' (<paramref name="efectivo"/>.ParentBoneName, BSConnectPointBoneInjector) with that socket; Nothing when the app has no P (that bone is
+    ''' not in <paramref name="skel"/>, or no socket): the library's A22. The mount only passes the data: the robot's assembly is untouched.</summary>
+    Friend Shared Function ConnectPointMountOf(cand As MainForm.MeshCandidate, efectivo As BSConnectPointReader.ConnectPointInfo,
+                                               skel As SkeletonInstance) As ConnectPointMount
+        If cand Is Nothing Then Return Nothing
+        Dim pw = cand.ConnectPointParentWorld
+        Dim nombre = cand.ConnectPointParentName
+        Dim s = cand.ConnectPointSocket
+        If pw Is Nothing OrElse s Is Nothing Then
+            Dim hb As HierarchiBone_class = Nothing
+            If efectivo Is Nothing OrElse String.IsNullOrEmpty(efectivo.ParentBoneName) OrElse skel Is Nothing OrElse
+               Not skel.SkeletonDictionary.TryGetValue(efectivo.ParentBoneName, hb) Then Return Nothing
+            pw = hb.OriginalGetGlobalTransform : nombre = efectivo.ParentBoneName : s = efectivo
+        End If
+        ' NiflySharp keeps the disk's quaternion (w, x, y, z) in (X, Y, Z, W) without remapping (BSConnectPointReader.QuatToMatrix33)
+        Dim pl = ConnectPointMount.PointLocalOf(s.Rotation.X, s.Rotation.Y, s.Rotation.Z, s.Rotation.W, s.Translation, s.Scale)
+        Return New ConnectPointMount(pw, pl, If(String.IsNullOrEmpty(nombre), Nothing, nombre))
     End Function
 
     ''' <summary>Resolve OMOD.AttachPointFormID (KYWD FormID) to the KYWD's EditorID. Returns ""
@@ -1090,92 +1126,33 @@ Friend NotInheritable Class NpcMountingResolver
         Next
     End Sub
 
-    ''' <summary>SSE: attach de items biped RÍGIDOS (sin skin) al nodo del skeleton nombrado por su
-    ''' NiStringExtraData "Prn" — el escudo (slot 39, Prn='SHIELD') y cualquier rígido con Prn
-    ''' (WeaponBack/WeaponSword/…). Engine (byte, GetObjectByName 0x140FDDAC0 + tabla interned "Prn"@+0xa8
-    ''' "Shield"@+0xd8): el root del NIF rígido lleva Prn=nombreNodo; el engine lo busca por nombre en el
-    ''' skeleton y lo cuelga ahí con bind = su transform NIF-local. Sin esto el shape rígido cae al ORIGEN
-    ''' del actor (SkinningHelper Case Else → GetGlobalTransform NIF-local = (0,0,0) = suelo). Clona el
-    ''' fake-skin del Pipboy pero data-driven por Prn (no hardcodea el bone), reusando ApplySyntheticAnchorSkin.
-    ''' VALIDADO 100% (ShieldRigidProbe): nodo 'SHIELD' en skeleton.nif/skeletonbeast.nif @world
-    ''' (-28.86,4.93,65.91) sobre NPC L Forearm; mesh en espacio SHIELD-local (verts centrados ~origen);
-    ''' Prn='SHIELD' en el root de ElvenShield/HideShield. SSE-only (FO4 no tiene shields/slot-39; su render
-    ''' rígido no regresiona). Si el nodo Prn NO existe en el skeleton del actor → RenderHide (mejor sin item
-    ''' que en el suelo). Guard: NIFs con BSConnectPoint::Children usan socket-mounting → no tocar.</summary>
-    Friend Sub ApplyPrnRigidAttach(result As MainForm.PreviewResolutionResult, inst As SkeletonInstance)
+    ''' <summary>S5 F2 P2 (L2; out\s5f2\diseno_raiz\propuesta_raiz.md 5.1): the actor's whole models (a worn NIF the biped puts on whole:
+    ''' GameAttachLaw.BipedAttachFate.Whole), each hung by the library's one seat, GameAttachLaw.MountWhole - under the skeleton node its
+    ''' Prn names (Fallout 4: the first Prn of the clone's preorder; Skyrim SE: the root's own), under the actor's frame without it
+    ''' (Fallout 4, Skyrim SE S6a), or not put on (Skyrim SE S6b / S6d-0, with its notice). Both games. The node is looked up in the actor's
+    ''' skeleton by name, folding case like both games' pools (SkeletonInstance.SkeletonDictionary, OrdinalIgnoreCase).
+    ''' The Pip-Boy's model (the standalone Pip-Boy ARMO, BipedSlots.SlotBitPipboy, Fallout 4 only) keeps its own anchor,
+    ''' ApplyPipboySyntheticSkin, and its chain as today: user decision 19-nov-2026 (4), "Dejarlo como hoy".
+    ''' Before P2 this was a Skyrim SE rule of the app (ApplyPrnRigidAttach): a hidden piece when the node was missing and a guard for a NIF
+    ''' with BSConnectPoint::Children - neither is the biped's (0x14035D4F0, 0x14021F3B0).</summary>
+    Friend Sub ApplyWholeMount(result As MainForm.PreviewResolutionResult, inst As SkeletonInstance)
         If result Is Nothing OrElse inst Is Nothing Then Return
-        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then Return
-
+        Dim pipboyNifs As New HashSet(Of Nifcontent_Class_Manolo)(ReferenceEqualityComparer.Instance)
+        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then
+            For Each kv In result.CandidateNif
+                If kv.Key.SlotMask = BipedSlots.SlotBitPipboy AndAlso kv.Value IsNot Nothing Then pipboyNifs.Add(kv.Value)
+            Next
+        End If
+        Dim hasNode = Function(name As String) inst.SkeletonDictionary.ContainsKey(name)
         For Each shape In result.Shapes
-            If shape Is Nothing OrElse shape.IsSkinned Then Continue For
-            Dim nif = shape.NifContent
-            If nif Is Nothing Then Continue For
-            Dim asOverride = TryCast(shape, IRuntimeSkinOverride)
-            If asOverride Is Nothing Then Continue For
-            Dim rootNode = nif.GetRootNode()
-            If rootNode Is Nothing Then Continue For
-
-            ' Guard: si el NIF declara BSConnectPoint::Children, es un mount por socket (P-/C- match) →
-            ' no aplicar el fake-skin por Prn para no doblar el montaje.
-            Try
-                Dim childrenInfo = BSConnectPointReader.ReadChildren(nif)
-                If childrenInfo.PointNames IsNot Nothing AndAlso childrenInfo.PointNames.Count > 0 Then Continue For
-            Catch
-            End Try
-
-            Dim prn As String = ReadPrnExtraData(nif, rootNode)
-            If String.IsNullOrEmpty(prn) Then Continue For
-            Dim prnL = prn
-
-            ' Nodo del skeleton nombrado por Prn (case-insensitive, sin hardcoding).
-            Dim prnBone As String = inst.SkeletonDictionary.Keys.FirstOrDefault(
-                Function(k) String.Equals(k, prn, StringComparison.OrdinalIgnoreCase))
-            If prnBone Is Nothing Then
-                shape.RenderHide = True
-                Dim shH = shape.ShapeName
-                Logger.LogLazy(Function() $"[PRN-ATTACH] skip-render shape='{shH}' Prn='{prnL}' — nodo ausente en skeleton (mejor sin item que en el suelo)")
-                Continue For
+            If shape Is Nothing OrElse shape.NifContent Is Nothing OrElse pipboyNifs.Contains(shape.NifContent) Then Continue For
+            Dim r = GameAttachLaw.MountWhole(shape, hasNode)
+            If r.HasValue Then
+                Dim shL = shape.ShapeName, rL = r.Value
+                Logger.LogLazy(Function() $"[WHOLE-MOUNT] shape='{shL}' Prn='{rL.Target}' -> {rL.Destination}")
             End If
-
-            Try
-                Dim backing = shape.Geometry.BackingShape
-                Dim bindMatrix As New Transform_Class(backing)
-                Dim curNode As NiflySharp.Blocks.NiNode = TryCast(nif.GetParentNode(backing), NiflySharp.Blocks.NiNode)
-                While curNode IsNot Nothing AndAlso Not ReferenceEquals(curNode, rootNode)
-                    bindMatrix = New Transform_Class(curNode).ComposeTransforms(bindMatrix)
-                    curNode = TryCast(nif.GetParentNode(curNode), NiflySharp.Blocks.NiNode)
-                End While
-
-                Dim placeholder As New NiflySharp.Blocks.NiNode With {
-                    .Name = New NiflySharp.NiStringRef(prnBone)
-                }
-                asOverride.ApplySyntheticAnchorSkin(placeholder, bindMatrix)
-
-                Dim shL = shape.ShapeName, boneL = prnBone
-                Dim bT = bindMatrix.Translation
-                Logger.LogLazy(Function() $"[PRN-ATTACH] shape='{shL}' Prn='{prnL}' anchor='{boneL}' bind.T=({bT.X:F3},{bT.Y:F3},{bT.Z:F3})")
-            Catch ex As Exception
-                Dim shL = shape.ShapeName, exL = ex
-                Logger.LogLazy(Function() $"[PRN-ATTACH] shape='{shL}' EXCEPTION: {exL.GetType().Name}: {exL.Message}")
-            End Try
         Next
     End Sub
-
-    ''' <summary>Valor del NiStringExtraData "Prn" del root del NIF (nombre del nodo de attach para un
-    ''' item rígido). Nothing si no hay Prn. Mismo patrón de lectura de ExtraDataList que BSConnectPointReader.</summary>
-    Private Function ReadPrnExtraData(nif As Nifcontent_Class_Manolo, rootNode As NiflySharp.Blocks.NiNode) As String
-        Try
-            If rootNode Is Nothing OrElse rootNode.ExtraDataList Is Nothing Then Return Nothing
-            For Each ref In rootNode.ExtraDataList.References
-                Dim sed = TryCast(nif.Blocks(ref.Index), NiflySharp.Blocks.NiStringExtraData)
-                If sed IsNot Nothing AndAlso String.Equals(sed.Name?.String, "Prn", StringComparison.OrdinalIgnoreCase) Then
-                    Return sed.StringData?.String
-                End If
-            Next
-        Catch
-        End Try
-        Return Nothing
-    End Function
 
     ''' <summary>Mount-resolve pass for robot chunks. Delegates al
     ''' <see cref="ConnectPointMountResolver"/> de la lib (engine-canónica P-/C- match).

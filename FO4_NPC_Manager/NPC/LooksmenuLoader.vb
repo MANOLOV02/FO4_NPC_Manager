@@ -76,6 +76,11 @@ Public Module LooksmenuLoader
         ''' productores lo dejan en su valor.</summary>
         Public HasGender As Boolean = False
         Public HeadPartFormIDs As New List(Of UInteger)
+        ''' <summary>S5 F5.4 (P-S5-8, «como RaceMenu»): Skyrim SE's `type` of each head part of <see cref="HeadPartFormIDs"/> - its index in
+        ''' the NPC's runtime list (skee64 PresetInterface.cpp:364 / :414). Written by MainForm.BuildPresetFromState (the position in
+        ''' HeadPartResolver.SseEngineHeadParts) and by the .jslot reader (the file's value, RaceMenuPresetMapper.ApplyJslotToPreset);
+        ''' RaceMenuPresetMapper.ToJslot writes it. Fallout 4 (LooksMenu) does not use it.</summary>
+        Public HeadPartPositions As New Dictionary(Of UInteger, Integer)
         ''' <summary>HeadPart entries from the JSON that ResolveFormIdentifier couldn't resolve to a
         ''' loaded plugin (returned 0). Kept as raw "Plugin.esp|HEX" strings so the caller can log
         ''' which plugins the preset depends on but the user doesn't have active. Almost always
@@ -1134,6 +1139,7 @@ Public Module LooksmenuLoader
             .Gender = p.Gender
         }
         c.HeadPartFormIDs.AddRange(p.HeadPartFormIDs)
+        For Each kv In p.HeadPartPositions : c.HeadPartPositions(kv.Key) = kv.Value : Next
         c.UnresolvedHeadParts.AddRange(p.UnresolvedHeadParts)
         ' SSE-only verbatim unresolved head parts must travel with the clone too — otherwise a
         ' load→(copy/snapshot)→save would drop the preserved parts that ToJslot re-emits.

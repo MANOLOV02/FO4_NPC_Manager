@@ -79,6 +79,7 @@ Friend NotInheritable Class NpcMeshCollector
 
         Dim candidates = CollectMeshCandidates(previewVariant.State, result.Warnings, previewVariant.UseFaceGen, previewVariant.OnlyFaceCollect, previewVariant.OnlyOutfitCollect,
                                                previewVariant.RaceFilterBypassArmaFormID)
+        HeadPartPositionsOf(state, candidates, result.HeadPartPositions)
 
         ' Engine-faithful, per-RACE head-part occlusion: RACE.DATA declares which worn biped slot hides each
         ' head-part channel (face-cull A, hair B, facial-hair C). Resolve the NPC's race once (cached parse;
@@ -350,6 +351,32 @@ Friend NotInheritable Class NpcMeshCollector
 
         Return candidates
     End Function
+
+    ''' <summary>S5 F2.1 (A3): each drawn head part's POSITION in its list, by HDPT FormID, the input of its ActorAssembly.HeadPart (written by
+    ''' NpcRenderHost.ApplyRenderToggleVisibility).
+    ''' <list type="bullet">
+    ''' <item>Skyrim SE: its position in HeadPartResolver.SseEngineHeadParts (the InitItem's expanded list, the one seat; P-S5-10 "List, no
+    ''' notice": also with a FaceGen NIF installed). Since S5 F5.4 (D-S5-6) the view draws exactly that list (CollectHeadPartCandidates), so
+    ''' every drawn head part has its position; the face's walk (0x140432BEF..C26) hangs nothing else.</item>
+    ''' <item>Fallout 4: the collection's order (the host's order; RegistrationOrder.AssemblyRank gives every Fallout 4 piece (0, 0): P-2 names
+    ''' SkyrimSE.exe's Load3D).</item>
+    ''' </list></summary>
+    Private Sub HeadPartPositionsOf(state As MainForm.NPCVisualState, candidates As List(Of MainForm.MeshCandidate), positions As Dictionary(Of UInteger, Integer))
+        positions.Clear()
+        Dim dibujados = candidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.HeadPart AndAlso c.HeadPartHdptFormID <> 0UI).
+                                   OrderBy(Function(c) c.Order).Select(Function(c) c.HeadPartHdptFormID).Distinct().ToList()
+        If dibujados.Count = 0 Then Return
+        ' the same test of the game as the list's law (HeadPartResolver.SessionIsSkyrimSe, S5 F5.4)
+        If HeadPartResolver.SessionIsSkyrimSe() AndAlso state IsNot Nothing Then
+            For Each e In HeadPartResolver.SseEngineHeadParts(state.RaceFormID, state.IsFemale, state.HeadPartFormIDs, _ctx.SedeDeHeadParts(),
+                                                              AddressOf _ctx.ParseRaceCanonCached)
+                positions(e.FormID) = e.Position
+            Next
+        End If
+        For Each fid In dibujados
+            If Not positions.ContainsKey(fid) Then positions(fid) = positions.Count
+        Next
+    End Sub
 
     ''' <summary>Thin instance wrapper over the shared <see cref="HeadPartResolver.MergeHeadPartsWithRaceDefaults"/>;
     ''' threads the head-part RESOLUTION SEAT through (<see cref="ResolucionDeHeadParts"/>, la misma
@@ -996,6 +1023,7 @@ Friend NotInheritable Class NpcMeshCollector
                     hostMap(nmHost) = New MainForm.PublisherSocketInfo With {
                         .Socket = cpHost,
                         .HostSocketGlobalT = hostSocketGlobal,
+                        .HostParentGlobalT = parentGlobal,
                         .ParentFoundInHostNif = parentFound
                     }
                     Dim nmHostL2 = nmHost, omNmHostL2 = omodPre.EditorID, pfL = parentFound
@@ -1111,6 +1139,7 @@ Friend NotInheritable Class NpcMeshCollector
                 .MatchedHostApIdx = matchedHostAi,
                 .MatchedHostInstanceOrdinal = matchedHostOrdResolved,
                 .ResolvedHostSocketGlobalT = resolvedInfo?.HostSocketGlobalT,
+                .ResolvedHostParentGlobalT = resolvedInfo?.HostParentGlobalT,
                 .ParentFoundInMatchedHostNif = resolvedInfo IsNot Nothing AndAlso resolvedInfo.ParentFoundInHostNif,
                 .OmodResolution = resolution,
                 .OmodResolutionFormType = formType,
@@ -1143,6 +1172,18 @@ Friend NotInheritable Class NpcMeshCollector
         ' (see CollectHeadPartCandidate): the engine applies neither of those when assembling a worn head.
         If Not RaceBuildsFaceGenHead(state) Then
             Logger.LogLazy(Function() $"[HEADPART] race 0x{If(state Is Nothing, 0UI, state.RaceFormID):X8} has no RACE.DATA FaceGen-Head flag — no head parts rendered (the engine builds no facegen head for it).")
+            Return
+        End If
+
+        ' S5 F5.4 (D-S5-6): Skyrim SE walks the entries of THE list (EnumerateHdptChain over the roots MergeHeadPartsWithRaceDefaults gave =
+        ' HeadPartResolver.SseEngineHeadParts): each part once, in the list's order, with its effective type (HeadPartResolver's colour
+        ' rule over the list) and whether an HNAM brought it, without expanding the HNAM again (an extra of a unique type already taken is
+        ' not in the list). Fallout 4 keeps its walk below.
+        If HeadPartResolver.SessionIsSkyrimSe() Then
+            For Each e In HeadPartResolver.EnumerateHdptChain(headPartFormIDs, _ctx.SedeDeHeadParts())
+                If Not visited.Add(e.Fid) Then Continue For
+                AddHeadPartCandidate(e.Hdpt, e.Fid, e.EffectivePartType, e.Parent <> 0UI, candidates, order, useFaceGen)
+            Next
             Return
         End If
 
@@ -1195,7 +1236,19 @@ Friend NotInheritable Class NpcMeshCollector
         ' en el render nos hacía más estrictos que el juego: los NPC de razas custom, cuyas razas se inyectan
         ' en las FormLists en RUNTIME por script, salían pelados. El gate real del motor es de RAZA
         ' (RACE.DATA bit 0x2) y lo aplica el caller. Ver 40-bake-reglas-comunes.md.
+        AddHeadPartCandidate(hdpt, hdptFormID, effectivePartType, parentPartType >= 0, candidates, order, useFaceGen)
 
+        ' Pass the effective type down so nested extras also inherit
+        Dim childParentType = If(effectivePartType <> 0, effectivePartType, parentPartType)
+        For Each extraPartFormID In hdpt.PartesExtra()
+            CollectHeadPartCandidate(extraPartFormID, visited, candidates, order, warnings, childParentType, state, useFaceGen, miscToParentEffective)
+        Next
+    End Sub
+
+    ''' <summary>The mesh candidate of one head part (its model; none without one), with the effective type its walk gave it - the one
+    ''' place both walks add a head part (Fallout 4's CollectHeadPartCandidate, Skyrim SE's list in CollectHeadPartCandidates, S5 F5.4).</summary>
+    Private Sub AddHeadPartCandidate(hdpt As Canon.IHdpt, hdptFormID As UInteger, effectivePartType As Integer, isHnamExtra As Boolean,
+                                     candidates As List(Of MainForm.MeshCandidate), ByRef order As Integer, useFaceGen As Boolean)
         If hdpt.ModelFileName <> "" Then
             ' El `_faceBones` (rig de los 68 huesos de cara: Jaw, LipUpper_L, Cheek_R…) es lo que permite
             ' que el FMRS deforme la malla. Se recolecta para toda raza que construya cabeza FaceGen
@@ -1259,16 +1312,10 @@ Friend NotInheritable Class NpcMeshCollector
                 .ChargenMorphTriPath = hdpt.ArchivoDeDeformacion(2UI),
                 .MeshMorphTriPath = hdpt.ArchivoDeDeformacion(1UI),
                 .Hide = (effectivePartType = 7),
-                .IsHnamExtra = (parentPartType >= 0)
+                .IsHnamExtra = isHnamExtra
             })
             order += 1
         End If
-
-        ' Pass the effective type down so nested extras also inherit
-        Dim childParentType = If(effectivePartType <> 0, effectivePartType, parentPartType)
-        For Each extraPartFormID In hdpt.PartesExtra()
-            CollectHeadPartCandidate(extraPartFormID, visited, candidates, order, warnings, childParentType, state, useFaceGen, miscToParentEffective)
-        Next
     End Sub
 
     ''' <summary>Particiones de head-part que oculta el headwear en Skyrim. Son DOS mecanismos y cada uno lee
@@ -2279,7 +2326,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' SSE — ACCESORIOS Y MOD-SLOTS → categoría ArmorOver, que en Skyrim el toggle rotula
         ' "Render accessories" (RenderToggleLabels). Skyrim NO tiene capa [U]/[A]: el eje real es
         ' "lo que viste" (cuerpo/manos → Underarmor/GloveOutfit, arriba) vs "lo que cuelga": anillo (36),
-        ' escudo (39, rígido al antebrazo vía Prn='SHIELD'/ApplyPrnRigidAttach), cola (40) y los
+        ' escudo (39, rígido al antebrazo vía Prn='SHIELD'/NpcMountingResolver.ApplyWholeMount), cola (40) y los
         ' slots modulares sin nombre asignado (44-49 / 52-61: capas, mochilas, SOS…).
         ' Ninguno ocluye piel.
         ' El amuleto (35) NO cae acá: está en la región Headwear (BipedSlots) y lo agarra la regla de
@@ -2409,6 +2456,8 @@ Friend NotInheritable Class NpcMeshCollector
             ' bleed across instances.
             Dim nif As New Nifcontent_Class_Manolo()
             nif.Load_Manolo(bytes)
+            ' S5 X16: the preview's notice lists the shapes the loader leaves out of every loaded NIF, also one that gives no shape.
+            result.SourceNifs.Add(nif)
             Dim trackChunkNif = candidate.ChunkOmodFormID <> 0UI
             Dim trackCandidateNif = trackChunkNif OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy
             If trackChunkNif Then

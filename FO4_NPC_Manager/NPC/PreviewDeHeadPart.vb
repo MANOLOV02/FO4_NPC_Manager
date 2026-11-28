@@ -21,13 +21,17 @@ Friend Module PreviewDeHeadPart
     ''' del enumerador compartido) y devuelve las formas de cada malla, con el <c>TNAM</c> de CADA nodo
     ''' aplicado a SUS propias formas — los extras traen el suyo y lo aplican en su vuelta.
     ''' <para>Devuelve también cuántos nodos tenía la cadena, para que el llamador pueda distinguir
-    ''' «no resolvió el record» de «resolvió y ninguna malla se pudo cargar».</para></summary>
+    ''' «no resolvió el record» de «resolvió y ninguna malla se pudo cargar».</para>
+    ''' <para>Y los NIF de la cadena que se cargaron (<c>Nifs</c>), también los que no dan ninguna forma: el preview los recibe como
+    ''' RenderIntent.SourceNifs y su aviso nombra las formas que el cargador deja afuera (S5 X16: un NIF de cielo carga, no se dibuja
+    ''' y lo dice), igual que con las de una malla que sí da formas.</para></summary>
     Friend Function FormasDeLaCadena(hdptFormID As UInteger,
                                      res As ResolucionDeHeadParts) _
-                                     As (Formas As List(Of IRenderableShape), NodosDeLaCadena As Integer)
+                                     As (Formas As List(Of IRenderableShape), NodosDeLaCadena As Integer, Nifs As List(Of Nifcontent_Class_Manolo))
         Dim allShapes As New List(Of IRenderableShape)
+        Dim nifs As New List(Of Nifcontent_Class_Manolo)
         Dim chainCount As Integer = 0
-        If res Is Nothing OrElse hdptFormID = 0UI Then Return (allShapes, 0)
+        If res Is Nothing OrElse hdptFormID = 0UI Then Return (allShapes, 0, nifs)
 
         For Each chainEntry In HeadPartResolver.EnumerateHdptChain({hdptFormID}, res)
             Dim hdpt = chainEntry.Hdpt
@@ -52,6 +56,7 @@ Friend Module PreviewDeHeadPart
                 Continue For
             End Try
 
+            nifs.Add(nif)
             Dim shapes = NifRenderableShape.FromNif(nif, dictKey)
             If shapes Is Nothing OrElse Not shapes.Any() Then Continue For
 
@@ -76,7 +81,7 @@ Friend Module PreviewDeHeadPart
 
             allShapes.AddRange(shapes)
         Next
-        Return (allShapes, chainCount)
+        Return (allShapes, chainCount, nifs)
     End Function
 
     ''' <summary>Las claves del FilesDictionary son rutas en minúsculas que empiezan con "meshes\". El

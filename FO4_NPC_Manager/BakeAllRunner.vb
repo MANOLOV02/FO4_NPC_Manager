@@ -171,9 +171,10 @@ Friend Module BakeAllRunner
             NPC_Config.ApplyGlDecodeSetting()
             NPC_Config.ApplyDownsizeFromMip0Setting()
 
-            ' NPC render/bake relies on per-segment occlusion (head-part hiding); the shared toggle
-            ' defaults True for WM inspection, so force it off exactly like Program.Main does.
-            Config_App.Current.Setting_DrawHiddenSegments = False
+            ' The bake follows the game's law, never the checkbox (s5_propuesta F4.6, plan 11b P-S5-b): fixed off in memory for the run, in
+            ' both view classes (rev-98: one value per class; before rev-98 the one value served every shape the bake draws).
+            Config_App.SetDrawHiddenSegments(False, False)
+            Config_App.SetDrawHiddenSegments(True, False)
 
             ' The bake must be a REAL bake: canonical file names, pure CPU, no GL context. Both flags
             ' derive from Logger.Enabled by default, which a Debug build turns on — pin the GL one off

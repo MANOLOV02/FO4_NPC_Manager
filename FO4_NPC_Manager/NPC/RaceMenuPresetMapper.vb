@@ -121,16 +121,23 @@ Public Module RaceMenuPresetMapper
         ' ---- FACE IDENTITY: headParts + headTexture (inverse of ApplyJslotToPreset's headParts/headTexture apply).
         ' Emit the portable formIdentifier ("Plugin|FormID") when a PluginManager is available — that is what RaceMenu
         ' keys head parts by and makes the preset load-order-independent; without a pm we still emit formId (absolute,
-        ' round-trips within the same load order). type = the HDPT PNAM enum (informational for our loader). Without
-        ' this a preset saved from the app would drop the actual hair/eyes/brows selection.
+        ' round-trips within the same load order). type = skee's (S5 F5.4, P-S5-8 «como RaceMenu»): the index of the part in the NPC's
+        ' runtime list (PresetInterface.cpp:364 / :414), the preset's HeadPartPositions. Without this a preset saved from the app would drop the
+        ' actual hair/eyes/brows selection.
         If preset.HasHeadPartFormIDs AndAlso preset.HeadPartFormIDs IsNot Nothing Then
             For Each fid In preset.HeadPartFormIDs
                 If fid = 0UI Then Continue For
                 Dim ident As String = ""
-                Dim ptype As Integer = 0
+                Dim ptype As Integer
+                If Not preset.HeadPartPositions.TryGetValue(fid, ptype) Then
+                    Throw New InvalidOperationException($"ToJslot: head part 0x{fid:X8} has no position in the preset (HeadPartPositions: BuildPresetFromState and the .jslot reader write it)")
+                End If
+#If DEBUG Then
+                ' CierreEnLoteNpcGate --mode preset-list [preset-list] directed mutant: `type` = the HDPT's PNAM, as before S5 F5.4.
+                If NpcGateMutant.Activo("preset-type-enum") Then ptype = ResolveHdptType(fid, pluginManager)
+#End If
                 If pluginManager IsNot Nothing Then
                     ident = LooksmenuLoader.FormatFormIdentifier(fid, pluginManager)
-                    ptype = ResolveHdptType(fid, pluginManager)
                 End If
                 ' HadFormIdentifier = lo que Save va a emitir (la key si tiene contenido o si el archivo la traía, RaceMenuJslot.Save).
                 j.HeadParts.Add(New RaceMenuJslot.JslotHeadPart With {
@@ -374,6 +381,8 @@ Public Module RaceMenuPresetMapper
             preset.SseUnresolvedHeadParts.Clear()
             preset.SseHeadPartsFiltradasPorMotor.Clear()
             Dim hp As New List(Of UInteger)
+            ' S5 F5.4 (P-S5-8): each resolved part's `type` (skee's index in the runtime list), replaced together with HeadPartFormIDs below
+            Dim posiciones As New Dictionary(Of UInteger, Integer)
             ' La sede de resolución para este apply. ⛔ SIN BORRADORES, y no es una omisión: las head
             ' parts de un .jslot son FormID que salieron de un ARCHIVO —por `formIdentifier`
             ' («Plugin|FormID») o por formId absoluto—, y un borrador no tiene plugin ni puede tener un
@@ -451,11 +460,13 @@ Public Module RaceMenuPresetMapper
                     End If
                     Continue For
                 End If
-                If Not hp.Contains(fid) Then hp.Add(fid)
+                If Not hp.Contains(fid) Then hp.Add(fid) : posiciones(fid) = h.Type
             Next
             If hp.Count > 0 Then
                 preset.HeadPartFormIDs.Clear()
                 preset.HeadPartFormIDs.AddRange(hp)
+                preset.HeadPartPositions.Clear()
+                For Each kv In posiciones : preset.HeadPartPositions(kv.Key) = kv.Value : Next
                 preset.HasHeadPartFormIDs = True
             End If
         End If
@@ -658,8 +669,9 @@ Public Module RaceMenuPresetMapper
     ' originals stay Private to EditFace/EditBody and are unchanged).
     ' =====================================================================
 
-    ''' <summary>Resolve an HDPT record's PNAM type enum (0=Misc,1=Face,2=Eyes,3=Hair,4=FacialHair,5=Scar,6=Eyebrows)
-    ''' for the .jslot headPart "type" field. Returns 0 (Misc) when the record/subrecord is missing.</summary>
+    ''' <summary>Resolve an HDPT record's PNAM type enum (0=Misc,1=Face,2=Eyes,3=Hair,4=FacialHair,5=Scar,6=Eyebrows): the .jslot headPart
+    ''' "type" of before S5 F5.4 (now skee's index, ToJslot), kept for the gate's directed mutant preset-type-enum. Returns 0 (Misc) when
+    ''' the record/subrecord is missing.</summary>
     Private Function ResolveHdptType(fid As UInteger, pm As PluginManager) As Integer
         If fid = 0UI OrElse pm Is Nothing Then Return 0
         Dim rec = pm.GetRecord(fid)

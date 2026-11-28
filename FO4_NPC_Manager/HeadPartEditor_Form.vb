@@ -1328,7 +1328,7 @@ Public Class HeadPartEditor_Form
     Private Sub DibujarLaPiezaSola()
         Try
             Dim armado = PreviewDeHeadPart.FormasDeLaCadena(_draft.FormID, _res)
-            _preview.RenderShapes(armado.Formas)
+            _preview.RenderShapes(armado.Formas, Nothing, armado.Nifs)
         Catch ex As Exception
             Logger.LogLazy(Function() $"[HDPT-EDITOR] preview falló: {ex.GetType().Name}: {ex.Message}")
         End Try

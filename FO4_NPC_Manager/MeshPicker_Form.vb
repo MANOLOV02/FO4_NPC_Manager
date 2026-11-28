@@ -139,7 +139,8 @@ Public Class MeshPicker_Form
             nif.Load_Manolo(bytes)
 
             Dim shapes = NifRenderableShape.FromNif(nif, key)
-            _preview.RenderShapes(shapes.Cast(Of IRenderableShape)(), Nothing)
+            ' S5 X16: the NIF itself, so the shapes the loader leaves out are in the frame's notice also when it gives no shape.
+            _preview.RenderShapes(shapes.Cast(Of IRenderableShape)(), Nothing, {nif})
         Catch ex As Exception
             Logger.LogLazy(Function() $"[MESH-PICKER] preview render failed for '{key}': {ex.GetType().Name}: {ex.Message}")
             Try

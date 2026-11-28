@@ -101,6 +101,15 @@ Module Program
         End Try
     End Sub
 
+    ''' <summary>S5 F4.6 (D-S5-3, 15-nov-2026): la casilla "Render hidden segments" de la vista COMPUESTA (las piezas del actor; rev-98: la
+    ''' vista suelta de los selectores tiene su propia clave, inicial True en toda app) arranca APAGADA en NPC Manager (como el juego: la
+    ''' oclusion por segmento de la puesta y los triangulos fuera de segmento) y HABILITADA; el usuario la cambia y su eleccion se recuerda
+    ''' (P-S5-9). La llama RealMain antes de los cinco LoadConfig del ensamblado (RealMain y lo que cuelga de el; ParityGate
+    ''' hidden-segments-source), y CierreEnLoteNpcGate por el InternalsVisibleTo (rev-L3-6: la sede unica de la declaracion, no una copia).</summary>
+    Friend Sub DeclararVistaCompuesta()
+        Config_App.DefaultDrawHiddenSegments = False
+    End Sub
+
     <MethodImpl(MethodImplOptions.NoInlining)>
     Private Sub RealMain(args As String())
         ' ⛔ LA CARPETA DE DIARIOS, ANTES DE CUALQUIER GUARDADO (ver RecuperacionDeLotes). Estaba en Main, de
@@ -120,9 +129,8 @@ Module Program
         ' archivo y el --bake-all cuelgan todos de RealMain. Ver Config_App.DefaultShowHelperShapes:
         ' si un host se la olvida, LoadConfig lo delata en el log en vez de asumir en silencio.
         Config_App.DefaultShowHelperShapes = False
-        ' Y el otro ajuste app-aware: NPC Manager NO puede editar la oclusion por segmento (su render
-        ' depende de ella). La casilla se muestra DESHABILITADA, no oculta.
-        Config_App.AllowDrawHiddenSegments = False
+        ' S5 F4.6 (D-S5-3): la declaracion del inicial de la vista compuesta, antes de todo LoadConfig (DeclararVistaCompuesta).
+        DeclararVistaCompuesta()
         ' --- HEADLESS bake-ALL mode ----------------------------------------------------------------
         ' NPC_Manager_FO4.exe --bake-all [--game fo4|sse] [--windowed]
         ' Bakes loose FaceGen (NIF + face textures) for EVERY NPC_ in the active load order — the exact
@@ -202,10 +210,8 @@ Module Program
         ' choice) and is finalized by the user in Preflight_Form's game selector. The encoding init below
         ' uses this persisted default; Preflight re-initializes encoding for the chosen game before it
         ' loads any plugin (see Preflight_Form.ButtonOk_Click), so a mid-dialog game switch stays correct.
-        ' NPC render RELIES on per-segment occlusion (Pip-Boy 60/160 swap, head-part hiding). The shared
-        ' "draw hidden segments" toggle defaults True (WM inspection default) — force it OFF here so NPC
-        ' always occludes. NPC has no UI for it; this is unconditional.
-        Config_App.Current.Setting_DrawHiddenSegments = False
+        ' S5 F4.6: no forced value here - the checkbox's start is NPC Manager's declared default (off, RealMain above) and the user's
+        ' choice persists (P-S5-9).
 
         ' Logger live BEFORE encoding init / preflight so every startup-time LogLazy is captured
         ' (encoding override INI, TES4 SNAM parse, plugin scan). Was in MainForm_Load — moved
@@ -602,7 +608,6 @@ Module Program
             Config_App.LoadConfig()
             NPC_Config.LoadConfig()
             Console.WriteLine($"[cfg] game={Config_App.Current.Game}")
-            Config_App.Current.Setting_DrawHiddenSegments = False ' NPC needs per-segment occlusion (see Main path)
 
             Dim dataPath As String = If(dataOverride <> "", dataOverride, Config_App.Current.FO4EDataPath)
             If String.IsNullOrEmpty(dataPath) OrElse Not Directory.Exists(dataPath) Then

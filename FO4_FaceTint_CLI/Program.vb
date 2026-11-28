@@ -671,7 +671,8 @@ Module Program
 
         ' --shapeorder: ¿NUESTRO orden de emisión coincide con el del CK? Compara, por NPC, la SECUENCIA de
         ' nombres de shape del NIF horneado por el CK (leído del BSA, no de un suelto) contra el orden que
-        ' produce el sort del bake: OrderBy(PartType).ThenBy(EditorID) — ver FaceGenBuilder.vb, función BuildCharGen.
+        ' produce el bake: HeadPartResolver.BakeShapeOrder, la sede que llama el bucle de FaceGenBuilder.BuildCharGen (S5 F5.4: Skyrim SE
+        ' el inverso de la posición en la lista del motor, P-S5-7; Fallout 4 OrderBy(PartType).ThenBy(EditorID)).
         ' No hornea nada: el orden nuestro se computa de los records. Responde dos cosas de una:
         '   (a) si el sort primario por PartType reproduce al CK sobre TODO el corpus (medido en 1 NPC no vale)
         '   (b) dónde el desempate DENTRO de un mismo PartType difiere — que es el hueco que decide el fix.
@@ -728,7 +729,9 @@ Module Program
                 ' secuencia real del CK. La que gane es la regla; si ninguna gana, la regla no es un orden
                 ' derivable de los records y hay que buscarla en el binario.
                 Dim cand As New Dictionary(Of String, List(Of String))
-                cand("1 PartType,EditorID (ACTUAL)") = mine.OrderBy(Function(z) z.Item1).ThenBy(Function(z) z.Item2).Select(Function(z) z.Item2).ToList()
+                cand("1 the bake's order, HeadPartResolver.BakeShapeOrder (ACTUAL)") = FO4_NPC_Manager.HeadPartResolver.BakeShapeOrder(
+                    FO4_NPC_Manager.HeadPartResolver.BakeShapeMap(npc.Record.Race, npc.Record.ConfigurationFlagsFemale, npc.Record.PartesDeCabeza(), resHp)).
+                    Select(Function(z) z.Key).ToList()
                 cand("2 cadena PNAM+extras (chain)") = mine.Select(Function(z) z.Item2).ToList()
                 cand("3 chain INVERTIDA") = Enumerable.Reverse(mine.Select(Function(z) z.Item2).ToList()).ToList()
                 cand("4 EditorID solo") = mine.OrderBy(Function(z) z.Item2).Select(Function(z) z.Item2).ToList()

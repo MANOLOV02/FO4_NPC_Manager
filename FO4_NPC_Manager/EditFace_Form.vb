@@ -2589,11 +2589,14 @@ Public Class EditFace_Form
             ' viejo, 0 y 0 con éste. El camino "Edit Face fresco" (overlay vacío) sale idéntico byte a byte:
             ' ownedParts queda vacío, el set de huérfanos queda vacío y la unión es la de siempre.
             If Not p.HeadPartFormIDsIncludeRawExtras AndAlso rawNpc IsNot Nothing AndAlso rawNpc.Record.PartesDeCabeza().Count > 0 Then
-                ' Seed mirroring the render's rule
-                ' (NpcMeshCollector.MergeHeadPartsWithRaceDefaults): per non-Misc PartType keep exactly one (NPC wins
-                ' over RACE-default), Misc accumulates without dedup-by-type. Without this we
-                ' end up with two Eyes / two Hairs on screen at form-open whenever the NPC's
-                ' PNAM declares a different one than the RACE default.
+                ' Seed with the by-type law (Canon.ResolverPartesDeCabeza over [race, raw PNAM, overlay, LM template]: per
+                ' type the whole set of the highest source that brings one wins, the first part takes the slot, only Scar (5)
+                ' accumulates; Misc accumulates without dedup-by-type). That is Fallout 4's render rule
+                ' (HeadPartResolver.MergeHeadPartsByType). Skyrim SE's render follows the InitItem since S5 F5.4 (D-S5-6;
+                ' HeadPartResolver.SseInitItemList): the race's scar enters next to the NPC's, and an extra of a unique type
+                ' (1-4, 6) already present is not added. This seed keeps the by-type law in both games: the PNAM the editor
+                ' writes does not change (0 NPCs of the corpus have either case). Without it we end up with two Eyes / two
+                ' Hairs on screen at form-open whenever the NPC's PNAM declares a different one than the RACE default.
                 '
                 ' We do NOT filter by IsExtra here — vanilla NPCs put HNAM-extra HDPTs (lashes,
                 ' AO, wet, hairlines, mouth shadow) directly into NPC.PNAM as freestanding

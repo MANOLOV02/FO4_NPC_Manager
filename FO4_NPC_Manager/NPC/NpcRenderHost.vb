@@ -522,18 +522,14 @@ Friend Class NpcRenderHost
         ' posee un ítem cuyo model path (DictKey) difiere del de esta malla. El engine compara con `_stricmp`
         ' (case-insensitive, import de api-ms-win-crt-string) el model del owner(slot) contra el model M de la
         ' malla. Self-exclude natural: los slots que la propia malla posee tienen su MISMO DictKey ⇒ no entran.
-        ' NOTA (deliberadamente NO implementado): la fase 1 tiene un gate extra que oculta la partición si su
-        ' slot NO está en el BOD2 propio de la RACE (`race+0x60`, IsSlotOccupied 0x1401D2170, llamado desde
-        ' 0x14021DBE5 detrás de un bool que llega como 6º argumento del attach).
-        ' ⛔ LA RAZÓN DE NO IMPLEMENTARLO NO ES EL ORIGEN DEL BOOL — la versión anterior de esta nota lo
-        ' justificaba con un predicado de identidad contra dos singletons, y eso se trazó sobre SkyrimSE
-        ' 1.6.1170, un build que ya no está instalado: hoy no se puede re-verificar. La razón que SÍ se puede
-        ' volver a medir en cualquier build es el CORPUS: las 99 RACE de Skyrim.esm traen BOD2 (ninguna trae
-        ' BODT) y `NordRace` declara 0x8000025C = slots {32,33,34,36,39,61}, mientras que `femalehead.nif`
-        ' tiene particiones {30,43}. Si el gate corriera, la cabeza entera desaparecería en todo NPC humano.
-        ' En FO4 es igual: `HumanRace` declara 0xE0203038 = {33,34,35,42,43,51,59,60,61}, sin 30/47/48, así
-        ' que el casco synth, la gas mask y la bandana nunca se dibujarían. ⇒ no corre, y no implementarlo
-        ' es lo fiel.
+        ' La puerta de RAZA de la fase 1 (la partición se oculta si su slot NO está en el BOD2 de la RACE: `race+0x60`, IsSlotOccupied
+        ' 0x1401D2170, llamada desde 0x14021DBE5) corre sólo con el 5.º argumento de 0x14021DAE0 en 1, y ese bool vale 1 SÓLO si el actor
+        ' es el JUGADOR ([0x143230778]) y 0x140748CF0 devuelve verdadero, por los dos caminos al despachador: ProcessAttachments
+        ' (0x140218F44..F60; si no, 0 en 0x140218F84..F87) y QueuedCharacter -> 0x14021BFA0 (`dil = 0` en 0x14021C04A; 1 sólo en
+        ' 0x14021C04D..06A); el otro llamador de 0x14021DAE0, 0x14021DA00, recibe el mismo r9b desde 0x140218E50 (0x14021903A)
+        ' (s5\s5_re.md 3.2, verificado: s5\verif\veredicto_verif.md §3). NPC Manager dibuja NPC, nunca al jugador: la puerta no corre, y
+        ' no transcribirla en el camino de dibujo es la ley (S5 F4.3). Fallout 4 tiene su propio término de raza en el resolver
+        ' 0x14035E3B0: ver BSTriShapeGeometry.SegmentoOculto.
         Dim tablaDeSlots = NpcMeshCollector.TablaDeDuenosPorSlot(adjuntos, Config_App.Current.Game)
         AplicarSlotDeOverlays(LastRenderData, tablaDeSlots)
         ' ⭐ QUÉ SE DIBUJA ENTERO, en LOS DOS JUEGOS: la malla de una ARMA sólo existe si una entrada de la
@@ -548,15 +544,7 @@ Friend Class NpcRenderHost
         ' (ARMA ∪ ARMO ∩ cabeza) con la unión de las prendas, sin VA— que ocultaba al Mirelurk entero bajo
         ' un percebe {32} porque su ARMO de piel declara {30..33}, y que dejaba las NakedHands dibujadas
         ' bajo un ARMO que declara 34/35 (el motor las desaloja por el loop 1).
-        Dim candidatoDibujado As New Dictionary(Of UInteger, MainForm.MeshCandidate)
-        For Each kvArma In candidatosDeLaArma
-            Dim bCarga = NpcMeshCollector.EntradaQueCargaElModelo(tablaDeSlots, kvArma.Key)
-            If bCarga < 0 OrElse kvArma.Value.Count = 0 Then Continue For
-            Dim armoDeLaEntrada = tablaDeSlots.ArmoId(bCarga)
-            Dim elegido = kvArma.Value.LastOrDefault(Function(x) x.Armo = armoDeLaEntrada).Cand
-            If elegido Is Nothing Then elegido = kvArma.Value(kvArma.Value.Count - 1).Cand
-            candidatoDibujado(kvArma.Key) = elegido
-        Next
+        Dim candidatoDibujado = CandidatoDibujadoDe(candidatosDeLaArma, tablaDeSlots)
         Dim CoveredForShape As Func(Of String, UInteger) =
             Function(shapeKey As String) NpcMeshCollector.SlotsCubiertosPorOtroModelo(tablaDeSlots, shapeKey)
         ' Estado del slot occluder para ESTE actor: uno solo, derivado de la tabla de dueños y del BOD2 del
@@ -614,6 +602,7 @@ Friend Class NpcRenderHost
 
         Dim hidden As Integer = 0
         Dim shown As Integer = 0
+        Dim ensamblajeCambio As Boolean = False
         For Each shape In LastRenderData.Shapes
             If shape Is Nothing Then Continue For
             Dim cat As MainForm.ShapeRenderCategory = MainForm.ShapeRenderCategory.Other
@@ -690,16 +679,9 @@ Friend Class NpcRenderHost
             Dim kindVis As MainForm.MeshCandidateKind = MainForm.MeshCandidateKind.Outfit
             Dim esAdjunto As Boolean = LastRenderData.ShapeKind.TryGetValue(shape, kindVis) AndAlso
                                        NpcMeshCollector.EsAdjuntoDeBiped(kindVis)
-            Dim modeloCargado As Boolean = True
-            If esAdjunto Then
-                Dim armaVis As UInteger = 0UI
-                LastRenderData.ShapeArmaAddonFormID.TryGetValue(shape, armaVis)
-                Dim candVis As MainForm.MeshCandidate = Nothing
-                LastRenderData.ShapeCandidate.TryGetValue(shape, candVis)
-                Dim elegidoVis As MainForm.MeshCandidate = Nothing
-                modeloCargado = candVis IsNot Nothing AndAlso
-                                candidatoDibujado.TryGetValue(armaVis, elegidoVis) AndAlso elegidoVis Is candVis
-            End If
+            Dim modeloCargado = ModeloCargadoDe(LastRenderData, shape, candidatoDibujado)
+            ' The toggles change which entry loads a model (EscribirEnsamblajeDe, the one writer): a change marks the buckets dirty below.
+            ensamblajeCambio = EscribirEnsamblajeDe(LastRenderData, shape, tablaDeSlots, modeloCargado) OrElse ensamblajeCambio
             Dim occludedByHeadwear As Boolean = False
             LastRenderData.ShapeOccludedByHeadwear.TryGetValue(shape, occludedByHeadwear)
             Dim meatcapCls As MainForm.MeatcapClassification = MainForm.MeatcapClassification.Normal
@@ -801,8 +783,95 @@ Friend Class NpcRenderHost
         ' condicionado porque el guard de arriba ya no exige control —el método calcula máscaras sobre
         ' `LastRenderData` y eso no necesita nada del render—. Sin este `IsNot Nothing` quedaba un
         ' NullReferenceException latente para todo llamador sin PreviewCtl.
+        ' S5 F2.1: an ActorAssembly that changed changes the registration, which the model computes when it rebuilds its buckets.
+        If ensamblajeCambio AndAlso PreviewCtl IsNot Nothing AndAlso PreviewCtl.Model IsNot Nothing Then PreviewCtl.Model.MarkRenderBucketsDirty()
         If PreviewCtl IsNot Nothing Then PreviewCtl.RefreshRender()
     End Sub
+
+    ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE its meshes are built (MainForm.RenderCurrentStateAsync, ahead of
+    ''' PreviewControl.RenderShapes). Every decision the library fixes when it builds or extracts a mesh reads the assembly
+    ''' (GameAttachLaw.IsActorPiece, user decision D-S5-19: ChainOriginOf, RootLoadOf, Fo4CullPathOf, RadiusCutsDrawnOf, OutsideAttachOf,
+    ''' RestTraceOf, SkinningHelper.MountedSkin); written only after the load (ApplyRenderToggleVisibility, from RevealAllShapes) they were the loose
+    ''' piece's for every NPC since F7f (CierreEnLoteNpcGate [npc-assembly-fixed]; the robobrain's left lightning gun cut by a stale skin root).
+    ''' The same writer as the toggles' (EscribirEnsamblajeDe over this render's table): a toggle later moves an entry, never the kind.</summary>
+    Friend Sub EscribirEnsamblajeAntesDeCargar(rd As MainForm.PreviewResolutionResult)
+        If rd Is Nothing OrElse rd.Shapes Is Nothing Then Return
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode capture [npc-assembly-fixed] / [cp-npc-sphere] directed mutant: the assembly written only after the load (the
+        ' order before F7i).
+        If NpcGateMutant.Activo("assembly-after-extract") Then Return
+#End If
+        Dim adj = ConstruirAdjuntos(rd)
+        Dim tabla = NpcMeshCollector.TablaDeDuenosPorSlot(adj.Adjuntos, Config_App.Current.Game)
+        Dim dibujado = CandidatoDibujadoDe(adj.CandidatosDeLaArma, tabla)
+        For Each shape In rd.Shapes
+            If shape Is Nothing Then Continue For
+            EscribirEnsamblajeDe(rd, shape, tabla, ModeloCargadoDe(rd, shape, dibujado))
+        Next
+    End Sub
+
+    ''' <summary>The candidate whose mesh the engine loads for each ARMA (ApplyRenderToggleVisibility's law, one seat): the last attached whose
+    ''' ARMO is the entry's that loads it (FO4 0x140359a6a, SSE 0x140218D71), else the ARMA's last attach.</summary>
+    Private Shared Function CandidatoDibujadoDe(candidatosDeLaArma As Dictionary(Of UInteger, List(Of (Armo As UInteger, Cand As MainForm.MeshCandidate))),
+                                                tabla As NpcMeshCollector.DuenosDeSlot) As Dictionary(Of UInteger, MainForm.MeshCandidate)
+        Dim r As New Dictionary(Of UInteger, MainForm.MeshCandidate)
+        For Each kvArma In candidatosDeLaArma
+            Dim bCarga = NpcMeshCollector.EntradaQueCargaElModelo(tabla, kvArma.Key)
+            If bCarga < 0 OrElse kvArma.Value.Count = 0 Then Continue For
+            Dim armoDeLaEntrada = tabla.ArmoId(bCarga)
+            Dim elegido = kvArma.Value.LastOrDefault(Function(x) x.Armo = armoDeLaEntrada).Cand
+            If elegido Is Nothing Then elegido = kvArma.Value(kvArma.Value.Count - 1).Cand
+            r(kvArma.Key) = elegido
+        Next
+        Return r
+    End Function
+
+    ''' <summary>Does the engine load the mesh of <paramref name="shape"/>'s candidate? Only for what goes through the biped table (skin, worn
+    ''' items): the candidate the table draws for its ARMA (CandidatoDibujadoDe). Anything else: True.</summary>
+    Private Shared Function ModeloCargadoDe(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape,
+                                            dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
+        Dim kindVis As MainForm.MeshCandidateKind = MainForm.MeshCandidateKind.Outfit
+        If Not (rd.ShapeKind.TryGetValue(shape, kindVis) AndAlso NpcMeshCollector.EsAdjuntoDeBiped(kindVis)) Then Return True
+        Dim armaVis As UInteger = 0UI
+        rd.ShapeArmaAddonFormID.TryGetValue(shape, armaVis)
+        Dim candVis As MainForm.MeshCandidate = Nothing
+        rd.ShapeCandidate.TryGetValue(shape, candVis)
+        Dim elegidoVis As MainForm.MeshCandidate = Nothing
+        Return candVis IsNot Nothing AndAlso dibujado.TryGetValue(armaVis, elegidoVis) AndAlso elegidoVis Is candVis
+    End Function
+
+    ''' <summary>S5 F2.1 (A3, P-2; rev-13): THE WRITER of a shape's ActorAssembly - the fact, never the game's order (PreviewModel's
+    ''' RegistrationOrder.AssemblyRank turns it into the order). A head part: its position in its list (NpcMeshCollector.HeadPartPositionsOf);
+    ''' a piece through the biped table (skin, worn): the entry whose model load hangs it - ProcessAttachments walks the entries 0..41
+    ''' (SSE 0x140218FB1..219218) and hangs a model the first time an entry loads it, the one EntradaQueCargaElModelo returns - or, when no
+    ''' entry loads it, past the walk (ActorAssembly.EntryNeverWalked); a chunk the skeleton's connect points mount (Fallout 4's object
+    ''' template): the skeleton's tree. From this render's table (the toggles decide what is attached). True when it changed.</summary>
+    Private Shared Function EscribirEnsamblajeDe(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape,
+                                                 tabla As NpcMeshCollector.DuenosDeSlot, modeloCargado As Boolean) As Boolean
+        Dim candAsm As MainForm.MeshCandidate = Nothing
+        rd.ShapeCandidate.TryGetValue(shape, candAsm)
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode assembly [assembly] directed mutant: the host does not write the fact (every shape stays Loose).
+        If NpcGateMutant.Activo("assembly-not-written") Then candAsm = Nothing
+#End If
+        If candAsm Is Nothing Then Return False
+        Dim ensamblaje As ActorAssembly
+        Dim posicion As Integer
+        If candAsm.Kind = MainForm.MeshCandidateKind.HeadPart Then
+            If Not rd.HeadPartPositions.TryGetValue(candAsm.HeadPartHdptFormID, posicion) Then
+                Throw New InvalidOperationException($"ActorAssembly: head part 0x{candAsm.HeadPartHdptFormID:X8} ('{shape.ShapeName}') has no position in its list")
+            End If
+            ensamblaje = ActorAssembly.HeadPart(posicion)
+        ElseIf candAsm.Kind = MainForm.MeshCandidateKind.Attachment Then
+            ensamblaje = ActorAssembly.Skeleton
+        Else
+            Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
+            ensamblaje = ActorAssembly.Worn(If(entrada < 0, ActorAssembly.EntryNeverWalked, entrada))
+        End If
+        If shape.ActorAssembly = ensamblaje Then Return False
+        shape.ActorAssembly = ensamblaje
+        Return True
+    End Function
 
     ''' <summary>Pristine *decoded* pixel layout used by <see cref="NpcRenderHost.PristineDiffusePixels"/>.
     ''' Pixels are stored as the level-0 mip in BGRA8 order (B, G, R, A in memory) because

@@ -1014,7 +1014,10 @@ Public Module FaceGenBuilder
         ' que el pass normal mute los slots), para correr el replacer completo en cualquier NPC y salvar _2c.NIF.
         Dim sseForcedHead As INiShape = Nothing
         Dim sseForcedComplexion As String = Nothing, sseForcedNormal As String = Nothing, sseForcedDetail As String = Nothing
-        For Each kv In hdptMap.OrderBy(Function(p) p.Value.Hdpt.TipoDeParte()).ThenBy(Function(p) p.Key)
+        ' S5 F5.4 (P-S5-7, decided 15-nov-2026 «orden del Creation Kit»): Skyrim SE writes the shapes in the inverse of each head part's
+        ' position in the list (HeadPartResolver.SseBakeShapeOrder), the CK's order, so the game draws the baked face as the view; Fallout 4
+        ' keeps its order by (type, EditorID): the one seat of the order, HeadPartResolver.BakeShapeOrder.
+        For Each kv In HeadPartResolver.BakeShapeOrder(hdptMap)
             Dim hdptName = kv.Key
             Dim hdpt = kv.Value.Hdpt
             Dim effectiveHeadPartType = kv.Value.EffectivePartType
@@ -1866,6 +1869,14 @@ Public Module FaceGenBuilder
                     End If
                 Next
 
+#If DEBUG Then
+                ' CierreEnLoteNpcGate --mode headpart-list [headpart-bake-children] directed mutant (S5 F5.4): the bake writes a child without
+                ' its skin instance (the game does not hang it: 0x1403C31F4..320D).
+                If isSSEBake AndAlso NpcGateMutant.Activo("hp-bake-unattachable-child") AndAlso shapeChildIdx.Count > 0 Then
+                    Dim sinPiel = TryCast(nif.GetBlock(shapeChildIdx(shapeChildIdx.Count - 1)), NiflySharp.Blocks.BSTriShape)
+                    If sinPiel IsNot Nothing AndAlso sinPiel.SkinInstanceRef IsNot Nothing Then sinPiel.SkinInstanceRef.Index = -1
+                End If
+#End If
                 ' root.Children = huesos + BSFaceGenNiNodeSkinned ; skinnedNode.Children = los shapes
                 boneChildIdx.Add(skinnedIdx)
                 faceGenRoot.Children.SetIndices(boneChildIdx)
@@ -2150,8 +2161,7 @@ Public Module FaceGenBuilder
     ''' .tri y el PartType para construir cada shape.</para></summary>
     Private Function BuildAllowedShapeMap(state As MainForm.NPCVisualState,
                                           resHeadParts As ResolucionDeHeadParts) As Dictionary(Of String, HeadPartResolver.HdptChainEntry)
-        Dim allowed As New Dictionary(Of String, HeadPartResolver.HdptChainEntry)(StringComparer.OrdinalIgnoreCase)
-        If state Is Nothing Then Return allowed
+        If state Is Nothing Then Return New Dictionary(Of String, HeadPartResolver.HdptChainEntry)(StringComparer.OrdinalIgnoreCase)
 
         ' Seed from the SAME head-part list the live render walks: NpcMeshCollector does
         ' MergeHeadPartsWithRaceDefaults(state) over state.HeadPartFormIDs, where `state` is the
@@ -2164,19 +2174,13 @@ Public Module FaceGenBuilder
         ' ⛔ Y por la MISMA SEDE que el render: `resHeadParts` es la instancia que MainForm le pasa a
         ' los dos. Acá antes entraba el `pluginManager` pelado, o sea que el bake resolvía sin
         ' borradores mientras el preview sí los veía.
-        Dim mergedRoots = HeadPartResolver.MergeHeadPartsWithRaceDefaults(
-            state.RaceFormID, state.IsFemale, state.HeadPartFormIDs, resHeadParts)
-
         ' Walk the chain via the shared HNAM-expanding iterator (cycles guarded inside). Each
         ' entry carries the EFFECTIVE part type (Misc hairline under hair → Hair=3), the single
         ' source of truth shared with the render walk — so the bake colors sub-parts like the
-        ' render does. First-write wins on EditorID collisions.
-        For Each entry In HeadPartResolver.EnumerateHdptChain(mergedRoots, resHeadParts)
-            If String.IsNullOrEmpty(entry.Hdpt.EditorID) Then Continue For
-            If Not allowed.ContainsKey(entry.Hdpt.EditorID) Then allowed(entry.Hdpt.EditorID) = entry
-        Next
-
-        Return allowed
+        ' render does. First-write wins on EditorID collisions. S5 F5.4: the one seat of the map is
+        ' HeadPartResolver.BakeShapeMap (also the gate's, CierreEnLoteNpcGate --mode bake-order); in Skyrim SE
+        ' each entry carries its position in the list (SseBakeShapeOrder).
+        Return HeadPartResolver.BakeShapeMap(state.RaceFormID, state.IsFemale, state.HeadPartFormIDs, resHeadParts)
     End Function
 
     ' Biped object slot bits used by head-part occlusion, aliased to the shared BipedSlots table

@@ -376,14 +376,15 @@ Public Class HeadPartPicker_Form
             Dim armado = PreviewDeHeadPart.FormasDeLaCadena(c.FormID, _res)
             Dim allShapes = armado.Formas
             Dim chainCount = armado.NodosDeLaCadena
-            If allShapes.Count = 0 Then
+            ' S5 X16: a chain whose meshes give no shape but leave shapes out (a sky NIF) loads all the same: its frame says why.
+            If allShapes.Count = 0 AndAlso Not NifRenderableShape.LeavesShapesOut(armado.Nifs) Then
                 ClearPreview("(no renderable shapes resolved for this HDPT chain)")
                 Return
             End If
 
             ' Synchronous, single-call entry point: PreviewControl applies sane defaults
             ' (no skinning resolver, no morph resolver, identity pose) and runs the pipeline.
-            _preview.RenderShapes(allShapes)
+            _preview.RenderShapes(allShapes, Nothing, armado.Nifs)
             _lastPreviewFormID = c.FormID
         Finally
             _previewLoadInProgress = False

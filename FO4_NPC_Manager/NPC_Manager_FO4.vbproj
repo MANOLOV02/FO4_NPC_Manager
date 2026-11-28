@@ -89,6 +89,10 @@
          hoja de comparacion por valor (`ComparacionPorValor`), las tres Friend A PROPOSITO. Mismo criterio
          que los demas: IVT antes que ampliar la superficie publica. -->
     <InternalsVisibleTo Include="HerenciaAlDibujarGate" />
+    <!-- S5 F5.4 (plan 11b P-S5-a): Tools/CierreEnLoteNpcGate judges the head-part list where the real code runs - the bake of the two
+         synthetic cases (FaceGenBuilder.BuildCharGen and BakeOutputRoot, Friend), the preset (MainForm.CopiarLookParaArnes, the Debug
+         door of BuildPresetFromState) and NPC Manager's directed mutants (NpcGateMutant). IVT before widening the public surface. -->
+    <InternalsVisibleTo Include="CierreEnLoteNpcGate" />
     <!-- ⛔ RONDA 16 (rev-44): SE QUITO el IVT de PresetCargaEstadoMotorGate que la ronda 14 (rev-37) habia agregado.
          Estaba SOLO para poder llamar `NpcOverrideSaver.SexoEfectivoParaGuardado`, que era Friend; en la ronda 16 esa
          funcion pasa a Public porque es la ENTRADA OBLIGATORIA de una API Public (`NpcRecordOverlay.SombraDeGuardado` ya

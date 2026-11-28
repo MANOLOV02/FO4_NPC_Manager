@@ -125,6 +125,34 @@ Public NotInheritable Class SceneNifExporter
     ''' <param name="hasOcclusion">Sale True si algún triángulo está oculto por segmento/partición.</param>
     ''' <param name="allTrianglesHidden">Sale True si NO queda ningún triángulo vivo: el shape entero es
     ''' invisible y no se exporta (no es un fallo — en pantalla tampoco hay nada).</param>
+    ''' <summary>rev-97 of the S5 closing (user decision D-S5-21 of 25-nov-2026: "Export Model" = what the view shows): THE one reading of
+    ''' the triangles the export leaves out - the set the render drew the shape without (<c>mesh.HiddenTriangles</c>, the filter of its
+    ''' element buffer: EnsureZapIndexBuffer / SegmentLaw), so the export follows the box "Render hidden segments" as the view does.
+    ''' CierreEnLoteNpcGate --mode export-scene [export-as-seen] judges it in both positions of the box, with two directed mutants (DEBUG
+    ''' only, NpcGateMutant): "export-keeps-hidden" (the hidden set ignored: what the view hides exported) and "export-drops-shown" (the
+    ''' game's worn and outside-segment masks applied whatever the box: what the view shows dropped).</summary>
+    Private Shared Function TriangulosOcultosDibujados(mesh As PreviewModel.RenderableMesh, src As IRenderableShape) As Boolean()
+        Dim occl As Boolean() = mesh.HiddenTriangles
+#If DEBUG Then
+        If NpcGateMutant.Activo("export-keeps-hidden") Then Return Nothing
+        If NpcGateMutant.Activo("export-drops-shown") Then
+            Dim subIdx = TryCast(src?.NifShape, NiflySharp.Blocks.BSSubIndexTriShape)
+            If subIdx IsNot Nothing Then
+                Dim puesta = BSTriShapeGeometry.ComputeHiddenTriangles(subIdx, src.CoveredSlotsMask, src.OccluderSlotMask, src.OccluderConDispositivo)
+                Dim fuera = BSTriShapeGeometry.OutsideSegmentTriangles(subIdx)
+                Dim n = CInt(subIdx.TriangleCount)
+                Dim h(n - 1) As Boolean
+                For i = 0 To n - 1
+                    h(i) = (occl IsNot Nothing AndAlso i < occl.Length AndAlso occl(i)) OrElse (puesta IsNot Nothing AndAlso i < puesta.Length AndAlso puesta(i)) OrElse
+                           (fuera IsNot Nothing AndAlso i < fuera.Length AndAlso fuera(i))
+                Next
+                Return h
+            End If
+        End If
+#End If
+        Return occl
+    End Function
+
     Private Shared Function ComputeVertexDropMask(mesh As PreviewModel.RenderableMesh,
                                                   srcRenderable As IRenderableShape,
                                                   liveGeom As SkinnedGeometry,
@@ -133,7 +161,7 @@ Public NotInheritable Class SceneNifExporter
                                                   ByRef allTrianglesHidden As Boolean) As Boolean()
         Dim vm = liveGeom.VertexMask
         Dim hasZap As Boolean = srcRenderable.ApplyZaps AndAlso vm IsNot Nothing AndAlso vm.Length = n
-        Dim occl As Boolean() = mesh.HiddenTriangles
+        Dim occl As Boolean() = TriangulosOcultosDibujados(mesh, srcRenderable)
         hasOcclusion = occl IsNot Nothing AndAlso Array.IndexOf(occl, True) >= 0
         allTrianglesHidden = False
 
@@ -475,7 +503,7 @@ Public NotInheritable Class SceneNifExporter
                 Dim hasOccl As Boolean
                 Dim allHidden As Boolean
                 Dim vertexDropped = ComputeVertexDropMask(mesh, srcRenderable, liveGeom, n, hasOccl, allHidden)
-                Dim occl As Boolean() = mesh.HiddenTriangles
+                Dim occl As Boolean() = TriangulosOcultosDibujados(mesh, srcRenderable)
                 ' Shape enteramente oculto (el caso típico del body tapado en SSE, donde la
                 ' oclusión por partición es whole-mesh): no se exporta, igual que un RenderHide.
                 ' No cuenta como fallo — en pantalla tampoco hay nada.
