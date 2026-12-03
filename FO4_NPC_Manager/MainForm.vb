@@ -6648,6 +6648,8 @@ Public Class MainForm
         ' los handles de una pestana entera de NUD, sliders y swatches; el Finally solo saca handlers.
         ' rev-98: NPC Manager's main view is the composite one (the actor's pieces): the dialog's box is that class's.
         Using form As New LightRigForm(HiddenSegmentsView.Composite)
+            ' shadows v3 §10.5 #8: the active view's size, for the memory notice's line of the visibility target (and Skyrim SE's AO intermediate)
+            If _previewControl IsNot Nothing Then form.ActiveViewSize = _previewControl.ClientSize
             AddHandler form.LightsChanged, AddressOf OnLightRigChanged
             AddHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
             Try

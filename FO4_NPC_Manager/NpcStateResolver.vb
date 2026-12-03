@@ -677,13 +677,9 @@ Friend NotInheritable Class NpcStateResolver
         Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
         If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return ""
 
-        Dim race = _ctx.ParseRaceCanonCached(raceRec)
-        Dim maleSkel = If(race.MaleSkeletalModelPresente, race.MaleSkeletalModel, "")
-        Dim femaleSkel = If(race.FemaleSkeletalModelPresente, race.FemaleSkeletalModel, "")
-        Dim skeletonPath = If(state.IsFemale, femaleSkel, maleSkel)
-        If String.IsNullOrWhiteSpace(skeletonPath) Then
-            skeletonPath = If(maleSkel <> "", maleSkel, femaleSkel)
-        End If
+        ' The library's one choice by sex (RaceSkeleton.Key, shadows v3 D8; the same result as the body it replaced: ParityGate
+        ' race-skeleton-equivalence); the key and the warning stay here.
+        Dim skeletonPath = RaceSkeleton.Key(_ctx.ParseRaceCanonCached(raceRec), state.IsFemale)
 
         Dim dictionaryKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(skeletonPath)
         If dictionaryKey = "" Then warnings.Add($"No skeleton path resolved for race {state.RaceFormID:X8}")
