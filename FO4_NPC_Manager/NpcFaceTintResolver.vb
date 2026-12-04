@@ -1167,6 +1167,7 @@ Friend NotInheritable Class NpcFaceTintResolver
             Dim pr = FaceTintCompositor.ApplyFaceTintPipeline(host.CompositorState, host.TintGpuCache,
                                                               seedTex, 0, 0, w, h, layers, New List(Of FaceRegionSwapInput)(),
                                                               SseFaceTintComposer.AccumSpaceCapability,
+                                                              stage:=SseFaceTintComposer.FaceComposeStage,
                                                               baseDiffuseSpace:=CInt(FaceTintConvention.OutputSpaceForChannel(FaceTintChannel.Diffuse)))
             ' Sin fallback silencioso: si HAY capas y el pipeline no devolvió una textura fresca, es un FALLO del GPU
             ' (no "usá el base"): devolver la seed daría un facetint neutro y el NPC saldría con el tono equivocado

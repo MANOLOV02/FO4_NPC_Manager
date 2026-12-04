@@ -286,9 +286,11 @@ Public Module FaceGenBuilder
     ''' <para>El de ANCHOS va primero: es la base de la que dependen los demás. Si los anchos divergen, el
     ''' MISMO binario hornea caras distintas según la CPU y un gate de bytes de UNA máquina no lo vería. Ese
     ''' es, exactamente, el único motivo por el que esta lista existe dentro de una app que se distribuye.</para>
-    ''' <para>Estos OCHO viven en <c>Tools/ParityGate</c>, no acá: <c>glsl-ascii</c>,
-    ''' <c>fold-golden</c>, <c>accum-space</c>, <c>cache-keys</c>, <c>bilinear</c>, <c>resample-hoist</c>,
-    ''' <c>qnam-face</c> y <c>softlight-inv</c>. NO es pérdida de cobertura —siguen corriendo, como gate de
+    ''' <para>Estos SIETE viven en <c>Tools/ParityGate</c>, no acá: <c>glsl-ascii</c>,
+    ''' <c>fold-golden</c>, <c>cache-keys</c>, <c>bilinear</c>, <c>resample-hoist</c>,
+    ''' <c>qnam-face</c> y <c>softlight-inv</c> (el octavo, <c>accum-space</c>, se retiró el 3-dic-2026: AccumSpace se
+    ''' asigna en UN lugar desde FaceTintConvention.AccumStorageSpace, que no recibe etapa, y ningún gate vigila esa
+    ''' asignación — veredicto F0 r2 adenda 26 §4). NO es pérdida de cobertura —siguen corriendo, como gate de
     ''' BUILD— y NO pueden volver: su resultado no depende de la máquina del usuario, así que correrlos en el
     ''' binario de producción no descubre nada y cuesta ~1 s en el primer Bake. Dos de ellos además MUTABAN
     ''' globales de producción en caliente. Ver memoria 00-reglas-self-tests-no-van-en-el-binario.</para>
@@ -2762,7 +2764,8 @@ Public Module FaceGenBuilder
         Dim pr = FaceTintCompositor.ApplyFaceTintPipeline(host.CompositorState, host.TintGpuCache,
                                                           baseTex, 0, 0, w, h, layers, New List(Of FaceRegionSwapInput)(),
                                                           SseFaceTintComposer.AccumSpaceCapability,
-                                                          baseDiffuseIsLinearOnGpu:=True)
+                                                          baseDiffuseIsLinearOnGpu:=True,
+                                                          stage:=SseFaceTintComposer.FaceComposeStage)
         Dim resultId = If(pr IsNot Nothing AndAlso pr.Diffuse IsNot Nothing AndAlso pr.Diffuse.IsFresh, pr.Diffuse.TextureId, baseTex)
         Dim gbuf = ReadbackGlBgra(resultId, npix)
         If resultId <> baseTex Then Try : OpenTK.Graphics.OpenGL4.GL.DeleteTexture(resultId) : Catch : End Try

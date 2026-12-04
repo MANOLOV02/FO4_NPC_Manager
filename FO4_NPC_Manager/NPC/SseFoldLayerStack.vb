@@ -102,6 +102,7 @@ Friend Module SseFoldLayerStack
                                                                    seedTex, 0, 0, w, h, tintLayers,
                                                                    New List(Of FaceRegionSwapInput)(),
                                                                    SseFaceTintComposer.AccumSpaceCapability,
+                                                                   stage:=SseFaceTintComposer.FaceComposeStage,
                                                                    baseDiffuseSpace:=sp.Tint)
                 If prT Is Nothing OrElse prT.Diffuse Is Nothing OrElse Not prT.Diffuse.IsFresh Then Return 0
                 tintTex = prT.Diffuse.TextureId
@@ -172,7 +173,8 @@ Friend Module SseFoldLayerStack
                 '    SseFaceTintComposer.ComposeLinearRgba (seed de la ley + las mismas capas + acumulador).
                 Dim accF = FaceTintCpuCompositor.ComposeChannelAccum(
                     SseFaceTintComposer.BuildSeedSpec(), w, h, FaceTintChannel.Diffuse,
-                    tintLayers, Nothing, Nothing, FaceTintCpuCompositor.FaceTintAlphaPolicy.Opaque)
+                    tintLayers, Nothing, Nothing, FaceTintCpuCompositor.FaceTintAlphaPolicy.Opaque,
+                    stage:=SseFaceTintComposer.FaceComposeStage)
                 facetintCpu = If(accF Is Nothing, Nothing, FaceTintCpuCompositor.AccumToRgbaAos(accF))
                 If facetintCpu Is Nothing Then
                     Logger.LogLazy(Function() "[SSE-FOLD] PARITY: la réplica CPU del facetint salió Nothing ⇒ esta imagen NO se compara (no se reporta paridad falsa).")
