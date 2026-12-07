@@ -84,7 +84,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         ' descarta), asi que nadie lo va a usar como cache de la base. `Nothing` se lee como VENCIDA, que es la
         ' respuesta correcta para un estado que ni siquiera esta en pantalla. Ver
         ' `MainForm.NPCVisualState.BaseArmadaDesde`.
-        Dim proy = NpcStateFactory.ProyectarEstado(sombra, root,
+        Dim proy = NpcStateFactory.ProyectarEstado(sombra, _ctx.PluginManager, root,
                                                    NpcStateFactory.CreateOwnInventoryState(sombra), preset,
                                                    raw, baseArmadaDesde:=Nothing, baseArmadaDesdeTerminal:=Nothing)
         ' La caida a RACE.WNAM es UNA rama de esto, no una ley aparte.

@@ -5081,6 +5081,16 @@ Public Class MainForm
     Friend Sub AplicarTinteDeCaraParaArnes(state As NPCVisualState, renderData As PreviewResolutionResult, host As NpcRenderHost)
         _faceTintResolver.ApplyFaceTintOverlay(state, renderData, host)
     End Sub
+
+    ''' <summary>Harness hook (cait_crucifijo rv-67): el plan que arma el render de la app para <paramref name="variante"/> - el colector, los
+    ''' esqueletos por ARMA y el SkeletonResolver de la peticion (BuildRenderPlan), con la version de peticion vigente -, para que el arnes
+    ''' dibuje el NPC con su esqueleto como la app (RenderShapes(Request)) y no con el esqueleto vacio de RenderShapes(Shapes). Datos Nothing
+    ''' cuando la peticion quedo vieja o el plan no da datos.</summary>
+    Friend Function PlanDeRenderParaArnes(variante As PreviewVariantDefinition, host As NpcRenderHost, state As NPCVisualState) As (Datos As PreviewResolutionResult, Request As RenderRequest)
+        Dim plan = BuildRenderPlan(variante, host, state, _previewRequestVersion)
+        If plan Is Nothing OrElse plan.RenderData Is Nothing Then Return (Nothing, Nothing)
+        Return (plan.RenderData, plan.Request)
+    End Function
 #End If
 
     ''' <summary>Build the LM body-overlay ("tattoo") template cache: <c>LoadOverlayMods</c> over the plugins this session
@@ -8428,6 +8438,18 @@ Public Class MainForm
         Return _materialResolver.ResolveNpcBodySkinToneColor(host.LastRenderedState)
     End Function
 
+    ''' <summary>True cuando el NPC del host es de Skyrim SE y su raza no tiene capa de tono (TINP 6): el CK SSE le da el tinte neutro
+    ''' (128,128,128) (0x14190EF5D) y el ajuste del editor se aplica sobre ese neutro, ley de la app (decision gd12-07, gd-12
+    ''' §10.2.6). El panel Skin Tint lo usa para avisarlo.</summary>
+    Friend Function RazaSinCapaDeTonoSse(host As NpcRenderHost) As Boolean
+        If host Is Nothing OrElse host.LastRenderedState Is Nothing Then Return False
+        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then Return False
+        Dim st = host.LastRenderedState
+        Dim rr = _pluginManager.GetRecord(st.RaceFormID)
+        If rr Is Nothing OrElse rr.Header.Signature <> "RACE" Then Return False
+        Return Not SseFaceTintComposer.RaceHasSkinToneLayer(_pluginManager, st.RaceFormID, st.IsFemale)
+    End Function
+
     ''' <summary>Facade for the editors: delegates to the skin-override live-preview fast-path. Kept on
     ''' MainForm so EditBody_Form's <c>_mainForm.RefreshBodySkinLivePreview</c> call site stays
     ''' unchanged.</summary>
@@ -11154,7 +11176,7 @@ Public Class MainForm
             ' declare uno AJENO: si declara una fuente de Traits distinta del root, la base SI se armo con ella y
             ' la fecha falta.
             ' ⛔⛔ HUECO DECLARADO: la cadena que NO RESOLVIO no deja rastro en el estado. `ResolveTraitsStateFromNPC`
-            ' cae a `CreateOwnTraitsState(npc)` cuando `FuenteDelRender` devuelve Nothing, y eso pone
+            ' cae a `CreateOwnTraitsState(npc, pm)` cuando `FuenteDelRender` devuelve Nothing, y eso pone
             ' `SourceFormID = npc.FormID` -- o sea que un heredero cuya plantilla falta es INDISTINGUIBLE de un NPC
             ' que no hereda. Consecuencia: si esa plantilla aparece a mitad de sesion (otro orden de carga, un
             ' plugin que se monta), esta funcion sigue diciendo "vigente" y se sirve la base armada SIN plantilla.
@@ -11208,6 +11230,18 @@ Public Class MainForm
     ''' heredero DERIVA del tinte de su plantilla.</para></summary>
     Friend Function TonoDelCuerpoParaArnes(state As NPCVisualState) As Color?
         Return _materialResolver.ResolveNpcBodySkinToneColor(state)
+    End Function
+
+    ''' <summary>⛔ Costura de arnes (EstadoAbGate --qnam-preview, gd-12 §10.4): LA guarda del soft-light del cuerpo que lee el
+    ''' render (NpcFaceTintResolver.AplicaSoftLightDelCuerpo), no una copia.</summary>
+    Friend Function AplicaSoftLightDelCuerpoParaArnes(state As NPCVisualState) As Boolean
+        Return _faceTintResolver.AplicaSoftLightDelCuerpo(state)
+    End Function
+
+    ''' <summary>⛔ Costura de arnes (EstadoAbGate --qnam-preview [qnam-preview-skee]): el tono de los centinelas skee −2 de la
+    ''' vista previa, la misma funcion que usa el pliegue (NpcFaceTintResolver.TonoDeSkeeDeLaVistaPrevia).</summary>
+    Friend Function TonoDeSkeeParaArnes(state As NPCVisualState) As Double()
+        Return _faceTintResolver.TonoDeSkeeDeLaVistaPrevia(state)
     End Function
 #End If
 

@@ -69,21 +69,17 @@ Public Module SseSkeeMaskReader
     Public Function ReadNifMaskLayersRaw(nif As Nifcontent_Class_Manolo, shape As NiflySharp.INiShape) As List(Of SkeeMaskLayerRaw)
         Dim outLayers As New List(Of SkeeMaskLayerRaw)
         If nif Is Nothing OrElse nif.Blocks Is Nothing OrElse shape Is Nothing OrElse shape.ExtraDataList Is Nothing Then Return outLayers
-        Dim blocks = nif.Blocks
+        ' S6 audit r2 au-15 (user decision of 5-dec-2026, "leer como RaceMenu"; chapter closed, touched with the user's approval for this only):
+        ' skee reads MASKT from the LOADED 3D (TintMaskInterface.cpp:180-185: VisitObjects -> GetAsBSGeometry -> GetExtraData(object,
+        ' "MASKT")); a shape Skyrim SE's loader converted carries no extra data (V10 c) - the one owner, Nifcontent_Class_Manolo.ExtraDataAfterLoad
+        If Not nif.ExtraDataAfterLoad(TryCast(shape, NiflySharp.Blocks.NiObjectNET)) Then Return outLayers
 
-        Dim maskt As NiflySharp.Blocks.NiStringsExtraData = Nothing
-        Dim maskc As NiflySharp.Blocks.NiIntegersExtraData = Nothing
-        Dim maska As NiflySharp.Blocks.NiFloatsExtraData = Nothing
-        For Each edRef In shape.ExtraDataList.References
-            If edRef.Index < 0 OrElse edRef.Index >= blocks.Count Then Continue For
-            Dim blk = blocks(edRef.Index)
-            Dim nm = TryCast(blk, NiflySharp.Blocks.NiExtraData)?.Name?.String
-            Select Case nm
-                Case "MASKT" : maskt = TryCast(blk, NiflySharp.Blocks.NiStringsExtraData)
-                Case "MASKC" : maskc = TryCast(blk, NiflySharp.Blocks.NiIntegersExtraData)
-                Case "MASKA" : maska = TryCast(blk, NiflySharp.Blocks.NiFloatsExtraData)
-            End Select
-        Next
+        ' S6 audit r3 au-25: each one is ni_cast(NifUtils::GetExtraData(object, name)) (TintMaskInterface.cpp:185 / 193 / 201) - the engine's
+        ' GetExtraData, the one owner Nifcontent_Class_Manolo.ExtraDataDeNombre: the first of the list with that name, names folding case
+        Dim net = TryCast(shape, NiflySharp.Blocks.NiObjectNET)
+        Dim maskt = TryCast(nif.ExtraDataDeNombre(net, "MASKT"), NiflySharp.Blocks.NiStringsExtraData)
+        Dim maskc = TryCast(nif.ExtraDataDeNombre(net, "MASKC"), NiflySharp.Blocks.NiIntegersExtraData)
+        Dim maska = TryCast(nif.ExtraDataDeNombre(net, "MASKA"), NiflySharp.Blocks.NiFloatsExtraData)
         If maskt Is Nothing OrElse maskt.Data Is Nothing OrElse maskt.Data.Count = 0 Then Return outLayers
 
         For i = 0 To maskt.Data.Count - 1

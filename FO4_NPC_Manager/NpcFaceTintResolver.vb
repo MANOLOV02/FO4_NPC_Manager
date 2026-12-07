@@ -440,7 +440,7 @@ Friend NotInheritable Class NpcFaceTintResolver
                 End If
                 If mustFold OrElse forceFoldDebug Then
                     Dim foldedKeyOut As String = ""
-                    If ApplySseFacetintFolded(materialBase, npcData, race, model, host, skeeRaw, faceOvl, foldedKeyOut, state.RaceFormID) Then
+                    If ApplySseFacetintFolded(materialBase, npcData, race, model, host, skeeRaw, faceOvl, foldedKeyOut, state, state.RaceFormID) Then
                         If Not String.IsNullOrEmpty(complexionKey) Then seenFaceMeshes.Add(complexionKey)
                         ' ACÁ se conecta el diffuse plegado con el bind: MaterialData.SseFoldedDiffuseKey es lo
                         ' único que hace que DiffuseTexture_ID devuelva la textura per-NPC en vez de la del
@@ -726,6 +726,7 @@ Friend NotInheritable Class NpcFaceTintResolver
                                             skeeRaw As IList(Of SseSkeeMaskReader.SkeeMaskLayerRaw),
                                             faceOvl As IList(Of RaceMenuJslot.JslotOverlayNode),
                                             ByRef foldedDiffuseKey As String,
+                                            state As MainForm.NPCVisualState,
                                             Optional effRaceFid As UInteger = 0UI) As Boolean
         foldedDiffuseKey = ""
         If npcData Is Nothing Then Return False
@@ -795,9 +796,7 @@ Friend NotInheritable Class NpcFaceTintResolver
         Dim detailAcc As Single() = Nothing
         If Not String.IsNullOrEmpty(detPath) Then detailAcc = SseFaceTintComposer.DecodeTextureRgba(detPath, w, h)
         ' Skin tone (QNAM) para los sentinels de las capas skee — también común a los dos caminos.
-        Dim skinRgb As Double() = Nothing
-        Dim q = SseFaceTintComposer.ResolveSkinToneQnam(_ctx.PluginManager, npcData, race, effRaceFid, npcData.Record.ConfigurationFlagsFemale)
-        If q.HasValue Then skinRgb = New Double() {q.Value.R / 255.0, q.Value.G / 255.0, q.Value.B / 255.0}
+        Dim skinRgb = TonoDeSkeeDeLaVistaPrevia(state)
 
         ' --- 3. LA CADENA (facetint → fold → capas → inversa): PURA GPU o PURA CPU según el flag de la cámara.
         ' EL FLAG (Setting_GPUSkinning) ES EL ÚNICO QUE DECIDE, y cada camino es PURO de punta a punta:
@@ -1076,7 +1075,8 @@ Friend NotInheritable Class NpcFaceTintResolver
             ' por canal acota antes de escribir el byte); al dejar de pasar por bytes hay que hacerlo EXPLÍCITO o
             ' se rompe la paridad: el GPU clampea siempre (`res_c = clamp(res_c, 0.0, 1.0)` en el fragment del
             ' compositor) y el CPU quedaría sin acotar. Es ALCANZABLE: en SseFaceTintComposer.ComposeLayer la
-            ' cobertura es `mask × tinv` con `tinv = TINV/100` SIN acotar ⇒ el lerp puede pasarse de [0,1].
+            ' cobertura es `mask × t` con la t de la capa del CK (L1-L2, SseFaceTintComposer.TDeLaCapaDelCk: hasta 1,27) SIN acotar
+            ' ⇒ el lerp puede pasarse de [0,1].
             For i = 0 To W * H - 1
                 For ch = 0 To 2
                     Dim v = acc(i * 4 + ch)
@@ -1271,35 +1271,12 @@ Friend NotInheritable Class NpcFaceTintResolver
     ''' face) as material SkinTintColor + SkinTintAlpha. The SkinTint shader soft-lights the untoned body
     ''' diffuse with it at render (the G-buffer record's TintColor, Fo4GBufferConstants.TintColor: engine-faithful) — nothing is
     ''' baked into the texture,
-    ''' so the body needs NO pristine snapshot. Guarded by the race's SkinTone tint catalog (humans have it;
-    ''' synth/ghoul/robot don't → skip; their skin shapes aren't human skin-tone).</summary>
+    ''' so the body needs NO pristine snapshot. Guarded by <see cref="AplicaSoftLightDelCuerpo"/>: in FO4 the race's SkinTone tint
+    ''' catalog (humans have it; synth/ghoul/robot don't → skip); in SSE "there is a tone" (the game tints the SkinTint shapes of
+    ''' every race with the QNAM it loaded, gd-12 §10.2.5).</summary>
     Private Sub TryApplyBodySkinSoftLight(state As MainForm.NPCVisualState, Optional host As NpcRenderHost = Nothing)
         If host Is Nothing Then host = _hostProvider()
-        If state Is Nothing OrElse Not state.HasTextureLighting Then
-            If Logger.Enabled Then
-                Dim hasSt = (state IsNot Nothing AndAlso state.HasTextureLighting)
-                Logger.LogLazy(Function() $"[SSE-BODY] EARLY-RETURN state Nothing or HasTextureLighting=False (hasTL={hasSt}) → body skin tone NOT applied")
-            End If
-            Return
-        End If
-        Dim raceRec = If(state.RaceFormID <> 0UI, _ctx.PluginManager.GetRecord(state.RaceFormID), Nothing)
-        Dim race As Canon.IRace = Nothing
-        If raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE" Then race = _ctx.ParseRaceCanonCached(raceRec)
-        ' Game-aware skin-tone catalog guard. FO4: race's slot-12 SkinTone tint options. SSE: no slot-12 —
-        ' the race's tint layer whose TINP mask type == 6 (RaceHasSkinToneLayer). FO4 branch unchanged.
-        If Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
-            If Not SseFaceTintComposer.RaceHasSkinToneLayer(_ctx.PluginManager, state.RaceFormID, state.IsFemale) Then
-                If Logger.Enabled Then
-                    Dim rfL = state.RaceFormID
-                    Logger.LogLazy(Function() $"[SSE-BODY] EARLY-RETURN race 0x{rfL:X8} has NO skin-tone layer (TINP=6) → body skin tone NOT applied")
-                End If
-                Return
-            End If
-        Else
-            If race Is Nothing Then Return
-            Dim skinGroups = LmCustomTintLoader.Fusionar(race, state.IsFemale, _ctx.PluginManager, _ctx.DataPath)
-            If skinGroups.BuscarOpcionesPorSlot(TintSlot.SkinTone).Count = 0 Then Return
-        End If
+        If Not AplicaSoftLightDelCuerpo(state) Then Return
         Dim model = host.PreviewCtl.Model
         If model Is Nothing OrElse model.meshes Is Nothing Then Return
         Dim qnam = state.TextureLightingColor
@@ -1361,6 +1338,48 @@ Friend NotInheritable Class NpcFaceTintResolver
             Logger.LogLazy(Function() $"[SSE-BODY] total body SkinTint shapes tinted = {ac}")
         End If
     End Sub
+
+    ''' <summary>LA GUARDA DEL SOFT-LIGHT DEL CUERPO, escrita UNA vez (gd-12 §10.2.5): la lee <see cref="TryApplyBodySkinSoftLight"/>
+    ''' y EstadoAbGate --qnam-preview (por la costura de MainForm), asi el gate mide la misma.
+    ''' <list type="bullet">
+    ''' <item>Skyrim SE: «hay tono». El juego tiñe las shapes SkinTint (tecnica 5) de TODA raza con el QNAM que cargo (0x43DA10
+    ''' copia a las shapes tipo 5, SSE_SHADER_AUDIT.md), y siempre tiene bytes (sin QNAM en ninguna version, (0,0,0), que tiñe a²):
+    ''' con el lector unico todo estado de SSE trae tono. La capa de tono de la raza (RaceHasSkinToneLayer) ya no es guarda.</item>
+    ''' <item>Fallout 4: sin cambio, el catalogo de la raza (las opciones del slot 12 SkinTone).</item>
+    ''' </list></summary>
+    Friend Function AplicaSoftLightDelCuerpo(state As MainForm.NPCVisualState) As Boolean
+        If state Is Nothing OrElse Not state.HasTextureLighting Then
+            If Logger.Enabled Then
+                Dim hasSt = (state IsNot Nothing AndAlso state.HasTextureLighting)
+                Logger.LogLazy(Function() $"[SSE-BODY] EARLY-RETURN state Nothing or HasTextureLighting=False (hasTL={hasSt}) → body skin tone NOT applied")
+            End If
+            Return False
+        End If
+        If Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
+#If DEBUG Then
+            ' GATE (EstadoAbGate --qnam-preview, mutante propio): la guarda de antes de gd-12, la capa de tono de la raza.
+            If NpcGateMutant.Activo("qnam-preview-guarda-capa") AndAlso
+               Not SseFaceTintComposer.RaceHasSkinToneLayer(_ctx.PluginManager, state.RaceFormID, state.IsFemale) Then Return False
+#End If
+            Return True
+        End If
+        Dim raceRec = If(state.RaceFormID <> 0UI, _ctx.PluginManager.GetRecord(state.RaceFormID), Nothing)
+        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return False
+        Dim race = _ctx.ParseRaceCanonCached(raceRec)
+        If race Is Nothing Then Return False
+        Dim skinGroups = LmCustomTintLoader.Fusionar(race, state.IsFemale, _ctx.PluginManager, _ctx.DataPath)
+        Return skinGroups.BuscarOpcionesPorSlot(TintSlot.SkinTone).Count > 0
+    End Function
+
+    ''' <summary>EL TONO DE PIEL de los centinelas skee −2 en la vista previa (RGB [0,1]): el MISMO valor que el estado del cuerpo
+    ''' (<see cref="NpcMaterialResolver.ResolveNpcBodySkinToneColor"/>: el QNAM que carga el juego, o el derivado cuando el guardado
+    ''' lo recalcula), igual que el bake, que lee la sombra (FaceGenBuilder.SseSkinRgbForNpc) - gd-12 §10.2.3. Nothing sin estado.
+    ''' EstadoAbGate --qnam-preview [qnam-preview-skee] lo lee por la costura de MainForm.</summary>
+    Friend Function TonoDeSkeeDeLaVistaPrevia(state As MainForm.NPCVisualState) As Double()
+        Dim q = _materialResolver.ResolveNpcBodySkinToneColor(state)
+        If Not q.HasValue Then Return Nothing
+        Return New Double() {q.Value.R / 255.0, q.Value.G / 255.0, q.Value.B / 255.0}
+    End Function
 
     ''' <summary>SIN BASE (el hecho de NpcMaterialResolver.ApplyShapeMaterialOverrides: el NPC no tiene FTST ni RACE.DFT[sexo]): el compose
     ''' de la cara en vivo con la MISMA ley que el bake (FaceGenBuilder.BakeFaceTextures). El motor compone los TRES RT desde la base

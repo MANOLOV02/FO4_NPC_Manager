@@ -1817,12 +1817,12 @@ Public Class EditFace_Form
             ' Del NOMBRE del nodo (IsSpell es derivado): no hay estado paralelo que pueda desincronizarse.
             CheckBoxSseFaceOvMagic.Checked = has AndAlso ov.IsSpell
             CheckBoxSseFaceOvMagic.Enabled = has
-            ' La opacidad de un magic overlay la ANIMA el motor (controller ACTIVE + CYCLE_REVERSE sobre la Alpha):
-            ' se guarda y viaja, pero no es un valor que el juego mantenga fijo. Ver SseOverlayCompositor.
+            ' S6 D14: el controller de alpha de la plantilla magic (ACTIVE + CYCLE_REVERSE) no corre en la capa de skee: el juego muestra
+            ' la opacidad guardada, fija, como un overlay normal. Ver SseOverlayCompositor.IsSpellOverlayNodeName.
             ToolTipSseTint.SetToolTip(SliderSseFaceOvAlpha,
                 If(has AndAlso ov.IsSpell,
-                   "Saved and written to the NPC, but the engine ANIMATES a magic overlay's alpha (it pulses 0↔1)," & vbCrLf &
-                   "so this is what the preview shows, not what the game holds steady.",
+                   "Saved and written to the NPC. The magic template's alpha controller does not run on the overlay layer," & vbCrLf &
+                   "so the game shows this opacity fixed, as the preview does.",
                    "skee64 kParam_ShaderAlpha (key 8): opacity, independent of the tint colour."))
             ' Up/Down sólo entre vecinos del MISMO pool: se deshabilitan en vez de ignorar el click.
             Dim row = ListBoxSseFaceOvApplied.SelectedIndex

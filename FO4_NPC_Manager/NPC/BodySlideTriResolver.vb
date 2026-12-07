@@ -51,7 +51,9 @@ Public Class BodySlideTriResolver
         Dim bodyTri As String
         Dim foundOwner As String = ""
         If isSse Then
-            bodyTri = MeshPathHelpers.ScanBodyTriAnywhere(shape, foundOwner)
+            ' S6 audit r3 (coordinator, under the user's "leer como RaceMenu"): skee walks past a BODYTRI whose TRI does not load
+            ' (BodyMorphInterface.cpp:700-706) - the load test is this cache's (LoadPirt, cached: the chosen path is not read twice)
+            bodyTri = MeshPathHelpers.ScanBodyTriAnywhere(shape, foundOwner, Function(raw) LoadPirt(MeshPathHelpers.NormalizeMeshKey(raw)) IsNot Nothing)
         Else
             bodyTri = MeshPathHelpers.ReadBodyTriPath(shape, includeShapeLevel:=False)
         End If

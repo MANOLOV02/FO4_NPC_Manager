@@ -3504,21 +3504,15 @@ Public Module FaceGenBuilder
         End Try
     End Function
 
-    ''' <summary>NPC skin colour (linear RGB [0,1]) for the skee −2 skin-preset. Reuses the SAME QNAM the SSE
-    ''' facetint + body use (SseFaceTintComposer.ResolveSkinToneQnam), so a skee mask tinted "skin" matches the
-    ''' rest. Nothing when unresolved (BuildSkeeMaskLayer then falls back to the literal colour).</summary>
+    ''' <summary>NPC skin colour (RGB [0,1]) for the skee −2 skin-preset: the QNAM the game LOADS for this NPC, read from the
+    ''' baked shadow with the one SSE reader (SseFaceTintComposer.QnamCargadoPorElJuego, gd-12 §10.2.3). With a preset the
+    ''' shadow carries the QNAM AplicarOverlay derived (the app writes c/255F, which the reader gives back exactly, 256/256);
+    ''' without one, the record's own, with the version walk. The preview's skee reads the same value from the state
+    ''' (NpcFaceTintResolver.TonoDeSkeeDeLaVistaPrevia). Nothing only without a PluginManager or NPC.</summary>
     Private Function SseSkinRgbForNpc(pluginManager As PluginManager, npcData As NPC_Data, npcFormID As UInteger) As Double()
-        Try
-            If pluginManager Is Nothing OrElse npcData Is Nothing OrElse npcData.Record.Race = 0UI Then Return Nothing
-            Dim rr = pluginManager.GetRecord(npcData.Record.Race)
-            If rr Is Nothing OrElse rr.Header.Signature <> "RACE" Then Return Nothing
-            Dim race = Canon.CanonRecords.Race(rr, pluginManager)
-            Dim q = SseFaceTintComposer.ResolveSkinToneQnam(pluginManager, npcData, race, npcData.Record.Race, npcData.Record.ConfigurationFlagsFemale)
-            If Not q.HasValue Then Return Nothing
-            Return New Double() {q.Value.R / 255.0, q.Value.G / 255.0, q.Value.B / 255.0}
-        Catch
-            Return Nothing
-        End Try
+        If pluginManager Is Nothing OrElse npcData Is Nothing OrElse npcData.Record Is Nothing Then Return Nothing
+        Dim q = SseFaceTintComposer.QnamCargadoPorElJuego(pluginManager, npcData)
+        Return New Double() {q.R / 255.0, q.G / 255.0, q.B / 255.0}
     End Function
 
     ''' <summary>DXGI del diffuse de salida según el setting del usuario (CharGen Options → Format del Diffuse):

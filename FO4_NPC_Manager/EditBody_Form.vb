@@ -2537,17 +2537,17 @@ Public Class EditBody_Form
             ' Se siembra del NOMBRE del nodo (IsSpell es derivado) — no hay estado paralelo que sincronizar.
             CheckBoxSseOverlayMagic.Checked = has AndAlso ov.IsSpell
             CheckBoxSseOverlayMagic.Enabled = has
-            ' LA OPACIDAD DE UN MAGIC OVERLAY LA MANEJA EL MOTOR. Medido en la plantilla del pool: un controller
-            ' ACTIVE + CYCLE_REVERSE anima la Alpha 0↔1 (ver SseOverlayCompositor.IsSpellOverlayNodeName), así que el
-            ' valor autorado se guarda y viaja, pero in-game lo pisa la animación mientras corre. Dejar el slider
-            ' igual que en un overlay normal era prometer un control que el motor no respeta.
-            ' El label queda genérico ("Opacity:"); el motivo (un magic overlay anima su alpha) va sólo en el
+            ' S6 D14: la plantilla del pool magic trae un controller de alpha (ACTIVE + CYCLE_REVERSE, var 5), pero en la capa de
+            ' skee NO corre: la capa es una BSTriShape nueva sin el bit 18 que pone PostLinkObject (0x140EFCB70) y 0x140EFC7A0 no
+            ' actualiza ninguna property sin él (ver SseOverlayCompositor.IsSpellOverlayNodeName). La opacidad autorada es la que
+            ' el juego muestra, fija, igual que en un overlay normal (en el juego, 21-ago-2026).
+            ' El label queda genérico ("Opacity:"); la aclaración del magic overlay va sólo en el
         ' tooltip de abajo, no acá — un label pelado con la alarma sin el motivo no le sirve al usuario.
         LabelOverlayTintAlpha.Text = "Opacity:"
             _sseOverlayToolTip.SetToolTip(SliderOverlayTintAlpha,
                 If(has AndAlso ov.IsSpell,
-                   "Saved and written to the NPC, but the engine ANIMATES a magic overlay's alpha (it pulses 0↔1)," & vbCrLf &
-                   "so this value is what the preview shows, not what the game holds steady.",
+                   "Saved and written to the NPC. The magic template's alpha controller does not run on the overlay layer," & vbCrLf &
+                   "so the game shows this opacity fixed, as the preview does.",
                    "skee64 kParam_ShaderAlpha (key 8): the overlay's opacity, independent of the tint colour."))
             ' Up/Down sólo tienen sentido entre vecinos del MISMO pool (los stacks son independientes y el magic va
             ' entero DEBAJO del normal; ver SseOverlayCompositor.DrawOrderKey). Se DESHABILITAN en vez de ignorar el click: un botón que no hace nada al apretarlo es

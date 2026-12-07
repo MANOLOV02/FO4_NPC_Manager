@@ -127,7 +127,13 @@ Friend NotInheritable Class NpcStateFactory
         Return valor
     End Function
 
-    Public Shared Function CreateOwnTraitsState(npc As NPC_Data) As MainForm.TraitsState
+    ''' <param name="pm">⛔ OBLIGATORIO en los DOS juegos (gd-12 §14.3, gd12-23). En Skyrim SE el QNAM del estado es el que CARGA
+    ''' el juego, y para un record sin QNAM eso necesita recorrer las versiones anteriores del FormID en el orden de carga
+    ''' (<c>SseFaceTintComposer.QnamCargadoPorElJuego</c>). En Fallout 4 no se usa, pero un llamador que pasara Nothing sería un
+    ''' error de cableado que reventaría el día que ese camino corra en SSE: por eso la guarda tira en los dos.</param>
+    Public Shared Function CreateOwnTraitsState(npc As NPC_Data, pm As PluginManager,
+                                                <System.Runtime.CompilerServices.CallerMemberName> Optional llamador As String = "") As MainForm.TraitsState
+        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"CreateOwnTraitsState: el PluginManager es obligatorio en los dos juegos (llamador: {llamador}).")
         ' [TEST: TPLT-traits-bucket] HeadTexture/HairColor/FacialHairColor/HeadParts/QNAM
         ' now seeded here so they ride the Traits chain walk.
         Dim state As New MainForm.TraitsState With {
@@ -140,10 +146,18 @@ Friend NotInheritable Class NpcStateFactory
             .WeightFat = npc.Record.PesoDelCuerpo(2),
             .HeadTextureFormID = npc.Record.HeadTexture,
             .HairColorFormID = npc.Record.HairColor,
-            .FacialHairColorFormID = npc.Record.ColorDeBarba(),
-            .HasTextureLighting = npc.Record.TextureLightingRedPresente,
-            .TextureLightingColor = npc.Record.ColorDeIluminacionDeTextura()
+            .FacialHairColorFormID = npc.Record.ColorDeBarba()
         }
+        ' EL QNAM DEL ESTADO (gd-12 §10.2.3). Skyrim SE: el que CARGA el juego, con el lector unico
+        ' (SseFaceTintComposer.QnamCargadoPorElJuego: byte bajo de cvttss2si, el recorrido de versiones, (0,0,0) sin ninguna), y
+        ' siempre hay tono: el juego siempre tiene bytes. Fallout 4 conserva su lector y su alfa (no hay RE de su carga en gd-12).
+        If npc.Game = Config_App.Game_Enum.Skyrim Then
+            state.HasTextureLighting = True
+            state.TextureLightingColor = SseFaceTintComposer.QnamCargadoPorElJuego(pm, npc)
+        Else
+            state.HasTextureLighting = npc.Record.TextureLightingRedPresente
+            state.TextureLightingColor = npc.Record.ColorDeIluminacionDeTextura()
+        End If
         state.HeadPartFormIDs.AddRange(npc.Record.PartesDeCabeza())
         ' [TEST: TPLT-traits-bucket] OBTE/OBTS rides the Traits walk (measured: inherited via Use Traits,
         ' never Use Model/Animation — see TraitsState). Own OBTS for a non-inheriting NPC; the chain walk
@@ -229,7 +243,7 @@ Friend NotInheritable Class NpcStateFactory
         ' se lee como VENCIDA y el consumidor recalcula. Poner una fecha inventada aca -- `npcData`, que es el
         ' record YA compuesto con el overlay y no el parse del que salio la base -- seria peor: diria "fresca"
         ' sobre una instancia que no es la que la sesion tiene.
-        Dim proy = ProyectarEstado(npcData, npcData,
+        Dim proy = ProyectarEstado(npcData, pluginManager, npcData,
                                    CreateOwnInventoryState(npcData),
                                    presetDeDibujo:=Nothing,
                                    recordBase:=If(baseDelHorneado, npcData),
@@ -253,15 +267,18 @@ Friend NotInheritable Class NpcStateFactory
     ''' <para>⛔ Se sella ACA y no en el resolver: la base entra al estado en esta funcion, y con la fecha puesta
     ''' afuera quedaban DOS dueños de la misma cosa -- el horneado, que proyecta por esta misma fabrica, nacia con
     ''' base y sin fecha. Es el agujero que el comentario de la base dice haber cerrado a proposito.</para></param>
-    Public Shared Function ProyectarEstado(npcData As NPC_Data, root As NPC_Data,
+    ''' <param name="pm">⛔ OBLIGATORIO en los dos juegos: ver <see cref="CreateOwnTraitsState"/>.</param>
+    Public Shared Function ProyectarEstado(npcData As NPC_Data, pm As PluginManager, root As NPC_Data,
                                            inventory As MainForm.InventoryState,
                                            presetDeDibujo As LooksmenuLoader.LooksmenuPreset,
                                            recordBase As NPC_Data,
                                            baseArmadaDesde As NPC_Data,
                                            baseArmadaDesdeTerminal As NPC_Data,
-                                           Optional traitsSourceFid As UInteger = 0UI) _
+                                           Optional traitsSourceFid As UInteger = 0UI,
+                                           <System.Runtime.CompilerServices.CallerMemberName> Optional llamador As String = "") _
                                            As (Estado As MainForm.NPCVisualState, Traits As MainForm.TraitsState)
-        Dim traits = CreateOwnTraitsState(npcData)
+        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"ProyectarEstado: el PluginManager es obligatorio en los dos juegos (llamador: {llamador}).")
+        Dim traits = CreateOwnTraitsState(npcData, pm)
         If traitsSourceFid <> 0UI Then traits.SourceFormID = traitsSourceFid
 
         ' ⛔⛔ LA BASE VIAJA DESDE ACA, no desde el resolver. Mientras la asignaba el

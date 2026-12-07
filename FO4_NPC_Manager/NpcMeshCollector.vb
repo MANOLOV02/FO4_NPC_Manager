@@ -2476,8 +2476,19 @@ Friend NotInheritable Class NpcMeshCollector
             ' 0x14035DC20 -> 0x14035E960).
             Dim attach = If(candidate.ChunkOmodFormID <> 0UI OrElse candidate.Kind = MainForm.MeshCandidateKind.Attachment, GameAttachKind.ConnectPoint,
                             If(candidate.Kind = MainForm.MeshCandidateKind.HeadPart, GameAttachKind.HeadPart, GameAttachKind.BipedWorn))
+            ' Ola SSE S6 3.5b (adenda del paso V, V10): a worn piece of Skyrim SE carries the byte [args+9] the biped loads its model with
+            ' (0x140218E50; GameAttachLaw.SseWornDynamicLoad: the ARMA model's byte +0x23, 0 for every ARMA, OR the ARMO is the default object
+            ' "Verlet Cape"); Nothing outside a worn piece (IRenderableShape.EngineDynamicLoad). S6 audit r1 au-06: decided by the game of the NIF
+            ' (NifSceneVisibility.TracedEngine, the one owner of P-r2-2 that EngineLoadedGeometry and VertexCountWithoutArrayCrashes read), not by
+            ' the session's - a NIF Skyrim SE's loader reads gets its byte in any session (from the session's records: an ARMA model's byte is the
+            ' ctor's 0, and Verlet Cape is Skyrim SE's default object key, absent from Fallout 4's DOBJ)
+            Dim cargaDinamica As Boolean? = Nothing
+            If attach = GameAttachKind.BipedWorn AndAlso NifSceneVisibility.TracedEngine(nif) = True AndAlso _ctx.PluginManager IsNot Nothing Then
+                cargaDinamica = GameAttachLaw.SseWornDynamicLoad(_ctx.PluginManager, candidate.SourceFormID)
+            End If
             For Each sh In shapes
                 sh.GameAttach = attach
+                sh.EngineDynamicLoad = cargaDinamica
             Next
             Dim logEnabled = Logger.Enabled
 

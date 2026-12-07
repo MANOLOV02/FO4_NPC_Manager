@@ -1326,6 +1326,17 @@ Friend NotInheritable Class NpcMaterialResolver
         Dim npcData = If(npcDataImpuesto, _overlayResolver(state))
         If npcData Is Nothing Then Return Nothing
 
+        ' SKYRIM SE (gd-12 §10.2.3): el tono es el QNAM que CARGA el juego salvo que el guardado lo recalcule, y la condicion es el
+        ' predicado unico del guardado (NpcRecordOverlay.DerivaElQnam), evaluado sobre el NPC cuyo record se resuelve: el propio, o
+        ' la plantilla del heredero (npcDataImpuesto). Asi la vista previa dibuja lo que el ESP guardado le da al juego.
+        If npcData.Game = Config_App.Game_Enum.Skyrim Then
+            Dim autoria = NpcRecordOverlay.OverlayDeAutoria(If(npcDataImpuesto IsNot Nothing, npcDataImpuesto.FormID, state.RootNpcFormID), _appliedPresets)
+            Dim hereda = NpcTemplateHelpers.HasTemplateFlag(npcData.Record.ConfigurationTemplateFlags, NPC_TemplateCategory.Traits)
+            If Not NpcRecordOverlay.DerivaElQnam(autoria, hereda) Then
+                Return SseFaceTintComposer.QnamCargadoPorElJuego(_ctx.PluginManager, npcData)
+            End If
+        End If
+
         Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
         If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return Nothing
         Dim race = _ctx.ParseRaceCanonCached(raceRec)

@@ -480,7 +480,10 @@ Friend NotInheritable Class NpcMorphPoseResolver
         If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return sinTinte
         Dim grupos = LmCustomTintLoader.Fusionar(_ctx.ParseRaceCanonCached(raceRec), state.IsFemale, _ctx.PluginManager)
         For Each tl In grupos.CapasDelSlot(FaceTintInputBuilder.CapasAutoradasDelRecord(npcData.Record), TintSlot.SkinTone)
-            Return Color.FromArgb(CInt(Math.Truncate(CSng(tl.Value) * 2.55F)) And &HFF, tl.Color.R, tl.Color.G, tl.Color.B)
+            ' Fallout4.exe 0x140655A4F mulss [0x1424D7290] = 2.55 -> 0x140655A57 cvttss2si -> 0x140655A6F mov byte [rdi+0x2ED], al: the
+            ' low byte of the truncation, NaN / out of range the indefinite's low byte 0 (gd-12 §9, K: the one seat EngineX86; this copy
+            ' had no guard and threw OverflowException there).
+            Return Color.FromArgb(EngineX86.Cvttss2si(CSng(tl.Value) * 2.55F) And &HFF, tl.Color.R, tl.Color.G, tl.Color.B)
         Next
         ' re28 3: 0x140655910 works on a copy of the list (0x1403FE7C0) to which 0x1403FE970 adds, for every race option missing from it,
         ' the default entry 0x1403FF6D0 (0x1403FEB3A..B7A; [race+0x698+sex*8], 0x1406559B1..9E1): for a skin tone (type 0xC) a palette
@@ -600,7 +603,9 @@ Friend NotInheritable Class NpcMorphPoseResolver
         Next
     End Sub
 
-    ''' <summary>Per candidate (= one ARMA model), its first engine-SkinTint shape in scene traversal order.</summary>
+    ''' <summary>Per candidate (= one ARMA model), its first engine-SkinTint shape in scene traversal order: skee's choice over the model the
+    ''' game loaded (SseOverlayMaterialFactory.SkeeFirstGeometry, SkeeRead.LoadedModel: GetAsBSGeometry after Skyrim SE's loader, Ola SSE S6
+    ''' 3.5b, rv-43) - a shape of the candidate and SkinTint (ShapeIsSkinTinted).</summary>
     Private Shared Function PrimeraPielPorCandidato(renderData As MainForm.PreviewResolutionResult) As Dictionary(Of MainForm.MeshCandidate, IRenderableShape)
         Dim result As New Dictionary(Of MainForm.MeshCandidate, IRenderableShape)
         Dim porCand As New Dictionary(Of MainForm.MeshCandidate, List(Of IRenderableShape))
@@ -619,10 +624,12 @@ Friend NotInheritable Class NpcMorphPoseResolver
             For Each sh In kv.Value
                 If sh.NifShape IsNot Nothing AndAlso Not porBloque.ContainsKey(sh.NifShape) Then porBloque(sh.NifShape) = sh
             Next
-            For Each blk In nif.ShapesEnOrdenDeEscena()
-                Dim sh As IRenderableShape = Nothing
-                If porBloque.TryGetValue(blk, sh) AndAlso ShapeIsSkinTinted(sh) Then result(kv.Key) = sh : Exit For
-            Next
+            Dim elegida = SseOverlayMaterialFactory.SkeeFirstGeometry(nif, SseOverlayMaterialFactory.SkeeRead.LoadedModel,
+                                                                    Function(blk)
+                                                                        Dim sh As IRenderableShape = Nothing
+                                                                        Return porBloque.TryGetValue(blk, sh) AndAlso ShapeIsSkinTinted(sh)
+                                                                    End Function)
+            If elegida IsNot Nothing Then result(kv.Key) = porBloque(elegida)
         Next
         Return result
     End Function

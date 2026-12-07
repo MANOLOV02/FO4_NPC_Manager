@@ -1098,9 +1098,10 @@ Public Class SkinTintPanel
     ' Disponibilidad y estado
     ' =====================================================================
 
-    ''' <summary>Habilita el tab sólo cuando el ajuste REALMENTE hace algo: hace falta que el skin tone del
-    ''' cuerpo se derive (la raza tiene capa de skin-tone y resuelve), que es exactamente la condición bajo la
-    ''' cual corre el soft-light del cuerpo. Un slider que no puede mover nada es peor que no tener slider.</summary>
+    ''' <summary>Habilita el tab sólo cuando el ajuste REALMENTE hace algo: hace falta que haya tono de piel del
+    ''' cuerpo, que es la condición bajo la cual corre el soft-light del cuerpo. Un slider que no puede mover nada
+    ''' es peor que no tener slider. En Skyrim SE toda raza tiene tono (gd-12 §10.2.5); en una raza sin capa de tono
+    ''' el CK da el neutro (128,128,128) y el ajuste se aplica sobre él (decisión gd12-07): se avisa.</summary>
     Friend Sub RefreshSkinTintAvailability()
         Dim tone As Nullable(Of Color) = Nothing
         If HostMain IsNot Nothing AndAlso HostEditor IsNot Nothing Then
@@ -1113,7 +1114,9 @@ Public Class SkinTintPanel
             LabelSkinTintGate.Text = "This NPC has no derivable skin tone (its race declares no skin-tone layer — synths, ghouls and robots don't have one), so QNAM does not tint the body and this adjustment would be inert."
             LabelSkinTintStatus.Text = ""
         Else
-            LabelSkinTintGate.Text = ""
+            LabelSkinTintGate.Text = If(HostMain.RazaSinCapaDeTonoSse(HostEditor),
+                                        "This race has no skin tone tint layer. The Creation Kit gives these NPCs the neutral body tint (128, 128, 128); this adjustment is applied on top of that neutral tint.",
+                                        "")
             UpdateSkinTintStatus(tone)
         End If
     End Sub

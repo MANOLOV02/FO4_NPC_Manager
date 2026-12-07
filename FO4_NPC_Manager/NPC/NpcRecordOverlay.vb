@@ -895,7 +895,7 @@ finDelSkin:
         ' propias --el bit 0 no las copia-- y la derivacion caia al default de su raza.
         Dim heredaElTono As Boolean = NpcTemplateHelpers.HasTemplateFlag(
                                           sr.ConfigurationTemplateFlags, NPC_TemplateCategory.Traits)
-        If raceIsValid AndAlso Not heredaElTono Then
+        If raceIsValid AndAlso DerivaElQnam(preset, heredaElTono) Then
             ' El ajuste manual del tono del CUERPO entra ACA (y no dentro de la derivacion compartida): este
             ' es el punto donde el QNAM se materializa como campo del record, que es tono de CUERPO por
             ' definicion. El save y el BAKE salen los dos de esta sombra, asi que con una sola linea quedan
@@ -1111,6 +1111,16 @@ finDelSkin:
             e.DataTemplateColorIndex = CShort(c.TemplateColorIndex)
         Next
     End Sub
+
+    ''' <summary>EL PREDICADO UNICO DEL RECALCULO DEL QNAM (gd-12 §10.2.4, decision del usuario gd12-08: «siempre que haya edicion,
+    ''' como hoy»): se recalcula el tono del cuerpo desde la capa cuando hay un overlay de autoria CUALQUIERA -tambien el vacio que
+    ''' instala elegir un atuendo- y el NPC no hereda el tono (bit Traits: el juego le copia el QNAM de su plantilla, SSE
+    ''' 0x1403BE09A, FO4 0x140651552). Es la condicion con que <see cref="AplicarOverlay"/> escribe el QNAM derivado (guardado y
+    ''' bake), y con la que la vista previa de Skyrim SE elige entre el QNAM que carga el juego y el derivado
+    ''' (NpcMaterialResolver.ResolveNpcSkinToneCore): vista previa y guardado no pueden separarse.</summary>
+    Public Function DerivaElQnam(autoria As LooksmenuLoader.LooksmenuPreset, heredaElTono As Boolean) As Boolean
+        Return autoria IsNot Nothing AndAlso Not heredaElTono
+    End Function
 
     ''' <summary>Derive the effective QNAM (TextureLightingColor) from the NPC's slot-12 SkinTone
     ''' tint layer. Returns Nothing when no such layer exists or its palette doesn't resolve. The

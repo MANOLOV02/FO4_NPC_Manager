@@ -280,13 +280,11 @@ Friend Module SseCatalogs
         ' `*_magicoverlay.nif` (parseo del bloque, 2026-08-10): el controller es
         ' BSEffectShaderPropertyFloatController con typeOfControlledVariable=5 (=Alpha), target = el
         ' BSLightingShaderProperty, flags 0x4A = ACTIVE + CYCLE_REVERSE, frequency 8, keys (t=0,v=0)→(t=10,v=1)
-        ' lineales ⇒ la alpha la ANIMA EL MOTOR, pulsando 0↔1. No hay un cuadro "en reposo": por eso el preview
-        ' principal no lo dibuja (el retrato del NPC no es un efecto en curso) y el del editor lo muestra en su PICO.
-        Dim previewNote = If(isSpell,
-            "It is added anyway: it is saved, shown at full strength in THIS editor's preview (the main preview " &
-            "leaves magic overlays out because the game animates their opacity, so they fade in and out instead of " &
-            "sitting still) and written to the NPC.",
-            "It is added anyway: it is saved, rendered in the preview and written to the NPC.")
+        ' lineales. S6 D14: ese controller NO corre en la capa de skee (la capa es una BSTriShape nueva sin el bit 18 de
+        ' PostLinkObject, 0x140EFCB70; 0x140EFC7A0 no actualiza properties sin el): la capa magic se ve fija con su alpha, como una
+        ' normal, y el preview dibuja los dos pools en toda vista.
+        Dim previewNote = "It is added anyway: it is saved, rendered in the preview and written to the NPC."
+
         Return $"{NodePrefixByZone(CInt(zone))} [{tag}{index}] is past the {limit} {zone.ToString().ToLowerInvariant()} " &
                $"{If(isSpell, "MAGIC ", "")}overlay slot(s) RaceMenu creates ({created}), {because}." & vbCrLf & vbCrLf &
                previewNote & " In-game skee64 creates no such " &
@@ -295,8 +293,7 @@ Friend Module SseCatalogs
                             "(non-magic) overlay instead." & vbCrLf & vbCrLf, "") &
                "Removing it later: the helper script clears every slot RaceMenu can build, whether or not this game " &
                "ever built it, so it never " &
-               "gets stuck in a save. (Within a running game a magic overlay's alpha is driven by the effect's own " &
-               "animation, so it can keep showing until the actor's 3D reloads.)" & vbCrLf & vbCrLf &
+               "gets stuck in a save. (Within a running game a magic overlay can keep showing until the actor's 3D reloads.)" & vbCrLf & vbCrLf &
                $"Counts read from: {SkeeIniSource()}" & vbCrLf &
                "(Shown once per session, for every zone.)"
     End Function

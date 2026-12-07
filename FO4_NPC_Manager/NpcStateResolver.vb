@@ -127,7 +127,7 @@ Friend NotInheritable Class NpcStateResolver
         Dim traits = ResolveTraitsStateFromNPC(npc.FormID, warnings, pinnedTraitsLeaf, pinnedInventoryLeaf)
         Dim inventory = ResolveInventoryStateFromNPC(npc.FormID, warnings, pinnedInventoryLeaf, pinnedTraitsLeaf)
 
-        If traits Is Nothing Then traits = NpcStateFactory.CreateOwnTraitsState(npc)
+        If traits Is Nothing Then traits = NpcStateFactory.CreateOwnTraitsState(npc, _ctx.PluginManager)
         If inventory Is Nothing Then inventory = NpcStateFactory.CreateOwnInventoryState(npc)
 
         ' ⛔⛔ LA SOMBRA SE CONSTRUYE ACA y el estado es su PROYECCION: es el ORDEN DEL BAKE
@@ -167,7 +167,7 @@ Friend NotInheritable Class NpcStateResolver
         ' fecha podía sellar un terminal distinto del que se usó.
         ' ⛔ NO hace falta preguntar además si `terminal` cayó a `npc` (que es lo que hace unas líneas arriba
         ' cuando la cadena no resuelve): en ese caso `traits.SourceFormID` YA es el del propio NPC
-        ' --`ResolveTraitsStateFromNPC` cae a `CreateOwnTraitsState(npc)`--, así que la condición de acá lo excluye
+        ' --`ResolveTraitsStateFromNPC` cae a `CreateOwnTraitsState(npc, pm)`--, así que la condición de acá lo excluye
         ' sola. Se probó a agregar ese tercer término y era código muerto.
         Dim terminalDeLaBase As NPC_Data = Nothing
         If traits.SourceFormID <> 0UI AndAlso traits.SourceFormID <> npc.FormID Then
@@ -190,7 +190,7 @@ Friend NotInheritable Class NpcStateResolver
                                                         resHeadParts:=_ctx.HeadParts))
 
         ' ⛔ El terminal se lo pasa EL QUE LO CAMINO. Ver el parametro.
-        Dim proy = NpcStateFactory.ProyectarEstado(shadow, npc, inventory, presetDeDibujo,
+        Dim proy = NpcStateFactory.ProyectarEstado(shadow, _ctx.PluginManager, npc, inventory, presetDeDibujo,
                                                    laBase, npc, terminalDeLaBase, traits.SourceFormID)
         Dim state = proy.Estado
         ' ⛔ El preset de dibujo VIAJA en el estado, y SOLO cuando el NPC hereda. Asi ningun consumidor
@@ -435,6 +435,9 @@ Friend NotInheritable Class NpcStateResolver
             ' ⛔ Este comentario decia que el core "devuelve Nothing para un heredero" y era FALSO desde
             ' que la rama existe: lo cazo el revisor. Un comentario que describe la ley de ayer manda al
             ' proximo lector a buscar un camino que no esta.
+            ' gd-12 §10.2.4: en Skyrim SE el core aplica el predicado unico del recalculo (NpcRecordOverlay.DerivaElQnam) sobre el
+            ' NPC cuyo record resuelve -el propio o la plantilla del heredero-, asi que aca llega el QNAM que el guardado le deja al
+            ' juego: el derivado si lo recalcula, el que carga el juego si no. Fallout 4 sin cambio.
             Dim presetSkin = _materialResolver.ResolveNpcBodySkinToneColor(state)
             If presetSkin.HasValue Then
                 state.HasTextureLighting = True
@@ -698,7 +701,7 @@ Friend NotInheritable Class NpcStateResolver
         Dim npc = _ctx.GetParsedNpc(formID)
         If npc Is Nothing Then Return Nothing
         Dim fuente = FuenteDelRender(npc, NPC_TemplateCategory.Traits, warnings, pinnedTraitsLeaf, pinnedInventoryLeaf)
-        Return NpcStateFactory.CreateOwnTraitsState(If(fuente, npc))
+        Return NpcStateFactory.CreateOwnTraitsState(If(fuente, npc), _ctx.PluginManager)
     End Function
 
     Private Function ResolveInventoryStateFromNPC(formID As UInteger, warnings As List(Of String),
