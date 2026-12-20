@@ -835,6 +835,7 @@ Friend Class NpcRenderHost
             Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
             ensamblaje = ActorAssembly.Worn(If(entrada < 0, ActorAssembly.EntryNeverWalked, entrada))
         End If
+        If shape.NifContent IsNot Nothing Then shape.NifContent.PutOnAnActor = ensamblaje <> ActorAssembly.Loose      ' the same fact, for the laws that read only the NIF
         If shape.ActorAssembly = ensamblaje Then Return False
         shape.ActorAssembly = ensamblaje
         Return True
