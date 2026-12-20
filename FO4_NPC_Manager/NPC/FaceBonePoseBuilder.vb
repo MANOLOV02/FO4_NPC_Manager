@@ -10,188 +10,64 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 ''' </summary>
 Public Module FaceBonePoseBuilder
 
-    ''' <summary>Build a pose of face bone deltas from the parsed NPC + race + face regions
-    ''' file. Inputs are primitive so any caller can construct them however they want (overlay
-    ''' applied vs raw, etc.). Returns Nothing when no FMRS values contribute.</summary>
-    ''' <param name="npcData">Parsed NPC_Data with FaceMorphs (FMRI/FMRS) and FacialMorphIntensity.
-    ''' Should already have any LooksMenu overlay applied if the caller wants overlay-effective
-    ''' values (FaceGenBuilder does, render path does too via ApplyPresetOverlayToNpcData).</param>
-    ''' <param name="regionsFile">Parsed FacialBoneRegions JSON for the race+gender pair, e.g.
-    ''' the result of <see cref="NpcMorphPoseResolver.GetFacialBoneRegionsForRace"/>. Required.</param>
+    ''' <summary>The face bones' Morph layer of a Fallout 4 NPC, as the engine builds it (pre-S7 FMRS, decision of the user of 13-dic: «como el
+    ''' juego»; the law is FO4_Base_Library.FaceMorphBoneLaw, one seat for the view, the bake and the CLI - the CK gives the same bits).
+    ''' <list type="number">
+    ''' <item>The NPC's regions (FMRI / FMRS of the record, LooksMenu's preset already folded in by the overlay) in the order the engine walks
+    ''' its region table: FaceMorphBoneLaw.OrdenDeLaCarga over the FMRI in the record's order (a repeated FMRI keeps its place and takes the
+    ''' last values, FO4 0x1403FD590). ⛔ With a preset this is the LOAD's law on the shadow record (decision (A) of the coordinator, 13-dic, over
+    ''' P-GUARDADO of 5-dic: the ESP is saved with what is seen, RENDER == BAKE == what the game loads from the saved ESP); a LIVE preset of F4EE
+    ''' clears the NPC's table keeping its capacity and inserts in strcmp order (CharGenInterface.cpp:399-423), which on a table of another
+    ''' capacity can change the last bit of a bone with 3 or more regions.</item>
+    ''' <item>Per region the race's table declares (no region skipped: the engine has no threshold), per bone of it: the lerp FO4 0x1403FDC40
+    ''' (FaceMorphBoneLaw.LerpDeRegion, the rotation to radians per region) times FMIN as the record has it (FO4 0x140654E20: 1,0 without FMIN; no
+    ''' «&lt;= 0 -&gt; 1» rule), summed in float32 (FO4 0x1403FD640).</item>
+    ''' <item>A bone whose 9 sums are all 0 is left alone (FO4 0x14065F753..7CE: no entry). Else its layer is M_F = diag(1 + s) · (Ry · Rx · Rz)
+    ''' (FaceMorphBoneLaw.MatrizDelHueso: the Euler FO4 0x1416B90C0 and the scale by rows 0x1417A2740) as PoseTransformData.Filas, and the
+    ''' translation p.</item>
+    ''' </list>
+    ''' Before (gone): a region with every value below 1e-4 was skipped, the rotation was summed in degrees and built with the app's
+    ''' EulerXYZToMatrix33 (another order) and round-tripped through axis-angle, the scale went by columns (R · diag(1 + s)), and FMIN &lt;= 0
+    ''' became 1. Returns Nothing when no bone is touched.</summary>
+    ''' <param name="npcData">Parsed NPC_Data with FaceMorphs (FMRI/FMRS) and FacialMorphIntensity, with any LooksMenu overlay applied.</param>
+    ''' <param name="regionsFile">The race's FacialBoneRegions table used to resolve the FMRI (NpcMorphPoseResolver.GetFacialBoneRegionsForFmriResolution).</param>
     Public Function BuildFaceBoneTransforms(npcData As NPC_Data,
                                              regionsFile As FacialBoneRegionsFile) As Poses_class
         If npcData Is Nothing OrElse regionsFile Is Nothing Then Return Nothing
         Dim npcFo4 = TryCast(npcData.Record, Canon.NpcFO4)
         If npcFo4 Is Nothing OrElse npcFo4.FaceMorphs.Count = 0 Then Return Nothing
+        Dim fmin = npcData.Record.IntensidadDeMorfoFacial()
 
-        ' CK accumulates the raw 9-float FMRS deltas ADDITIVELY across regions (decompiled
-        ' FUN_14041af70 = pure dst[i]+=src[i], per region in FUN_140a94ec0), then builds ONE
-        ' transform at the end (FUN_140a9c8b0: Euler→matrix from the SUMMED rotation, summed
-        ' translation, summed scale). Do NOT compose rotation matrices or multiply scale per
-        ' region — that diverges (non-commutative / product vs sum) for multi-region bones.
-        Dim accPos As New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase)
-        Dim accRot As New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase)
-        Dim accScale As New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase)
-        Dim fmin = If(npcData.Record.IntensidadDeMorfoFacial() <= 0.0F, 1.0F, npcData.Record.IntensidadDeMorfoFacial())
-
-        ' Log RACE region count vs NPC FaceMorphs count, and which indices the NPC references
-        ' vs which ones the JSON declares. Helps spot missing regions (CK shows all RACE regions
-        ' as sliders; NPC only stores the ones with non-default values).
-        Dim raceRegionIndices = regionsFile.Regions.Keys.OrderBy(Function(i) i).ToList()
-        Dim npcIndices = npcFo4.FaceMorphs.Select(Function(f) f.FaceMorphIndex).OrderBy(Function(i) i).ToList()
-        Dim missingInNpc = raceRegionIndices.Except(npcIndices).ToList()
-        Dim extraInNpc = npcIndices.Except(raceRegionIndices).ToList()
-        If missingInNpc.Count > 0 Then
-            Dim missingDetail = String.Join(", ", missingInNpc.Take(10).Select(Function(i)
-                                                                                   Dim r As FacialBoneRegion = Nothing
-                                                                                   regionsFile.Regions.TryGetValue(i, r)
-                                                                                   Return $"{i}('{If(r IsNot Nothing, r.Name, "?")}')"
-                                                                               End Function))
-        End If
-
-        For Each fm In npcFo4.FaceMorphs
+        Dim regiones = npcFo4.FaceMorphs.Select(Function(fm) (fm.FaceMorphIndex, New Single() {fm.ValuesPositionX, fm.ValuesPositionY, fm.ValuesPositionZ,
+                                                                                    fm.ValuesRotationX, fm.ValuesRotationY, fm.ValuesRotationZ, fm.ValuesScale})).ToList()
+        For Each r In regiones
             Dim region As FacialBoneRegion = Nothing
-            If Not regionsFile.Regions.TryGetValue(fm.FaceMorphIndex, region) Then
-                Continue For
+            If regionsFile.Regions.TryGetValue(r.Item1, region) Then
+                For Each be In region.Bones : AnotarFueraDeRango(r.Item2) : Next
             End If
-
-            Dim px = fm.ValuesPositionX
-            Dim py = fm.ValuesPositionY
-            Dim pz = fm.ValuesPositionZ
-            Dim rx = fm.ValuesRotationX
-            Dim ry = fm.ValuesRotationY
-            Dim rz = fm.ValuesRotationZ
-            Dim sc = fm.ValuesScale
-
-            Dim isZero As Boolean = (Math.Abs(px) < 0.0001F AndAlso Math.Abs(py) < 0.0001F AndAlso Math.Abs(pz) < 0.0001F AndAlso
-                                     Math.Abs(rx) < 0.0001F AndAlso Math.Abs(ry) < 0.0001F AndAlso Math.Abs(rz) < 0.0001F AndAlso
-                                     Math.Abs(sc) < 0.0001F)
-            Dim nonZeroMark As String = If(isZero, " (all-zero, will skip)", "")
-
-            ' Skip regions with all-zero FMRS (no deformation at all)
-            If Math.Abs(px) < 0.0001F AndAlso Math.Abs(py) < 0.0001F AndAlso Math.Abs(pz) < 0.0001F AndAlso
-               Math.Abs(rx) < 0.0001F AndAlso Math.Abs(ry) < 0.0001F AndAlso Math.Abs(rz) < 0.0001F AndAlso
-               Math.Abs(sc) < 0.0001F Then Continue For
-
-            For Each boneEntry In region.Bones
-                Dim targetBoneName = "skin_" & boneEntry.Bone
-
-                ' FMIN as linear multiplier AFTER LerpFmrs, symmetric across pos/rot/scale.
-                ' Empirical validation 2026-04-19 (Cient FMIN=2 / Preston FMIN=4). See
-                ' MainForm 2026-04-19 commit notes for the full rationale; the math is
-                ' centralized here so render and bake never drift.
-                ' region.Default{Position,Rotation,Scale} are deliberately NOT passed: the engine's
-                ' lerp never sees them (see LerpFmrs — the bone struct it receives is [Minima|Maxima]
-                ' only). Keeping them out of the call is what stops the "− default" convention from
-                ' creeping back in.
-                Dim deltaPos As New System.Numerics.Vector3(
-                    LerpFmrs(px, boneEntry.MinimaPosition.X, boneEntry.MaximaPosition.X) * fmin,
-                    LerpFmrs(py, boneEntry.MinimaPosition.Y, boneEntry.MaximaPosition.Y) * fmin,
-                    LerpFmrs(pz, boneEntry.MinimaPosition.Z, boneEntry.MaximaPosition.Z) * fmin)
-
-                Dim deltaRot As New System.Numerics.Vector3(
-                    LerpFmrs(rx, boneEntry.MinimaRotation.X, boneEntry.MaximaRotation.X) * fmin,
-                    LerpFmrs(ry, boneEntry.MinimaRotation.Y, boneEntry.MaximaRotation.Y) * fmin,
-                    LerpFmrs(rz, boneEntry.MinimaRotation.Z, boneEntry.MaximaRotation.Z) * fmin)
-
-                Dim deltaScale As New System.Numerics.Vector3(
-                    LerpFmrs(sc, boneEntry.MinimaScale.X, boneEntry.MaximaScale.X) * fmin,
-                    LerpFmrs(sc, boneEntry.MinimaScale.Y, boneEntry.MaximaScale.Y) * fmin,
-                    LerpFmrs(sc, boneEntry.MinimaScale.Z, boneEntry.MaximaScale.Z) * fmin)
-
-                ' Accumulate the raw 9-float deltas ADDITIVELY across regions (CK FUN_14041af70:
-                ' dst[i] += src[i]). No matrix build, no ComposeTransforms, no scale product here —
-                ' the single transform is built once after the loop from the summed deltas.
-                Dim existingPos As System.Numerics.Vector3
-                accPos(targetBoneName) = If(accPos.TryGetValue(targetBoneName, existingPos), existingPos, System.Numerics.Vector3.Zero) + deltaPos
-
-                Dim existingRot As System.Numerics.Vector3
-                accRot(targetBoneName) = If(accRot.TryGetValue(targetBoneName, existingRot), existingRot, System.Numerics.Vector3.Zero) + deltaRot
-
-                Dim existingScale As System.Numerics.Vector3
-                accScale(targetBoneName) = If(accScale.TryGetValue(targetBoneName, existingScale), existingScale, System.Numerics.Vector3.Zero) + deltaScale
-            Next
         Next
+        Dim acc = FaceMorphBoneLaw.HuesosDelNpc(regiones.Select(Function(r) (r.Item1, r.Item2)), regionsFile, fmin)
 
-        If accPos.Count = 0 Then Return Nothing
-
-        ' Convert the Transform_Class deltas into a Poses_class with PoseTransformData entries.
         Dim pose As New Poses_class With {
             .Name = "FMRS Face Morph",
             .Source = Poses_class.Pose_Source_Enum.WardrobeManager,
             .Transforms = New Dictionary(Of String, PoseTransformData)(StringComparer.OrdinalIgnoreCase)
         }
-        For Each kv In accPos
-            Dim sumPos = kv.Value
-            Dim sumRot = accRot(kv.Key)
-            Dim sumScale = accScale(kv.Key)
-
-            ' Build ONE transform from the SUMMED deltas (CK FUN_140a9c8b0). Negate all three
-            ' rotation angles to undo EulerXYZToMatrix33's J·R·J permutation (FMRS JSON uses
-            ' standard convention; the function expects pre-inverted angles). Same negation as
-            ' before — only the accumulation moved from compose/product to sum.
-            Dim rotation = Transform_Class.EulerXYZToMatrix33(-sumRot.X, -sumRot.Y, -sumRot.Z)
-            Dim rotVec = Transform_Class.Matrix33ToBSRotation(rotation)
+        For Each kv In acc
+            Dim s9 = kv.Value
+            If Not FaceMorphBoneLaw.ElBloqueLoToca(s9) Then Continue For
             pose.Transforms(kv.Key) = New PoseTransformData With {
-                .X = sumPos.X,
-                .Y = sumPos.Y,
-                .Z = sumPos.Z,
-                .Yaw = rotVec.X,
-                .Pitch = rotVec.Y,
-                .Roll = rotVec.Z,
-                .Scale = 1.0F,
-                .ScaleX = 1.0F + sumScale.X,
-                .ScaleY = 1.0F + sumScale.Y,
-                .ScaleZ = 1.0F + sumScale.Z
+                .X = s9.PX, .Y = s9.PY, .Z = s9.PZ,
+                .Filas = FaceMorphBoneLaw.MatrizDelHueso(s9)
             }
         Next
-
+        If pose.Transforms.Count = 0 Then Return Nothing
         Return pose
     End Function
 
-    ''' <summary>Compute the CK RUNTIME NNAM ("Neck Fat Adjustments Scale") neck-bone scale.
-    ''' This is a runtime scale of the shared "Neck" bone (affects head + body together) that the
-    ''' engine applies to the live skeleton — it is NEVER baked into the FaceGeom head .nif
-    ''' (empirically validated 2026-06-17: baked .nif vs CreationKit vanilla). The body-weight pose
-    ''' builder consumes this and multiplies it onto the live "Neck" bone scale.
-    '''
-    ''' Driven by the chargen neck slider (the FaceMorph PositionZ of the region the JSON flags
-    ''' IsNeckRegion), NOT by body weight. Strictly data-driven off the IsNeckRegion flag — no
-    ''' hardcoded region ID. race.NeckNNAMX → bone Y scale, race.NeckNNAMY → bone Z scale.</summary>
-    ''' <param name="npcData">Parsed NPC_Data (overlay-applied) with FaceMorphs + FacialMorphIntensity.</param>
-    ''' <param name="regionsFile">Parsed FacialBoneRegions JSON for the race+gender pair.</param>
-    ''' <param name="neckNnamX">RACE.NNAM X for the NPC's gender. Maps to the "Neck" bone's Y scale.</param>
-    ''' <param name="neckNnamY">RACE.NNAM Y for the NPC's gender. Maps to the "Neck" bone's Z scale.</param>
-    ''' <returns>(ScaleY, ScaleZ) for the "Neck" bone; (1,1) when NNAM does not contribute.</returns>
-    Public Function ComputeNeckNnamScale(npcData As NPC_Data,
-                                          regionsFile As FacialBoneRegionsFile,
-                                          neckNnamX As Single,
-                                          neckNnamY As Single) As (ScaleY As Single, ScaleZ As Single)
-        If npcData Is Nothing OrElse regionsFile Is Nothing Then Return (1.0F, 1.0F)
-        Dim npcFo4 = TryCast(npcData.Record, Canon.NpcFO4)
-        If npcFo4 Is Nothing OrElse npcFo4.FaceMorphs.Count = 0 Then Return (1.0F, 1.0F)
-
-        ' Pick the neck region THROUGH THE NPC'S OWN FMRI, not by scanning the table for the first
-        ' IsNeckRegion. regionsFile is now the MERGED both-gender table (see
-        ' NpcMorphPoseResolver.GetFacialBoneRegionsForFmriResolution: the two per-gender JSONs use
-        ' disjoint ID namespaces, and 10 vanilla NPCs carry opposite-gender FMRI), so it contains
-        ' TWO IsNeckRegion entries — one per gender — and a FirstOrDefault would depend on dictionary
-        ' order and could return the gender the NPC does not use, silently zeroing NNAM.
-        ' Driving off fm.Index is order-independent AND automatically gender-correct: the NPC's FMRI
-        ' identifies the table it came from, which is exactly the rule the merge is built on.
-        Dim block2 As Single = 0.0F
-        For Each fm In npcFo4.FaceMorphs
-            Dim r As FacialBoneRegion = Nothing
-            If regionsFile.Regions.TryGetValue(fm.FaceMorphIndex, r) AndAlso r IsNot Nothing AndAlso r.IsNeckRegion Then
-                block2 = fm.ValuesPositionZ
-                Exit For
-            End If
-        Next
-        If block2 <= 0.0F Then Return (1.0F, 1.0F)
-
-        Dim fmin = If(npcData.Record.IntensidadDeMorfoFacial() <= 0.0F, 1.0F, npcData.Record.IntensidadDeMorfoFacial())
-        Return (1.0F + neckNnamX * fmin * block2, 1.0F + neckNnamY * fmin * block2)
-    End Function
+    ' pre-S7 paso 11 (F1-H4 unidad 5): ComputeNeckNnamScale went to the library as FO4_Base_Library.BoneScaleArray.NnamDelActor, with the
+    ' exe's law (re\paso11\nnam_ley.md): no «FMIN <= 0 -> 1», the sex's neck region by the key, the NPC's last value or the region's
+    ' Defaults, the raw NNAM without a neck region, and an addition to the Neck entry of the skin's scale array, not a factor of a pose.
 
     ''' <summary>DIAGNOSTICO de alcance del clamp (no altera el resultado): cuantas veces el clamp
     ''' EFECTIVAMENTE cambio el valor. El motor NO clampea (no hay minss/maxss en FUN_1403fdc40 ni en
@@ -201,41 +77,28 @@ Public Module FaceBonePoseBuilder
     Public ClampHits As Long = 0
     Public ReadOnly ClampSamples As New List(Of String)
 
-    ''' <summary>EL CLAMP SE QUITO (2026-07-29). El motor NO clampea — ya estaba verificado por RE
-    ''' (sin <c>minss</c>/<c>maxss</c> en <c>FUN_1403fdc40</c> ni <c>FUN_14041B210</c>) y el comentario
-    ''' original dejaba el clamp puesto BAJO LA CONDICION de que el contador diera 0 sobre el corpus
-    ''' ("si el contador da 0 ... la divergencia es demostrablemente inerte").
-    ''' <para><b>Da 2, no 0.</b> Barrido vanilla+DLC de 1509 NPCs: 2 hits, los DOS de
-    ''' <c>ClairHutchins 0x000226DC</c>, ambos <c>1,18 -> 1</c>. O sea que la condicion nunca se cumplio y
-    ''' el clamp SI mordia en vanilla.</para>
-    ''' <para><b>Es la causa del outlier de posiciones de ese NPC</b>, medido a nivel de vertice contra el
-    ''' FaceGeom del CK: desvio SOLO en Z (X exacto, ratio 0,0000±0,0000), confinado a los 666 vertices
-    ''' morpheados (0 excepciones), creciente con el morph y SATURADO en −0,067; los morphs con Z negativo
-    ''' salen exactos y los positivos ~11 % cortos (regresion nuestro = 0,891·CK, contra 1/1,18 = 0,847
-    ''' esperado si el canal clampeado fuera el unico aporte). Se REFUTO antes la hipotesis de que fuera
-    ''' la renormalizacion de pesos: correlacion 0,15 (vs 0,999 del caso documentado) y 610 vertices con
-    ''' epsilon=0 que igual driftean — el criterio de falsacion original daba 0 contraejemplos.</para>
-    ''' El contador se CONSERVA, ahora como "valores fuera de rango vistos" (ya no clampeados), porque
-    ''' sigue siendo el instrumento que dice cuando esta rama se ejerce.</summary>
-    Public Function LerpFmrs(fmrsVal As Single, minVal As Single, maxVal As Single) As Single
-        If Not Single.IsNaN(fmrsVal) AndAlso (fmrsVal > 1.0F OrElse fmrsVal < -1.0F) Then
-            Threading.Interlocked.Increment(ClampHits)
-            SyncLock ClampSamples
-                If ClampSamples.Count < 40 Then ClampSamples.Add($"{fmrsVal:R} (fuera de rango, SIN clampear)")
-            End SyncLock
-        End If
-        Dim s = fmrsVal
-        If s >= 0 Then
-            Return s * maxVal
-        Else
-            Return (-s) * minVal
-        End If
-    End Function
+    ''' <summary>The counter of values outside [-1, 1] the lerp used (diagnostic only: the engine does not clamp - no minss / maxss in
+    ''' 0x1403FDC40 - and neither does FaceMorphBoneLaw.LerpDeRegion). History: the clamp the app had was removed on 2026-07-29 (it bit on
+    ''' ClairHutchins 0x000226DC, 1,18 -&gt; 1); the counter stays as the instrument that says when this branch is exercised. The FO4 FaceTint
+    ''' CLI prints it. Counted once per value per bone that uses it (the 3 positions, the 3 rotations, the scale three times).</summary>
+    Private Sub AnotarFueraDeRango(v As Single())
+        For i = 0 To 6
+            Dim veces = If(i = 6, 3, 1)
+            Dim x = v(i)
+            If Single.IsNaN(x) OrElse Not (x > 1.0F OrElse x < -1.0F) Then Continue For
+            For k = 1 To veces
+                Threading.Interlocked.Increment(ClampHits)
+                SyncLock ClampSamples
+                    If ClampSamples.Count < 40 Then ClampSamples.Add($"{x:R} (fuera de rango, SIN clampear)")
+                End SyncLock
+            Next
+        Next
+    End Sub
 
     ''' <summary>Can this axis of a bone entry ever produce a non-zero delta?
     '''
-    ''' Corollary of <see cref="LerpFmrs"/> and derived from it so the two can never drift: the
-    ''' only outputs reachable are s·max and |s|·min, so the axis is dead iff BOTH endpoints are
+    ''' Corollary of the engine's lerp (FaceMorphBoneLaw.LerpDeRegion, 0x1403FDC40): the only outputs
+    ''' reachable are s·max and −(s·min), so the axis is dead iff BOTH endpoints are
     ''' zero — regardless of the region's Defaults.
     '''
     ''' Do NOT compare against the region Default. That was the old editor rule

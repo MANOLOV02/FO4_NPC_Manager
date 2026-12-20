@@ -356,7 +356,7 @@ Public Module NpcFaceGenPacker
         Public Property DebugSandbox As Boolean
         ''' <summary>El suelto NO se borra despues de empaquetar. Para activos COMPARTIDOS, que no son
         ''' de un NPC: hoy, el clon de UV vanilla de la nuca de gul. El paso 5 borra el suelto Y hace
-        ''' RemoveDictionaryEntry por cada ref committeado; hacerle eso al clon lo sacaria del disco y
+        ''' RemoveLooseEntry por cada ref committeado; hacerle eso al clon lo sacaria del disco y
         ''' del diccionario, rompiendo el render y a TODAS las otras gules que lo comparten.</summary>
         Public Property ConservarSuelto As Boolean
     End Class
@@ -857,7 +857,7 @@ Public Module NpcFaceGenPacker
                         result.DeletedLoose.Add(rf.SourcePath)
                     End If
                     Dim relUnderData = Path.GetRelativePath(dataDir, rf.SourcePath).Correct_Path_Separator
-                    FilesDictionary_class.RemoveDictionaryEntry(relUnderData)
+                    FilesDictionary_class.RemoveLooseEntry(relUnderData)
                     Dim d = Path.GetDirectoryName(rf.SourcePath)
                     If Not String.IsNullOrEmpty(d) Then affectedDirs.Add(d)
                 Catch ex As Exception

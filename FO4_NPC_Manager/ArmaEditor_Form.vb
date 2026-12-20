@@ -2112,6 +2112,7 @@ Public Class ArmaEditor_Form
     End Sub
 
     Private Async Sub PreviewDebounce_Tick(sender As Object, e As EventArgs) Handles _previewDebounce.Tick
+        UniversoDeLaCarga.Tocado("ArmaEditor_Form.PreviewDebounce_Tick")
         _previewDebounce.Stop()
         ' A render is still in flight: re-arm and retry rather than committing now and dropping this edit
         ' (RenderPreviewAsync would early-return on _previewInProgress, losing the update with no reschedule).
@@ -2149,7 +2150,7 @@ Public Class ArmaEditor_Form
             rec.Race.ToString("X8"),
             maleSwap.ToString("X8"), femaleSwap.ToString("X8"),
             _mainForm.GetMswpDraftSignature(maleSwap), _mainForm.GetMswpDraftSignature(femaleSwap),
-            rec.MaleSkinTexture.ToString("X8"), rec.FemaleSkinTexture.ToString("X8"),
+            rec.MaleSkinTexture.ToString("X8"), rec.FemaleSkinTexture.ToString("X8"), AlternateTextureLaw.Signature(rec),
             rec.MaleSkinTextureSwapList.ToString("X8"),
             rec.FemaleSkinTextureSwapList.ToString("X8"),
             rec.DataMalePriority.ToString(CultureInfo.InvariantCulture),

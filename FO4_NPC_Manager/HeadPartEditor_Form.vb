@@ -350,6 +350,7 @@ Public Class HeadPartEditor_Form
     ''' chico, y el cartel de <c>Processing_Status</c> —que pasa <c>uScreenSize</c> = el tamaño REAL— sale
     ''' encogido.</para></para></summary>
     Private Sub HeadPartEditor_Form_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("HeadPartEditor_Form.HeadPartEditor_Form_Shown")
         CrearPreview()
         ' ⛔ EL RE-GATEO ES PARTE DEL ARREGLO, no un extra. El volcado inicial
         ' (`EmpezarEnBlanco`/`AdoptarBorrador`/`CargarComoOverride`) corre en el CONSTRUCTOR, o sea ahora

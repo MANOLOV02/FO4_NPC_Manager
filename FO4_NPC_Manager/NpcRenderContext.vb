@@ -37,28 +37,13 @@ Friend NotInheritable Class NpcRenderContext
     ''' FormID de la raza. Un <c>Nothing</c> ("esta raza no tiene BPTD/MODL") lo memoiza
     ''' <c>GetOrAdd</c> nativamente, así que un miss tampoco se re-intenta.
     ''' <para>⛔ Vive ACÁ, con las cachés de parseo, porque tenía DOS dueños: el render la memoizaba en
-    ''' <c>MainForm._skelBptdBytesCache</c> y los DOS call sites de <see cref="NpcMountingResolver"/> no
-    ''' la memoizaban en absoluto. Los mismos bytes, dos leyes, aplicadas en un solo lado.</para>
+    ''' <c>MainForm._skelBptdBytesCache</c> y el montaje viejo de NpcMountingResolver (retirado en pre-S7 paso 4) no
+    ''' la memoizaba en absoluto. Los mismos bytes, dos leyes, aplicadas en un solo lado.</para>
     ''' <para>MEDIDO (FO4, 57 plugins, Release x64, 6 corridas): <c>TryLoadBptdSkeletonBytes</c> cuesta
     ''' 6,1–11,3 ms POR LLAMADA, y de eso 5,0–8,8 ms son el <c>Canon.CanonRecords.Race</c> que hace
     ''' adentro SIN caché. Leer los bytes es 0,0002 ms: el costo es el parseo del record, no el I/O. En el
     ''' selector de atuendos eso se pagaba una vez POR PRENDA y por pasada de la lista.</para></summary>
     Private ReadOnly _bptdSkelBytesCache As New System.Collections.Concurrent.ConcurrentDictionary(Of UInteger, Byte())()
-
-    ''' <summary>Los sockets <c>BSConnectPoint::Parents</c> del ACTOR, keyed por (raza, género) — que son
-    ''' EXACTAMENTE los dos campos de <c>NPCVisualState</c> que
-    ''' <see cref="NpcMountingResolver.LoadActorBSConnectPoints"/> lee; todo lo demás lo deriva del
-    ''' PluginManager y del FilesDictionary, fijos para el orden de carga.
-    ''' <para>Se guardan los WARNINGS junto al diccionario y se REPITEN en cada hit. ⛔ No es adorno: sin
-    ''' eso la primera llamada avisaría "No skeleton path resolved for race X" y la segunda no, o sea que
-    ''' memoizar cambiaría la salida observable — que es justo lo que el A/B de esta tanda exige que NO
-    ''' cambie. Si alguien "simplifica" esto tirando los warnings, rompe esa igualdad en silencio.</para>
-    ''' <para>La LEY (las dos fuentes: <c>RACE.ANAM</c> + <c>BPTD.MODL</c>) NO vive acá: se recibe como
-    ''' fábrica desde el resolvedor, que es su dueño. Acá vive sólo la caché, porque acá vive su
-    ''' invalidación.</para></summary>
-    Private ReadOnly _actorSocketsCache As New System.Collections.Concurrent.ConcurrentDictionary(Of (Race As UInteger, Female As Boolean),
-                                                                                                     (Sockets As Dictionary(Of String, BSConnectPointReader.ConnectPointInfo),
-                                                                                                      Warnings As List(Of String)))()
 
     ''' <summary>Optional draft-resolver hook (set by MainForm). Given a FormID, returns the draft's
     ''' <see cref="Canon.IArmo"/> when the FormID is an in-memory ARMO draft (provisional 0xFF sentinel or
@@ -209,11 +194,13 @@ Friend NotInheritable Class NpcRenderContext
     ''' MEDIO —X real cuyo TNAM apunta a Y, e Y borrador con FormID real—, que ningun guard por
     ''' FormID puede cazar.</para></summary>
     Public Function GetParsedArmoEfectivo(formID As UInteger) As Canon.IArmo
+        UniversoDeLaCarga.Tocado("NpcRenderContext.GetParsedArmoEfectivo")
         Return Canon.CanonHerencia.ArmoEfectivo(formID, AddressOf GetParsedArmoCrudo)
     End Function
 
     ''' <summary>Parse (and cache) an ARMA by FormID. Nothing if the FormID does not resolve to an ARMA.</summary>
     Public Function GetParsedArma(formID As UInteger) As Canon.IArma
+        UniversoDeLaCarga.Tocado("NpcRenderContext.GetParsedArma")
         If formID = 0UI Then Return Nothing
         ' Draft-aware resolution — same rule as GetParsedArmo for ARMA drafts (MainForm._armaDrafts): consult the
         ' app's ArmaDraftResolver FIRST; a non-Nothing return is the live draft view and is RETURNED DIRECTLY,
@@ -275,11 +262,10 @@ Friend NotInheritable Class NpcRenderContext
             .IsPowerArmorRace = (RaceIsPowerArmor IsNot Nothing AndAlso RaceIsPowerArmor(npcRaceFID))}
     End Function
 
-    ''' <summary>The set of races an armature (ARMA) may be authored for and still fit an actor of
-    ''' <paramref name="raceFID"/>: the race itself PLUS every race reached by following the RACE.RNAM
-    ''' "Armor Race" redirect chain. Copy-races (e.g. the CC Enclave turret) reuse a base race's armatures;
-    ''' the engine matches the ARMA against the Armor Race, not the actor's own race. Cycle-guarded via the
-    ''' HashSet (Add returns False on a revisit). Cached per race; the returned set is SHARED — callers must
+    ''' <summary>The races an armature (ARMA) may be authored for and still fit an actor of <paramref name="raceFID"/> - THE RACES THE
+    ''' ENGINE TESTS, by game (pre-S7 paso 7e: EquipResolver.RazasQuePruebaElMotor; FO4 the race itself PLUS every race of its RACE.RNAM
+    ''' "Armor Race" chain, SSE the Armor Race alone when it is set). Copy-races (e.g. the CC Enclave turret) reuse a base race's armatures.
+    ''' Cached per race; the returned set is SHARED — callers must
     ''' not mutate it. Empty when raceFID = 0. See [[23-armor-race-redirect-rnam]].</summary>
     Public Function GetEffectiveArmorRaces(raceFID As UInteger) As HashSet(Of UInteger)
         If raceFID = 0UI Then Return New HashSet(Of UInteger)()
@@ -287,9 +273,8 @@ Friend NotInheritable Class NpcRenderContext
             Function(fid) WalkArmorRaceChain(fid, AddressOf GetRecord, AddressOf ParseRaceCanonCached))
     End Function
 
-    ''' <summary>Shared core of <see cref="GetEffectiveArmorRaces"/>: the race itself plus every race
-    ''' reached via the RACE.RNAM "Armor Race" redirect chain, cycle-guarded (HashSet.Add returns False
-    ''' on a revisit). Delegate-parameterized so the uncached bake path
+    ''' <summary>Shared core of <see cref="GetEffectiveArmorRaces"/>: THE RACES THE ENGINE TESTS (pre-S7 paso 7e: the library's law by
+    ''' game, EquipResolver.RazasQuePruebaElMotor - FO4 the race plus its RACE.RNAM "Armor Race" chain, SSE the Armor Race alone when set). Delegate-parameterized so the uncached bake path
     ''' (FaceGenBuilder.ResolveOutfitHeadwearSlots, RecordParsers-direct — no ctx there) walks the EXACT
     ''' same chain the render walks (RENDER == BAKE). Any change to the chain rule goes HERE.
     ''' RNAM\Armor Race está en la interfaz común a los dos juegos, así que esto vive en la vista canónica
@@ -297,16 +282,15 @@ Friend NotInheritable Class NpcRenderContext
     Friend Shared Function WalkArmorRaceChain(raceFID As UInteger,
                                               getRecord As Func(Of UInteger, PluginRecord),
                                               parseRace As Func(Of PluginRecord, Canon.IRace)) As HashSet(Of UInteger)
-        Dim races As New HashSet(Of UInteger)()
-        Dim cur = raceFID
-        While cur <> 0UI AndAlso races.Add(cur)
-            Dim rec = getRecord(cur)
-            If rec Is Nothing OrElse rec.Header.Signature <> "RACE" Then Exit While
-            Dim race = parseRace(rec)
-            If race Is Nothing Then Exit While
-            cur = race.ArmorRace
-        End While
-        Return races
+        ' pre-S7 paso 7e (user decision of 13-dic): the law is the library's, by game (EquipResolver.RazasQuePruebaElMotor: FO4 the chain,
+        ' SSE the Armor Race alone); here only the reading of a race's Armor Race
+        Return EquipResolver.RazasQuePruebaElMotor(raceFID,
+            Function(fid As UInteger) As UInteger
+                Dim rec = getRecord(fid)
+                If rec Is Nothing OrElse rec.Header.Signature <> "RACE" Then Return 0UI
+                Dim race = parseRace(rec)
+                Return If(race Is Nothing, 0UI, race.ArmorRace)
+            End Function, Config_App.Current.Game)
     End Function
 
     ''' <summary>El HDPT de un record YA buscado. ⛔ Delega en <see cref="HeadParts"/>: la caché propia
@@ -329,8 +313,7 @@ Friend NotInheritable Class NpcRenderContext
     ''' <summary>Los bytes del esqueleto extra de una raza (<c>RACE.GNAM</c> → <c>BPTD.MODL</c>), UNA vez
     ''' por raza y por orden de carga. La resolución sigue siendo la de
     ''' <see cref="BodyPartSkeletonResolver.TryLoadBptdSkeletonBytes"/> — acá sólo se memoiza.
-    ''' <para>⛔ Los TRES call sites pasan por acá (el render en <c>MainForm.PrepareSkeleton</c> y los dos
-    ''' de <see cref="NpcMountingResolver"/>). Una segunda caché de estos mismos bytes en otro objeto
+    ''' <para>⛔ Su llamador (el render en <c>MainForm.PrepareSkeleton</c>) pasa por acá. Una segunda caché de estos mismos bytes en otro objeto
     ''' vuelve a partir la ley en dos: si hace falta invalidar, se invalida en
     ''' <see cref="InvalidateParseCaches"/> y en ningún otro lado.</para></summary>
     Public Function BptdSkeletonBytesCached(raceFormID As UInteger) As Byte()
@@ -338,29 +321,8 @@ Friend NotInheritable Class NpcRenderContext
             Function(fid) BodyPartSkeletonResolver.TryLoadBptdSkeletonBytes(fid, PluginManager))
     End Function
 
-    ''' <summary>Los sockets del actor por (raza, género), calculados UNA vez con la
-    ''' <paramref name="factory"/> del resolvedor —que es quien tiene la ley de las dos fuentes— y
-    ''' devueltos después desde la caché.
-    ''' <para>⛔ Devuelve una COPIA del diccionario y de la lista de warnings: el llamador sigue siendo
-    ''' dueño de lo que recibe, igual que cuando esto se recalculaba entero. Hoy ningún consumidor muta ni
-    ''' el diccionario ni un <c>ConnectPointInfo</c> (todos leen <c>.Translation</c>/<c>.Rotation</c>/
-    ''' <c>.Scale</c> hacia un <c>Transform_Class</c> NUEVO), pero eso es una propiedad AUDITADA y la
-    ''' copia la vuelve una propiedad CONSTRUIDA — que no se puede perder en un cambio futuro. Son 6
-    ''' entradas en el corpus de FO4: el copiado no se mide.</para>
-    ''' <para>⛔ Los warnings se REPITEN en cada llamada, no sólo en la primera: la salida observable
-    ''' tiene que ser idéntica a la de recalcular. Ver el comentario de <c>_actorSocketsCache</c>.</para></summary>
-    Public Function ActorSocketsCached(raceFormID As UInteger, isFemale As Boolean,
-                                       factory As Func(Of (Sockets As Dictionary(Of String, BSConnectPointReader.ConnectPointInfo),
-                                                           Warnings As List(Of String)))) _
-                                       As (Sockets As Dictionary(Of String, BSConnectPointReader.ConnectPointInfo),
-                                           Warnings As List(Of String))
-        Dim guardado = _actorSocketsCache.GetOrAdd((raceFormID, isFemale), Function(k) factory())
-        Return (New Dictionary(Of String, BSConnectPointReader.ConnectPointInfo)(guardado.Sockets, StringComparer.OrdinalIgnoreCase),
-                New List(Of String)(guardado.Warnings))
-    End Function
-
 #If DEBUG Then
-    ''' <summary>Cuántas entradas tienen las dos cachés de esqueleto. SÓLO LECTURA, para que un testigo
+    ''' <summary>Cuántas entradas tiene la caché de esqueleto (los bytes del BPTD.MODL). SÓLO LECTURA, para que un testigo
     ''' pueda comprobar que <see cref="InvalidateParseCaches"/> las VACÍA de verdad.
     ''' <para>⛔ Existe porque la propiedad "se vació" no se puede observar de afuera de ninguna otra
     ''' forma honesta: por identidad del arreglo NO se puede —<c>FilesDictionary</c> devuelve la MISMA
@@ -368,9 +330,9 @@ Friend NotInheritable Class NpcRenderContext
     ''' gate se puso rojo con ese testigo falso antes de existir esta propiedad)— y por tiempo sería un
     ''' umbral inventado. Si esta cuenta no baja a 0, un cambio del set de plugins deja vivo el esqueleto
     ''' de la raza del orden anterior.</para></summary>
-    Friend ReadOnly Property CuentaDeCachesDeEsqueleto As (Bptd As Integer, Sockets As Integer)
+    Friend ReadOnly Property CuentaDeCachesDeEsqueleto As Integer
         Get
-            Return (_bptdSkelBytesCache.Count, _actorSocketsCache.Count)
+            Return _bptdSkelBytesCache.Count
         End Get
     End Property
 #End If
@@ -388,10 +350,9 @@ Friend NotInheritable Class NpcRenderContext
         ' sede vive más que él: si sobrevive, un FormID reciclado devuelve el head part del orden anterior.
         HeadParts.InvalidarTodo()
         _armorRaceCache.Clear()
-        ' Derivadas del MISMO orden de carga (bytes del BPTD.MODL y los sockets del actor): si sobreviven
-        ' a un cambio del set de plugins, un FormID de raza reciclado devuelve el esqueleto del anterior.
+        ' Derivada del MISMO orden de carga (bytes del BPTD.MODL): si sobrevive a un cambio del set de
+        ' plugins, un FormID de raza reciclado devuelve el esqueleto del anterior.
         _bptdSkelBytesCache.Clear()
-        _actorSocketsCache.Clear()
     End Sub
 
     ''' <summary>Drop the SINGLE record <paramref name="fid"/> from the parse caches (after an in-memory override

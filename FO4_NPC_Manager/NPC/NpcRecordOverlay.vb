@@ -68,9 +68,11 @@ Public Module NpcRecordOverlay
             ' ⛔⛔ RONDA 20b: el lector y la hoja salen de LA LECTURA (defaults en `LecturaDeCadena.Resuelta`), no de un
             ' re-parse del plugin escrito aca.
             Dim leer1 = politica.Leer
-            Dim hoja As Func(Of UInteger, UInteger) = politica.Hoja
+            Dim hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger) = politica.Hoja
+            ' pre-S7 paso 6d (rv-82): la legendaria de la misma politica (LecturaDeCadena.Resuelta) reemplaza la plantilla de la raiz en
+            ' toda ranura (P-LTPT, 0x140309DD8..DE0), como en la vista
             Dim probe = NpcTemplateMaterializer.ProbeCategoryOwn(raw, NPC_TemplateCategory.Traits, leer1, hoja,
-                                                                 NpcTemplateHelpers.FirmaDeRecord(pluginManager))
+                                                                 NpcTemplateHelpers.FirmaDeRecord(pluginManager), politica.Legendaria)
             If probe.Source IsNot Nothing Then
                 ' ⛔ El TERMINAL sale de aca y viaja al estado del horneado. Sin esto el bake se ponia a
                 ' si mismo como fuente de Traits y toda ley cableada sobre ese campo se bifurcaba.
@@ -317,7 +319,7 @@ Public Module NpcRecordOverlay
     Public Function RecordEfectivoPorBuckets(npc As NPC_Data,
                                              categorias As IEnumerable(Of NPC_TemplateCategory),
                                              getParsedNpc As Func(Of UInteger, NPC_Data),
-                                             hoja As Func(Of UInteger, UInteger),
+                                             hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger),
                                              firmaDe As Func(Of UInteger, String),
                                              omitirTraits As Boolean,
                                              sombraDelTerminal As Func(Of NPC_Data, NPC_Data)) As NPC_Data

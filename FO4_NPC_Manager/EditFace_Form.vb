@@ -1172,6 +1172,7 @@ Public Class EditFace_Form
     End Sub
 
     Private Sub OnPickHeadTexture(sender As Object, e As EventArgs) Handles ButtonHeadTexPick.Click
+        UniversoDeLaCarga.Tocado("EditFace_Form.OnPickHeadTexture")
         ' allowNull:=False — elegir un TXST es SÓLO el estado "override". El "ninguno" tiene su propio botón; dejar
         ' la fila NULL acá reintroduciría la ambigüedad de origen (el picker devuelve 0 para NULL, que ahora
         ' significa CLEAR, y el usuario no tendría cómo distinguirlo de "volver al valor del record").
@@ -1211,10 +1212,12 @@ Public Class EditFace_Form
     End Sub
 
     Private Sub OnHeadTexDefaultClick(sender As Object, e As EventArgs) Handles ButtonHeadTexDefault.Click
+        UniversoDeLaCarga.Tocado("EditFace_Form.OnHeadTexDefaultClick")
         SetHeadTexture(Nothing)
     End Sub
 
     Private Sub OnHeadTexClearClick(sender As Object, e As EventArgs) Handles ButtonHeadTexClear.Click
+        UniversoDeLaCarga.Tocado("EditFace_Form.OnHeadTexClearClick")
         SetHeadTexture(CType(0UI, UInteger?))
     End Sub
 
@@ -5184,6 +5187,7 @@ Public Class EditFace_Form
     End Sub
 
     Protected Overrides Sub OnFormClosed(e As FormClosedEventArgs)
+        UniversoDeLaCarga.Tocado("EditFace_Form.OnFormClosed")
         ' Flush any in-flight throttled refresh so closing doesn't leave a deferred render
         ' hanging, then stop the timer so its tick doesn't fire on a disposed form.
         FlushRefresh()
@@ -5203,6 +5207,7 @@ Public Class EditFace_Form
     Private WithEvents EditPreviewControl As PreviewControl = Nothing
 
     Private Async Sub EditFaceForm_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("EditFace_Form.EditFaceForm_Shown")
         ' Defer GL context creation until the form is on screen. Building it here means an
         ' exception inside OnLoad surfaces in-context (the form is already alive) instead of
         ' aborting construction.

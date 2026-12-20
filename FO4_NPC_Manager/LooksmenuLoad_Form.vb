@@ -203,6 +203,7 @@ Public Class LooksmenuLoad_Form
     End Sub
 
     Private Sub LooksmenuLoad_Form_Load(sender As Object, e As EventArgs) Handles MyBase.Load
+        UniversoDeLaCarga.Tocado("LooksmenuLoad_Form.LooksmenuLoad_Form_Load")
         EnsureRoomForCategoryPanel()
         LoadPresetList()
     End Sub
@@ -292,6 +293,7 @@ Public Class LooksmenuLoad_Form
     End Sub
 
     Private Sub TextBoxFilter_TextChanged(sender As Object, e As EventArgs) Handles TextBoxFilter.TextChanged
+        UniversoDeLaCarga.Tocado("LooksmenuLoad_Form.TextBoxFilter_TextChanged")
         ApplyFilter()
     End Sub
 
@@ -352,6 +354,7 @@ Public Class LooksmenuLoad_Form
     End Function
 
     Private Sub ListBoxPresets_SelectedIndexChanged(sender As Object, e As EventArgs) Handles ListBoxPresets.SelectedIndexChanged
+        UniversoDeLaCarga.Tocado("LooksmenuLoad_Form.ListBoxPresets_SelectedIndexChanged")
         Dim item = TryCast(ListBoxPresets.SelectedItem, PresetItem)
         ButtonOk.Enabled = item IsNot Nothing
         ' Refresh the per-category amounts BEFORE previewing: the panel decides which categories are
@@ -445,6 +448,7 @@ Public Class LooksmenuLoad_Form
     ''' (<see cref="TextReport_Form"/>) — the content is a fixed-width table of findings, and a label/tooltip
     ''' can't hold it.</summary>
     Private Sub ButtonShowIncompatible_Click(sender As Object, e As EventArgs) Handles ButtonShowIncompatible.Click
+        UniversoDeLaCarga.Tocado("LooksmenuLoad_Form.ButtonShowIncompatible_Click")
         Dim item = TryCast(ListBoxPresets.SelectedItem, PresetItem)
         If item Is Nothing Then Return
         Dim text = PresetCompatibilityReport.BuildText(GetAudit(item.Preset))

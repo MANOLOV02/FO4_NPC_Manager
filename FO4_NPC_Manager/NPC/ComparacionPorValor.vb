@@ -191,7 +191,7 @@ Friend Module ComparacionPorValor
     Friend Function ControlarEntradas() As String
         Dim todos = GetType(MainForm.NPCVisualState).GetFields(BindingFlags.Public Or BindingFlags.Instance).
                     Select(Function(f) f.Name).ToList()
-        For Each nombre In ENTRADAS_NO_VALORES
+        For Each nombre As String In ENTRADAS_NO_VALORES
             If Not todos.Contains(nombre) Then Return nombre
         Next
         Return Nothing
@@ -220,7 +220,7 @@ Friend Module ComparacionPorValor
         ' del clon justo en el unico campo cuya perdida tiene sintoma escrito: con la base en Nothing, los
         ' tres compositores del horneado devuelven Nothing. Y no son un valor: son la MISMA instancia o no
         ' lo son, asi que `ReferenceEquals` es la pregunta correcta y ademas no recorre el grafo.
-        For Each nombre In ENTRADAS_NO_VALORES
+        For Each nombre As String In ENTRADAS_NO_VALORES
             saltear.Add(nombre)
             If Not entradasPorIdentidad Then Continue For
             Dim fe = GetType(MainForm.NPCVisualState).GetField(nombre)
@@ -241,7 +241,7 @@ Friend Module ComparacionPorValor
         Return Nothing
     End Function
 
-    ''' <summary>Los SEIS campos que DEBEN diferir entre la sede del render y la del bake, y por qué. Vive acá
+    ''' <summary>Los campos que DEBEN diferir entre la sede del render y la del bake, y por qué (una sola lista para los dos juegos y su poblacion por campo desde el 9-dic, §3q rev6-24: el bloque de comentarios de abajo, <see cref="DebenDiferirEntreRenderYBake"/> y <see cref="EnLaPoblacionDeLaExcepcion"/>). Vive acá
     ''' y no en cada gate porque una lista de excepciones copiada es una lista que diverge.
     ''' <list type="bullet">
     ''' <item><c>ModelSourceFormID</c> — el bake se lo asigna DESPUÉS de proyectar; el render lo deja en 0.</item>
@@ -256,7 +256,7 @@ Friend Module ComparacionPorValor
     ''' <c>SleepOutfit</c> 10 y sse <c>DefaultOutfit</c> 919 / <c>SleepOutfit</c> 176). Es EL MISMO defecto que
     ''' este bloque narraba dos párrafos más abajo — «el mismo resumen decia CINCO arriba, CUATRO abajo y el
     ''' arreglo tenia TRES» — repetido con otro número. Una cuenta sin fecha envejece y después miente.
-    ''' <b>MEDIDO el 21-sep</b> con <c>--g16</c> (sujetos: 4365 fo4 / 6452 sse), difiere en (fo4/sse):
+    ''' <b>MEDIDO el 21-sep</b> (SUPERADO: las cuentas vigentes, del 9-dic y por juego, estan en el bloque de abajo) con <c>--g16</c> (sujetos: 4365 fo4 / 6452 sse), difiere en (fo4/sse):
     ''' <c>ModelSourceFormID</c> 4365/6452 · <c>BaseArmadaDesde</c> 4365/6452 ·
     ''' <c>InventorySourceFormID</c> 2567/3147 · <c>BaseArmadaDesdeTerminal</c> 2126/2457 ·
     ''' <c>DefaultOutfitFormID</c> 64/853 · <c>SleepOutfitFormID</c> 1/175.</para>
@@ -295,9 +295,93 @@ Friend Module ComparacionPorValor
     '        mitad": se lee "difiere en LOS HEREDEROS, que son 2126". El denominador son todos los NPC y el
     '        numerador es la POBLACION A LA QUE LA LEY APLICA. Leerla como tasa de defecto manda a alguien a
     '        perseguir 2239 sujetos que estan bien.
-    Friend ReadOnly DebenDiferirEntreRenderYBake As String() = {
-        "ModelSourceFormID", "DefaultOutfitFormID", "SleepOutfitFormID",
-        "InventorySourceFormID", "BaseArmadaDesde", "BaseArmadaDesdeTerminal"
+    '     `Avisos` (pre-S7 paso 6) -- los avisos de UNA resolucion de la vista (un ancla que ya no puede salir y se re-sorteo, P6-2 /
+    '        rv-87): el horneado no re-sortea nada (toma las elecciones de la vista, rv-82), asi que no los tiene. Las ELECCIONES
+    '        (`ObjectTemplateEleccion`, `EleccionesDeRopa`, `ContextoLlkcDeRopa`, `NivelDeLista`, `Legendaria`) NO estan aca: tienen que
+    '        ser iguales en el render y en el horneado.
+    ' ⛔⛔ LA LISTA ES POR JUEGO desde pre-S7 paso 6d (9-dic). Con 6d el render del gate se ancla a TODAS las ranuras del horneado
+    ' (`LeveledLeafPin.DelEstado`, rv6-09), y dos excepciones quedaron MUERTAS en un juego y vivas en el otro. Por la regla de este
+    ' archivo (la excepcion muerta SALE y G16-d pasa a exigir la igualdad: `VariantLabel`, `TraitsSourceFormID`), cada una sale SOLO del
+    ' juego donde murio. MEDIDO el 9-dic NPC por NPC (`EstadoAbGate --g16` y el volcado por reflexion de p5i contra 6d,
+    ' C:\RE-Tooling\docs\pre_s7_s7\out\paso6d\dir\p6d4_g16_dif_fo4.txt / _sse.txt; sujetos 4365 fo4 / 6452 sse), difiere en (fo4/sse):
+    '     `ModelSourceFormID` 4365/6452 · `BaseArmadaDesde` 4365/6452 · `InventorySourceFormID` 2567/3147 ·
+    '     `BaseArmadaDesdeTerminal` 2126/2457 · `DefaultOutfitFormID` 53/848 · `SleepOutfitFormID` 0/175 · `Avisos` 1/0.
+    '     `SleepOutfitFormID` SALE de FO4: el unico que difería (p5i, 1: `DLC03POI04_LvlFeralGhoulGlowingOne` `DLCCoast.esm:04D213`)
+    '        venia de la hoja de Inventory que el gate no anclaba (p5i sorteaba esa ranura con semilla = FormID); anclada la ranura 8 del
+    '        horneado, el render da el atuendo del registro. En SSE sigue viva (175).
+    '     `Avisos` SALE de SSE: el unico aviso del render contra el horneado que aparece en el orden de carga instalado es «la lista no
+    '        da actor con List level 1»
+    '        (FO4: `DLC03MQ02_LvlMirelurkHunter` `DLCCoast.esm:048C08`, el objeto por defecto DFOB, 0x140309F2E); en SSE ningun NPC del
+    '        orden de carga tiene una lista sin actor posible con nivel 1 (propuesta pre-S7 §2.10.4, «en SSE, 0»). En FO4 sigue viva (1).
+    '     ⛔ LAS DOS SALIDAS SON DEL ORDEN DE CARGA INSTALADO: con otros plugins G16-d puede ponerse rojo en `SleepOutfitFormID` (FO4)
+    '        o en `Avisos` (SSE); entonces se mide el sujeto y se decide, no se vuelve a meter el campo a ciegas.
+    ' ⛔⛔ §3q (9-dic, rev6-24 del revisor, implementacion_paso6_r1.md): LA LISTA POR JUEGO DE ARRIBA SE RETIRA. Que una excepcion de 0 en
+    ' un juego es una propiedad del ORDEN DE CARGA INSTALADO, no una ley: un conteo del corpus no se convierte en ley del gate. Las dos
+    ' excepciones (`SleepOutfitFormID`, `Avisos`) quedan en LOS DOS juegos, y el testigo de cada excepcion es su POBLACION
+    ' (<see cref="EnLaPoblacionDeLaExcepcion"/>): sus diferencias tienen que caer DENTRO de ella, y la excepcion esta «muerta» solo si su
+    ' poblacion no esta vacia y difiere en 0. Las cuentas del 9-dic de arriba siguen valiendo como medicion.
+    ' ⛔⛔ §3s (10-dic, rev6-32 del revisor, «Verificacion de las correcciones»): la CONTENCION de rev6-24 se reemplaza por la IGUALDAD: el
+    ' conjunto de NPC donde difiere tiene que SER su poblacion (EnLaPoblacionDeLaExcepcion; la del atuendo afinada: terminal de Inventory
+    ' que no es el propio Y el campo del registro del terminal distinto del propio). Poblacion vacia = el campo tiene que ser igual en
+    ' todos, como si no estuviera exceptuado; ya no hay «excepcion muerta».
+    '     `HojasPorLista` (§3r, rev6-26 del revisor) -- el MAPA de la resolucion de la vista (lista -> hoja que el render uso: las listas que
+    '        sortearon las ranuras y las que se pidieron mas adentro, FO4 0x140309E4E), que la app lee para saber que hoja de una lista esta en
+    '        pantalla (MainForm.ResolveLvlnPick_Friend). El horneado no camina con el sorteo de la vista ni la lee: su estado no tiene mapa
+    '        (vacio). Poblacion: los estados del render con el mapa no vacio (los que caminaron una lista).
+    Private ReadOnly DebenDiferir As String() = {
+        "ModelSourceFormID", "DefaultOutfitFormID", "SleepOutfitFormID", "InventorySourceFormID", "BaseArmadaDesde", "BaseArmadaDesdeTerminal",
+        "Avisos", "HojasPorLista"
     }
+
+    ''' <summary>Los campos que DEBEN diferir entre la sede del render y la del bake, en los dos juegos (el bloque de arriba dice por que y
+    ''' con que cuentas). Una sola sede para G16-c (las cuenta) y G16-d (las saltea).</summary>
+    Friend Function DebenDiferirEntreRenderYBake() As String()
+        Return DebenDiferir.ToArray()
+    End Function
+
+    ''' <summary>§3s (rev6-32 of the reviewer, implementacion_paso6_r1.md «Verificacion de las correcciones», 10-dic; replaces the
+    ''' containment of rev6-24): THE POPULATION of an exception - the subjects in which the two seats DO differ in that field, by why they
+    ''' differ (the block above). G16-c judges EQUALITY: the set of subjects that differ has to BE the population (no difference outside it,
+    ''' no subject of it without the difference). An empty population is no longer «not judged»: the field then has to be equal in every
+    ''' subject, as if it were not excepted; there is no «dead exception» any more.
+    ''' <list type="bullet">
+    ''' <item>the outfit (<c>DefaultOutfitFormID</c>, <c>SleepOutfitFormID</c>): the render takes it from the record of the Inventory terminal,
+    ''' the bake from the own record (both through <see cref="NpcStateFactory.CreateOwnInventoryState"/>), so they differ exactly where the
+    ''' render's Inventory terminal (<c>InventorySourceFormID</c>) is not the NPC AND that field of the terminal's record is not the own
+    ''' record's;</item>
+    ''' <item><c>InventorySourceFormID</c>: the render's Inventory terminal is not the NPC (the bake's is the NPC);</item>
+    ''' <item><c>BaseArmadaDesdeTerminal</c>: the heirs - the render seals it only when the Traits terminal is not 0 and not the NPC
+    ''' (<c>NpcStateResolver.ResolveNPCBaseState</c>, «If traits.SourceFormID &lt;&gt; 0UI AndAlso traits.SourceFormID &lt;&gt; npc.FormID»,
+    ''' NpcStateResolver.vb:379); the bake never seals it (NpcStateFactory.EstadoDelHorneado, baseArmadaDesdeTerminal:=Nothing);</item>
+    ''' <item><c>Avisos</c>: the bake has none (it re-rolls nothing, rv-82): the render's state carries notices;</item>
+    ''' <item><c>HojasPorLista</c> (§3r, rev6-26): the bake has no map: the render's map is not empty;</item>
+    ''' <item><c>ModelSourceFormID</c> (the bake sets it, the render leaves 0) and <c>BaseArmadaDesde</c> (only the render dates the base):
+    ''' every subject.</item></list>
+    ''' A field of <see cref="DebenDiferir"/> without a population here throws: a new exception has to declare its population.</summary>
+    ''' <param name="npc">the NPC (its own record).</param>
+    ''' <param name="registroDe">FormID -> NPC (the session's reader), for the record of the render's Inventory terminal.</param>
+    Friend Function EnLaPoblacionDeLaExcepcion(campo As String, render As MainForm.NPCVisualState, npc As NPC_Data,
+                                               registroDe As Func(Of UInteger, NPC_Data)) As Boolean
+        If render Is Nothing Then Throw New ArgumentNullException(NameOf(render))
+        If npc Is Nothing Then Throw New ArgumentNullException(NameOf(npc))
+        Select Case campo
+            Case "DefaultOutfitFormID", "SleepOutfitFormID"
+                If render.InventorySourceFormID = npc.FormID Then Return False
+                Dim terminal = registroDe(render.InventorySourceFormID)
+                If terminal Is Nothing OrElse terminal.Record Is Nothing Then
+                    Throw New InvalidOperationException($"the render's Inventory terminal {render.InventorySourceFormID:X8} has no readable record")
+                End If
+                Dim delTerminal = NpcStateFactory.CreateOwnInventoryState(terminal)
+                Dim propio = NpcStateFactory.CreateOwnInventoryState(npc)
+                If campo = "DefaultOutfitFormID" Then Return delTerminal.DefaultOutfitFormID <> propio.DefaultOutfitFormID
+                Return delTerminal.SleepOutfitFormID <> propio.SleepOutfitFormID
+            Case "InventorySourceFormID" : Return render.InventorySourceFormID <> npc.FormID
+            Case "BaseArmadaDesdeTerminal" : Return render.TraitsSourceFormID <> 0UI AndAlso render.TraitsSourceFormID <> npc.FormID
+            Case "Avisos" : Return render.Avisos IsNot Nothing AndAlso render.Avisos.Count > 0
+            Case "HojasPorLista" : Return render.HojasPorLista IsNot Nothing AndAlso render.HojasPorLista.Count > 0
+            Case "ModelSourceFormID", "BaseArmadaDesde" : Return True
+            Case Else : Throw New ArgumentException($"the exception `{campo}` declares no population", NameOf(campo))
+        End Select
+    End Function
 
 End Module

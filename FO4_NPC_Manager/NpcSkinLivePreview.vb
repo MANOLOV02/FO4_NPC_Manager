@@ -105,12 +105,15 @@ Friend NotInheritable Class NpcSkinLivePreview
     ''' candidates <see cref="CollectArmoCandidates"/> would emit during a full render, so the
     ''' fast-path uses byte-identical TXST/MSWP resolution as the normal pipeline.
     ''' Returns empty list when state.SkinFormID is 0 or no candidates could be built.</summary>
-    Private Function ResolveBodySkinCandidates(state As MainForm.NPCVisualState) As List(Of MainForm.MeshCandidate)
+    Private Function ResolveBodySkinCandidates(state As MainForm.NPCVisualState, instanciaDelActor As ObjectTemplateResolver.CombinationResolution) As List(Of MainForm.MeshCandidate)
         Dim candidates As New List(Of MainForm.MeshCandidate)
         If state Is Nothing OrElse state.SkinFormID = 0UI Then Return candidates
         Dim order As Integer = 0
         Dim warnings As New List(Of String)
-        _meshCollector.CollectArmoCandidates(state.SkinFormID, state, MainForm.MeshCandidateKind.Skin, candidates, order, warnings)
+        ' pre-S7 paso 7a, H-MSWP (rv-64, rev7a-04): the actor's instance the full render SEALED (the host's LastRenderData), not built
+        ' again: the fast path asks neither the selector nor the session's generator, and it cannot diverge from the full render
+        _meshCollector.CollectArmoCandidates(state.SkinFormID, state, MainForm.MeshCandidateKind.Skin, candidates, order, warnings,
+                                             actorInstance:=instanciaDelActor)
         Return candidates
     End Function
 
@@ -187,7 +190,7 @@ Friend NotInheritable Class NpcSkinLivePreview
             host.LastRenderedState.RootNpcFormID, host.LastRenderedState.RecordBase, overlayPreset)
         Dim newSkinFid = host.LastRenderedState.SkinFormID
 
-        Dim newCandidates = ResolveBodySkinCandidates(host.LastRenderedState)
+        Dim newCandidates = ResolveBodySkinCandidates(host.LastRenderedState, host.LastRenderData?.InstanciaDelActor)
         If newCandidates.Count = 0 Then
             Return False
         End If
@@ -281,6 +284,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         Dim capturedHost = host
         Dim capturedRequestVersion = _previewRequestVersionProvider()
         host.PreviewCtl.Intent.PostTextureUploadAction = Sub(m)
+                                                             UniversoDeLaCarga.Tocado("(lambda en NpcSkinLivePreview.RefreshBodySkinLivePreview NpcSkinLivePreview.vb:283)")
                                                              If capturedHost Is Nothing OrElse capturedHost.IsDisposed Then Return
                                                              If capturedRequestVersion <> _previewRequestVersionProvider() Then Return
                                                              _faceTintResolver.ApplyFaceTintOverlay(capturedState, capturedRenderData, capturedHost)

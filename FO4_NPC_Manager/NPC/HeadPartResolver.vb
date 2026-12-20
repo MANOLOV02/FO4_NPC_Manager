@@ -273,12 +273,19 @@ Public Module HeadPartResolver
     Public Function BakeShapeMap(raceFormID As UInteger, isFemale As Boolean, npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
                                  res As ResolucionDeHeadParts) As Dictionary(Of String, HdptChainEntry)
         Dim allowed As New Dictionary(Of String, HdptChainEntry)(StringComparer.OrdinalIgnoreCase)
-        Dim roots = MergeHeadPartsWithRaceDefaults(raceFormID, isFemale, npcHeadPartFormIDs, res)
-        For Each entry In EnumerateHdptChain(roots, res)
+        For Each entry In BakeShapeChain(raceFormID, isFemale, npcHeadPartFormIDs, res)
             If String.IsNullOrEmpty(entry.Hdpt.EditorID) Then Continue For
             If Not allowed.ContainsKey(entry.Hdpt.EditorID) Then allowed(entry.Hdpt.EditorID) = entry
         Next
         Return allowed
+    End Function
+
+    ''' <summary>The walk behind <see cref="BakeShapeMap"/>, in its order (the roots of <see cref="MergeHeadPartsWithRaceDefaults"/> expanded by
+    ''' <see cref="EnumerateHdptChain"/>), without dropping repeated EditorIDs: the one seat of the bake's head part list. pre-S7 paso 12e: the
+    ''' FaceGen bake reads from it the hair whose cloth the CK instances in the scene of model A (FaceGenBuildPipeline.PeloDelModeloA).</summary>
+    Public Function BakeShapeChain(raceFormID As UInteger, isFemale As Boolean, npcHeadPartFormIDs As IReadOnlyList(Of UInteger),
+                                   res As ResolucionDeHeadParts) As IEnumerable(Of HdptChainEntry)
+        Return EnumerateHdptChain(MergeHeadPartsWithRaceDefaults(raceFormID, isFemale, npcHeadPartFormIDs, res), res)
     End Function
 
     ''' <summary>S5 F5.4 (P-S5-8, decided 15-nov-2026 «como RaceMenu»): THE head parts a preset takes from an NPC's state

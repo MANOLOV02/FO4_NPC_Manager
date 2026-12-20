@@ -57,14 +57,14 @@ Friend NotInheritable Class NpcFilterIndex
 
     ''' <summary>R2 (ronda 2): NPC raiz -> resolvedor de hoja de lista, la MISMA politica que el resto de la app
     ''' (`MainForm.HojaDeListaPara`). Nothing = la politica sin pantalla (`NpcTemplateHelpers.HojaSinPantalla`).</summary>
-    Private ReadOnly _hojaDeListaPara As Func(Of UInteger, Func(Of UInteger, UInteger))
+    Private ReadOnly _hojaDeListaPara As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger))
 
     ''' <param name="sedeHeadParts">La sede de resolucion de head parts. OBLIGATORIA: el filtro
     ''' `hair:`/`eyes:`/`face:` necesita el PartType de cada HDPT, y sin la sede lo resolveria sin
     ''' borradores — un head part propio no matchearia su propia faceta.</param>
     Public Sub New(pluginManager As PluginManager, sedeHeadParts As ResolucionDeHeadParts,
                    npcLookup As Func(Of UInteger, NPC_Data),
-                   Optional hojaDeListaPara As Func(Of UInteger, Func(Of UInteger, UInteger)) = Nothing)
+                   Optional hojaDeListaPara As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger)) = Nothing)
         If sedeHeadParts Is Nothing Then Throw New ArgumentNullException(NameOf(sedeHeadParts),
             "El filtro resuelve HDPT para decidir la faceta: sin la sede lo haria sin borradores.")
         _sedeHeadParts = sedeHeadParts
@@ -111,7 +111,7 @@ Friend NotInheritable Class NpcFilterIndex
 
     ''' <summary>⛔ RONDA 3 (T3): cambio el NPC en pantalla (o su hoja). La politica de hoja
     ''' (`MainForm.ResolveLvlnPick_Friend`) solo depende de la pantalla para la RAIZ pedida
-    ''' (`ResolveShownTraitsLeaf` exige `LastRenderedState.RootNpcFormID = raiz`), asi que las unicas respuestas por NPC
+    ''' (`EstadoMostrado` exige `LastRenderedState.RootNpcFormID = raiz`), asi que las unicas respuestas por NPC
     ''' que cambian son las de la raiz que sale y la que entra: se tiran esas, y nada mas.
     ''' <para>Sin esto la cache congelaba la hoja que se vio: el filtro seguia contestando con la hoja del render
     ''' anterior mientras el panel ya contestaba con la politica vigente (MEDIDO en `EstadoAbGate --g18`, F15).</para></summary>
@@ -131,6 +131,7 @@ Friend NotInheritable Class NpcFilterIndex
     ''' <summary>⛔ Costura de arnes (T2/T3): la fuente de la categoria que usa el filtro para este NPC -- la MISMA
     ''' `ResolveSource` con su cache, sin atajo.</summary>
     Friend Function FuenteParaArnes(npc As NPC_Data, category As NPC_TemplateCategory) As UInteger
+        UniversoDeLaCarga.Tocado("NpcFilterIndex.FuenteParaArnes")
         Select Case category
             Case NPC_TemplateCategory.Traits : Return ResolveSource(npc, category, _traitsSource)
             Case NPC_TemplateCategory.Inventory : Return ResolveSource(npc, category, _inventorySource)
@@ -215,7 +216,7 @@ Friend NotInheritable Class NpcFilterIndex
                 Case "female" : If npc.Record.ConfigurationFlagsFemale Then Return True
                 Case "male" : If Not npc.Record.ConfigurationFlagsFemale Then Return True
                 Case "chargenpreset", "preset" : If (npc.Record.ConfigurationFlags And &H4UI) <> 0UI Then Return True
-                Case "robot" : If npc.Record.TieneCombinaciones() OrElse npc.Record.OmodsDeLaPrimeraCombinacion().Count > 0 Then Return True
+                Case "robot" : If npc.Record.TieneCombinaciones() OrElse npc.Record.OmodsDeTodasLasCombinaciones().Count > 0 Then Return True
                 Case "template", "templated" : If npc.Record.ConfigurationTemplateFlags <> 0US Then Return True
                 Case "inherited" : If NpcTemplateHelpers.NpcInheritsVisualAppearance(npc) Then Return True
                 Case "own" : If Not NpcTemplateHelpers.NpcInheritsVisualAppearance(npc) Then Return True
@@ -275,7 +276,7 @@ Friend NotInheritable Class NpcFilterIndex
 
             Case NpcFilterFacet.Omod
                 Dim src = TraitsNpc(npc)
-                Return src.Record.OmodsDeLaPrimeraCombinacion().Where(Function(f) f <> 0UI).Distinct().ToArray()
+                Return src.Record.OmodsDeTodasLasCombinaciones().Where(Function(f) f <> 0UI).Distinct().ToArray()
 
             Case NpcFilterFacet.Outfit
                 Dim src = InventoryNpc(npc)

@@ -54,12 +54,12 @@ Public Module RenderToggleLabels
         SetLabel(bodyWeight,
                  If(sse, "Body weight (NAM7)", "Body weight (MWGT)"),
                  If(sse, "NPC_.NAM7 — actor weight: body LERP _0/_1 + 'SkinnyMorph' morph of the head/hair.",
-                         "NPC_.MWGT (Thin/Muscular/Fat) — bone-scaling via RACE.BSMS + MRSV, and the neck-fat NNAM."))
+                         "NPC_.MWGT (Thin/Muscular/Fat) — per-bone scale in the skin palette via RACE.BSMS + MRSV, and the neck-fat NNAM, as the game does."))
 
         SetLabel(sculpt,
                  If(sse, "Sculpt", "Sculpt (ARMA SCLP)"),
                  If(sse, "RaceMenu per-vertex sculpt (.jslot): free deltas over head/brows/eyes/mouth. Skyrim has no ARMA SCLP.",
-                         "ARMA SCLP (Bone Scale Delta) — per-bone scale deltas, over per-ARMA cloned skeletons."))
+                         "ARMA SCLP (Bone Scale Delta) — per-bone scale deltas in the skin palette of the shapes that receive it, as the game does."))
 
         SetLabel(bodyTri,
                  If(sse, "Body sliders (BodyMorph)", "Body Sliders (Tri)"),

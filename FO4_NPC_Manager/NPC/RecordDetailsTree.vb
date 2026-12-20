@@ -61,7 +61,7 @@ Friend NotInheritable Class RecordDetailsTree
     ''' <c>MainForm.HojaDeListaPara</c>: la hoja en pantalla si el NPC es el que esta en pantalla, si no la
     ''' primera). Nothing (arneses) = sin hoja: la cadena se corta donde la sede corta un puntero muerto.
     ''' <para>⛔ Aca vivia `_detailsLvlnCache`, la cache de LVLN del caminante propio que se fue a la sede.</para></summary>
-    Private ReadOnly _resolveLvlnPick As Func(Of UInteger, Func(Of UInteger, UInteger))
+    Private ReadOnly _resolveLvlnPick As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger))
 
     ''' <summary>R7 (ronda 2): el terminal CON su overlay de sesion (`MainForm.SombraDelTerminal`), la MISMA sombra
     ''' que arma la base del dibujo. Nothing (arneses sin sesion) = el terminal crudo.</summary>
@@ -71,7 +71,7 @@ Friend NotInheritable Class RecordDetailsTree
     ''' app (`NpcTemplateHelpers.HojaSinPantalla`, `leaves(0)`), la misma que `MainForm.HojaDeListaPara` le da a un NPC
     ''' que no esta en pantalla.</param>
     Public Sub New(pluginManager As PluginManager, ctx As NpcRenderContext,
-                   Optional resolveLvlnPick As Func(Of UInteger, Func(Of UInteger, UInteger)) = Nothing,
+                   Optional resolveLvlnPick As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger)) = Nothing,
                    Optional sombraDelTerminal As Func(Of NPC_Data, NPC_Data) = Nothing)
         _pluginManager = pluginManager
         _ctx = ctx
@@ -359,7 +359,13 @@ Friend NotInheritable Class RecordDetailsTree
                 Agregar(traitsNode, $"Height: min={hMin}  max={hMax}")
             End If
             Dim fmtMwgt = Function(v As Single?) If(v.HasValue, v.Value.ToString("F2"), "Default")
-            Agregar(traitsNode, $"Weight: Thin={fmtMwgt(t.PesoDelCuerpo(0))}  Muscular={fmtMwgt(t.PesoDelCuerpo(1))}  Fat={fmtMwgt(t.PesoDelCuerpo(2))}")
+            ' pre-S7 paso 11 (rev11-04): «sin MWGT» y «Default» son dos estados del motor (sin el subregistro, el 1/3 del constructor
+            ' 0x14064ED33..5B; el centinela, sorteado por el motor): el arbol los muestra distintos.
+            If t.TienePeso() Then
+                Agregar(traitsNode, $"Weight: Thin={fmtMwgt(t.PesoDelCuerpo(0))}  Muscular={fmtMwgt(t.PesoDelCuerpo(1))}  Fat={fmtMwgt(t.PesoDelCuerpo(2))}")
+            ElseIf TryCast(t, Canon.NpcFO4) IsNot Nothing Then
+                Agregar(traitsNode, "Weight: (absent: the engine uses 1/3 each)")
+            End If
             Dim regiones = t.ValoresDeRegionCorporal()
             If regiones.Count > 0 Then
                 ' Los nombres de las cinco regiones salen del ESQUEMA (MRSV\Body Morph Region Values),
@@ -1015,7 +1021,7 @@ Friend NotInheritable Class RecordDetailsTree
     ''' compuesto sobre `state.RecordBase` (Traits del terminal con SU overlay + la autoria del root): volver a
     ''' copiar Traits desde el terminal CRUDO le borraba al panel las ediciones del heredero.</remarks>
     Private Function RecordEfectivo(npc As NPC_Data, traitsYaResuelto As Boolean) As NPC_Data
-        Dim hoja As Func(Of UInteger, UInteger) = Nothing
+        Dim hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger) = Nothing
         If npc IsNot Nothing AndAlso _resolveLvlnPick IsNot Nothing Then hoja = _resolveLvlnPick(npc.FormID)
         Return NpcRecordOverlay.RecordEfectivoPorBuckets(
             npc, CategoriasConLeyPorCampo, AddressOf _ctx.GetParsedNpc, hoja,
@@ -1069,7 +1075,7 @@ Friend NotInheritable Class RecordDetailsTree
     ''' La hoja la elige ahora el mismo resolvedor que el resto de la app (<see cref="_resolveLvlnPick"/>).</para></summary>
     Private Function ResolverNpcHeredado(npc As NPC_Data, category As NPC_TemplateCategory) As NPC_Data
         If npc Is Nothing OrElse Not NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, category) Then Return npc
-        Dim hoja As Func(Of UInteger, UInteger) = Nothing
+        Dim hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger) = Nothing
         If _resolveLvlnPick IsNot Nothing Then hoja = _resolveLvlnPick(npc.FormID)
         Dim r = NpcTemplateMaterializer.ResolverCadena(npc, category, AddressOf _ctx.GetParsedNpc, hoja,
                                                        NpcTemplateHelpers.FirmaDeRecord(_pluginManager))

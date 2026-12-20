@@ -20,7 +20,6 @@ Friend NotInheritable Class NpcMeshCollector
     Private ReadOnly _ctx As NpcRenderContext
     Private ReadOnly _materialResolver As NpcMaterialResolver
     Private ReadOnly _stateResolver As NpcStateResolver
-    Private ReadOnly _mountingResolver As NpcMountingResolver
     Private ReadOnly _armoIsPowerArmor As Func(Of UInteger, Boolean)
     Private ReadOnly _raceIsPowerArmor As Func(Of UInteger, Boolean)
 
@@ -36,13 +35,12 @@ Friend NotInheritable Class NpcMeshCollector
     Private ReadOnly _candidatePartitionSlotMaskCache As New Dictionary(Of String, UInteger)(StringComparer.OrdinalIgnoreCase)
 
     Public Sub New(ctx As NpcRenderContext, materialResolver As NpcMaterialResolver,
-                   stateResolver As NpcStateResolver, mountingResolver As NpcMountingResolver,
+                   stateResolver As NpcStateResolver,
                    armoIsPowerArmor As Func(Of UInteger, Boolean),
                    raceIsPowerArmor As Func(Of UInteger, Boolean))
         _ctx = ctx
         _materialResolver = materialResolver
         _stateResolver = stateResolver
-        _mountingResolver = mountingResolver
         _armoIsPowerArmor = armoIsPowerArmor
         _raceIsPowerArmor = raceIsPowerArmor
     End Sub
@@ -77,8 +75,100 @@ Friend NotInheritable Class NpcMeshCollector
         result.Warnings.AddRange(previewVariant.Warnings)
         result.SkeletonKey = _stateResolver.ResolveSkeletonKey(previewVariant.State, result.Warnings)
 
-        Dim candidates = CollectMeshCandidates(previewVariant.State, result.Warnings, previewVariant.UseFaceGen, previewVariant.OnlyFaceCollect, previewVariant.OnlyOutfitCollect,
-                                               previewVariant.RaceFilterBypassArmaFormID)
+        ' pre-S7 paso 7e (rev7e-01): the collection and the selection - the attach decided before any NIF loads (SeleccionDeLaVista)
+        Dim tablaDelAttach As DuenosDeSlot = Nothing
+        Dim selectedCandidates = SeleccionDeLaVista(previewVariant, result, tablaDelAttach)
+
+        ' Diagnostic toggles "Render armor" / "Render only armor" se aplican vía RenderHide en
+        ' el draw loop (sin re-resolver candidates). Cada shape se categoriza a la salida del
+        ' resolver y los handlers de los CheckBoxes setean RenderHide según categoría + estado
+        ' de los toggles. Ver ApplyRenderToggleVisibility.
+
+        ' pre-S7 paso 11 (F1-H4): the old rule of who receives the ARMA sculpt ([U] / [A] by slots, the global slot-33 source) is gone:
+        ' the engine's law decides it per geometry (FO4_Base_Library.BipedScaleTargets, NpcMorphPoseResolver.PonerArreglosDeEscala) from
+        ' the pieces below.
+        For Each candidate In selectedCandidates
+            LoadNifShapes(candidate, previewVariant.State, result)
+        Next
+        PiezasDelBiped(state, selectedCandidates, tablaDelAttach, result)
+
+        ' NOTA: Pipboy synthetic-skin pass se ejecuta DESPUÉS de PrepareSkeleton (no acá), porque
+        ' necesita el SkeletonInstance del actor para descubrir el bone target via lookup
+        ' case-insensitive contra el dictionary (evita hardcodear "PipboyBone" — distintas razas
+        ' pueden tener otra convención de nombre). Ver llamada post-PrepareSkeleton más abajo.
+        ' pre-S7 F1-H0 / paso 4: the Object Template's pieces (NPC_ and ARMO) hang by the actor's tree after PrepareSkeleton
+        ' (NpcMountingResolver.ColgarPorElArbolDelActor): nothing of the mount is resolved here.
+
+        NpcManagerFormat.DeduplicateWarnings(result.Warnings)
+        Return result
+    End Function
+
+    ''' <summary>pre-S7 paso 11 (F1-H4 unidad 2, el colector; respuesta_plan_q4_q5_q15.md § rv-113 «Que arma el colector»): THE PIECES OF THE
+    ''' ACTOR'S BIPED for FO4_Base_Library.BipedScaleTargets, and each shape's piece (-1 = the head parts and all that is not a biped entry).
+    ''' <list type="bullet">
+    ''' <item>The worn ARMO in the inventory's order (state.LoadoutArmorFormIDs, the realization MainForm.PrendasParaRender builds: the CNTO
+    ''' and then the outfit; an ARMO listed twice is one entry, "each new object at the end", FO4 0x14034F290 / 0x140504D80), each with ALL its
+    ''' ARMA in the record's order (ArmoFO4.Models, [armo+0x2A8]: the declarant's walk 0x140651F26..F45 reads every addon, whatever its
+    ''' race). One piece per drawn ARMA of the ARMO (its 3D, the candidate this collection loaded); an ARMO with none drawn still gives one
+    ''' piece without 3D, for the declarant.</item>
+    ''' <item>The skin's drawn ARMA (the body, the hands): biped entries too (the attach puts the skin first, 0x140506371 -&gt; 0x1403593D0)
+    ''' but not an inventory item, so no addons (the declarant 0x140651E20 walks the inventory only).</item>
+    ''' <item>OcupaElBiped: the ARMA kept at least one of the biped's slots in the attach's table (<paramref name="tabla"/>, the writer
+    ''' 0x1403597E0 with ArmoAddonLaw.GanaLaRanura, P-RANURA): the biped entries the list 0x140661730 walks.</item>
+    ''' </list>
+    ''' Skyrim: nothing (no scale array).</summary>
+    Private Sub PiezasDelBiped(state As MainForm.NPCVisualState, seleccion As List(Of MainForm.MeshCandidate), tabla As DuenosDeSlot,
+                               result As MainForm.PreviewResolutionResult)
+        If Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then Return
+        Dim indice As New Dictionary(Of MainForm.MeshCandidate, Integer)(ReferenceEqualityComparer.Instance)
+        Dim ocupa = Function(armaId As UInteger) As Boolean
+                        If tabla Is Nothing OrElse armaId = 0UI Then Return False
+                        For b = 0 To 31
+                            If tabla.Dueno(b) IsNot Nothing AndAlso tabla.ArmaId(b) = armaId Then Return True
+                        Next
+                        Return False
+                    End Function
+        Dim agregar = Sub(c As MainForm.MeshCandidate, armo As Canon.ArmoFO4, addons As IReadOnlyList(Of Canon.ArmaFO4))
+                          Dim arma3D = If(c Is Nothing, Nothing, TryCast(_ctx.GetParsedArma(c.ArmorAddonFormID), Canon.ArmaFO4))
+                          If c IsNot Nothing Then indice(c) = result.PiezasDelBiped.Count
+                          result.PiezasDelBiped.Add(New BipedScaleTargets.PiezaPuesta(armo, addons, arma3D, c IsNot Nothing AndAlso ocupa(c.ArmorAddonFormID)))
+                      End Sub
+        For Each c In seleccion
+            If c.Kind = MainForm.MeshCandidateKind.Skin AndAlso c.ArmorAddonFormID <> 0UI Then
+                agregar(c, TryCast(_ctx.GetParsedArmoEfectivo(c.SourceFormID), Canon.ArmoFO4), Array.Empty(Of Canon.ArmaFO4)())
+            End If
+        Next
+        Dim vistos As New HashSet(Of UInteger)
+        For Each armoId In state.LoadoutArmorFormIDs
+            If Not vistos.Add(armoId) Then Continue For
+            Dim armo = TryCast(_ctx.GetParsedArmoEfectivo(armoId), Canon.ArmoFO4)
+            If armo Is Nothing Then Continue For
+            Dim addons = armo.Models.Where(Function(m) m.ModelArmorAddon <> 0UI).
+                Select(Function(m) TryCast(_ctx.GetParsedArma(m.ModelArmorAddon), Canon.ArmaFO4)).Where(Function(a) a IsNot Nothing).ToList()
+            Dim dibujadas = seleccion.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Outfit AndAlso c.SourceFormID = armoId AndAlso c.ArmorAddonFormID <> 0UI).ToList()
+            If dibujadas.Count = 0 Then
+                agregar(Nothing, armo, addons)
+            Else
+                For Each c In dibujadas
+                    agregar(c, armo, addons)
+                Next
+            End If
+        Next
+        For Each kv In result.ShapeCandidate
+            Dim i As Integer
+            result.ShapePieza(kv.Key) = If(indice.TryGetValue(kv.Value, i), i, -1)
+        Next
+    End Sub
+
+    ''' <summary>pre-S7 paso 7e (rev7e-01): THE VIEW'S ATTACH, decided before any NIF loads - the collection (CollectMeshCandidates) and the
+    ''' selection (SelectWinningCandidates: the outfit tournament, the writer's table over the whole attach, <paramref name="tablaDelAttach"/>,
+    ''' and what that table decides of each ARMO's instance, InstanciasDelAttach). The first half of ResolvePreviewVariant, which loads the
+    ''' NIFs of what it returns; it writes the race's head-part channels and the head parts' positions on <paramref name="result"/>.</summary>
+    Private Function SeleccionDeLaVista(previewVariant As MainForm.PreviewVariantDefinition, result As MainForm.PreviewResolutionResult,
+                                        ByRef tablaDelAttach As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
+        Dim state = previewVariant.State
+        Dim candidates = CollectMeshCandidates(state, result.Warnings, previewVariant.UseFaceGen, previewVariant.OnlyFaceCollect, previewVariant.OnlyOutfitCollect,
+                                               previewVariant.RaceFilterBypassArmaFormID, result.InstanciaDelActor)
         HeadPartPositionsOf(state, candidates, result.HeadPartPositions)
 
         ' Engine-faithful, per-RACE head-part occlusion: RACE.DATA declares which worn biped slot hides each
@@ -112,202 +202,24 @@ Friend NotInheritable Class NpcMeshCollector
         ' Per-segment worn-slot occlusion (Fase 2): LoadNifShapes records each worn-item shape's OWN slots
         ' + group id (ShapeOwnSlots / ShapeSlotGroup); ApplyRenderToggleVisibility recomputes the occlusion
         ' mask from the currently-rendered subset (a render toggle hiding an item drops its slots).
-        Dim selectedCandidates = SelectWinningCandidates(candidates, faceCullMask, hairMask, facialHairMask,
-                                                        RaceUtil.RaceHairFirstBit(raceData),
-                                                        RaceUtil.RaceHairSecondBit(raceData))
+        Return SelectWinningCandidates(candidates, faceCullMask, hairMask, facialHairMask,
+                                       RaceUtil.RaceHairFirstBit(raceData),
+                                       RaceUtil.RaceHairSecondBit(raceData), tablaDelAttach)
+    End Function
 
-        ' Diagnostic toggles "Render armor" / "Render only armor" se aplican vía RenderHide en
-        ' el draw loop (sin re-resolver candidates). Cada shape se categoriza a la salida del
-        ' resolver y los handlers de los CheckBoxes setean RenderHide según categoría + estado
-        ' de los toggles. Ver ApplyRenderToggleVisibility.
-
-        ' Sculpt source identification (rule):
-        '   - Underarmor source = ARMA con slot 33 (BODY) AND HasSculptData. Si existe, su SCLP
-        '     aplica a TODOS los over-armor shapes (excepto los con NoUnderarmorScaling=True).
-        '   - Si no hay slot-33 source: cada [U] piece (slots 36-40) provee SCLP para SU [A]
-        '     correspondiente (37→42 LArm, 38→43 RArm, 39→44 LLeg, 40→45 RLeg, 36→41 Torso).
-        '     Mapping de bit: A_bit = U_bit + 5.
-        '   - El underarmor NO se aplica a sí mismo (su mesh ni el body desnudo bajo él).
-        Const SLOT_BIT_BODY As Integer = 3
-        Const U_BIT_FIRST As Integer = 6   ' U Torso
-        Const U_BIT_LAST As Integer = 10   ' U RLeg
-        Const A_BIT_FIRST As Integer = 11  ' A Torso
-        Const A_BIT_LAST As Integer = 15   ' A RLeg
-        Dim BODY_MASK As UInteger = 1UI << SLOT_BIT_BODY
-        Dim U_MASK As UInteger = 0UI
-        For b = U_BIT_FIRST To U_BIT_LAST
-            U_MASK = U_MASK Or (1UI << b)
-        Next
-
-        Dim globalSculptSource As MainForm.MeshCandidate = Nothing
-        Dim uSculptSourceByBit As New Dictionary(Of Integer, MainForm.MeshCandidate)
-        ' SCULPT (ARMA BSMS bone-scale) es un mecanismo EXCLUSIVO de FO4: Skyrim ARMA no tiene NINGÚN
-        ' subrecord BSMP/BSMB/BSMS (verificado contra el esquema del record ARMA de Skyrim, que no
-        ' los define) → ArmaBoneScaleDeltas
-        ' siempre vacío en SSE. Gate EXPLÍCITO FO4-only para que los bits de slot FO4 de abajo nunca se
-        ' ejerzan bajo Skyrim (defensivo; el bloque ya era no-op data-driven). FO4 sin cambios.
-        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then
-            For Each c In selectedCandidates
-                If c.ArmaBoneScaleDeltas Is Nothing OrElse c.ArmaBoneScaleDeltas.Count = 0 Then Continue For
-                If (c.SlotMask And BODY_MASK) <> 0 Then
-                    If globalSculptSource Is Nothing Then globalSculptSource = c
-                End If
-                For b = U_BIT_FIRST To U_BIT_LAST
-                    If (c.SlotMask And (1UI << b)) <> 0 Then
-                        If Not uSculptSourceByBit.ContainsKey(b) Then uSculptSourceByBit(b) = c
-                    End If
-                Next
-            Next
-        End If
-
-        ' [SCULPT-DECISION] diag: which candidate (if any) was picked as the slot-33 global sculpt
-        ' source and which [U]-specific sources exist. Pairs with the per-candidate decision log
-        ' below to verify the underarmor→over-armor rule is gating correctly. Log-only.
-        If Logger.Enabled Then
-            Dim gs = globalSculptSource
-            Dim gsLog As String = If(gs Is Nothing, "none",
-                $"0x{gs.ArmorAddonFormID:X8} slot=0x{gs.SlotMask:X} deltas={gs.ArmaBoneScaleDeltas.Count}")
-            Dim uLog As String = String.Join(",", uSculptSourceByBit.Select(Function(kv) $"U{kv.Key}=0x{kv.Value.ArmorAddonFormID:X8}"))
-            Logger.LogLazy(Function() $"[SCULPT-DECISION] sources: global={gsLog} uSpecific=[{uLog}]")
-        End If
-
-        Dim loadedNifs As New Dictionary(Of String, Nifcontent_Class_Manolo)(StringComparer.OrdinalIgnoreCase)
-
-        ' Compute the over-armor [A] slot mask = bits 11..15.
-        Dim A_MASK As UInteger = 0UI
-        For b = A_BIT_FIRST To A_BIT_LAST
-            A_MASK = A_MASK Or (1UI << b)
-        Next
-
-        For Each candidate In selectedCandidates
-            ' SCULPT applies ONLY to over-armor [A] consumers, never to the source itself nor
-            ' to anything else. The engine's two-skeleton model:
-            '   - Skel "base" (RACE BSMS only): underarmor source, body skin, hands, head parts.
-            '   - Skel "sculpted" (RACE BSMS + SCLP amplifier): pure [A] over-armor pieces.
-            ' A candidate is a pure [A] consumer iff it declares at least one [A] bit (11-15)
-            ' AND declares neither BODY (bit 3) nor any [U] bit (6-10). Otherwise it is the
-            ' source itself (e.g. Armor_GunnerGuard_UnderArmor with slot 0xC7F8 = bits 3+7+8+14+15).
-            Dim sculptToApply As List(Of ARMA_BoneScaleDelta) = Nothing
-            Dim sourceFormID As UInteger = 0
-
-            Dim isPureOverArmor = (candidate.SlotMask And A_MASK) <> 0 AndAlso
-                                  (candidate.SlotMask And BODY_MASK) = 0 AndAlso
-                                  (candidate.SlotMask And U_MASK) = 0
-            If isPureOverArmor Then
-                ' Check NoUnderarmorScaling flag (opt-out from receiving scaling).
-                Dim noUnderArmorFlag As Boolean = False
-                If candidate.ArmorAddonFormID <> 0UI Then
-                    ' NoUnderarmorScaling es un bit de cabecera del ARMA de Fallout 4 solamente.
-                    Dim aa = TryCast(_ctx.GetParsedArma(candidate.ArmorAddonFormID), Canon.ArmaFO4)
-                    If aa IsNot Nothing Then noUnderArmorFlag = aa.NoUnderarmorScaling
-                End If
-
-                If Not noUnderArmorFlag Then
-                    ' Precedence: [U] specific FIRST. Only if no [U] equivalent exists, fall back
-                    ' to slot 33 BODY global source. Use ONE source only (first [A] bit match).
-                    For ab = A_BIT_FIRST To A_BIT_LAST
-                        If (candidate.SlotMask And (1UI << ab)) <> 0 Then
-                            Dim ub = ab - 5
-                            Dim uSrc As MainForm.MeshCandidate = Nothing
-                            If uSculptSourceByBit.TryGetValue(ub, uSrc) Then
-                                sculptToApply = uSrc.ArmaBoneScaleDeltas
-                                sourceFormID = uSrc.ArmorAddonFormID
-                                Exit For
-                            End If
-                        End If
-                    Next
-                    ' If no [U]-specific source for any covered [A] slot, fall back to slot 33.
-                    If sculptToApply Is Nothing AndAlso globalSculptSource IsNot Nothing Then
-                        sculptToApply = globalSculptSource.ArmaBoneScaleDeltas
-                        sourceFormID = globalSculptSource.ArmorAddonFormID
-                    End If
-                End If
-            End If
-            ' Else: candidate is the underarmor source itself (BODY/[U] declared) or unrelated
-            ' to the [U]→[A] system (hands, head, accessories) → renders on the base skeleton,
-            ' never sculpted.
-
-            ' [SCULPT-DECISION] per-candidate: shows slot, whether it qualified as pure over-armor,
-            ' its own header flags (HasSculpt / NoUnderarmorScaling — the opt-out gate) and the final
-            ' decision (how many sculpt deltas applied + from which source). Lets us verify whether
-            ' the leg/torso [A] pieces SHOULD be taking the slot-33 underarmor sculpt at all. Log-only.
-            If Logger.Enabled Then
-                Dim candFidL = candidate.ArmorAddonFormID
-                Dim slotL = candidate.SlotMask
-                Dim isPOL = isPureOverArmor
-                Dim ownDeltasL = If(candidate.ArmaBoneScaleDeltas Is Nothing, 0, candidate.ArmaBoneScaleDeltas.Count)
-                Dim aaL = If(candFidL <> 0UI, TryCast(_ctx.GetParsedArma(candFidL), Canon.ArmaFO4), Nothing)
-                Dim noUaL = aaL IsNot Nothing AndAlso aaL.NoUnderarmorScaling
-                Dim hasSculptL = aaL IsNot Nothing AndAlso aaL.HasSculptData
-                Dim srcL = sourceFormID
-                Dim appliedL = If(sculptToApply Is Nothing, 0, sculptToApply.Count)
-                Logger.LogLazy(Function() $"[SCULPT-DECISION] cand=0x{candFidL:X8} slot=0x{slotL:X} pureOverArmor={isPOL} ownSculptDeltas={ownDeltasL} hdr(HasSculpt={hasSculptL},NoUnderarmorScaling={noUaL}) -> sculptApplied={appliedL} from=0x{srcL:X8}")
-            End If
-
-            LoadNifShapes(candidate, previewVariant.State, loadedNifs, result, sculptToApply, sourceFormID)
-        Next
-
-        ' Mount-resolve pass for robot chunks: ahora que los NIFs están cargados, leer
-        ' BSConnectPoint::Children del NIF de cada chunk (lista de point names "C-X" que el
-        ' chunk declara) y matchear contra los sockets del skeleton (Name "P-X"). El match
-        ' es la fuente canónica engine — el OMOD.AttachPoint KYWD del record es solo
-        ' metadata del CK para validar compatibilidad chunk↔slot, no la fuente del mounting.
-        _mountingResolver.ResolveRobotChunkMounts(selectedCandidates, loadedNifs, previewVariant.State, result.Warnings)
-
-        ' NOTA: Pipboy synthetic-skin pass se ejecuta DESPUÉS de PrepareSkeleton (no acá), porque
-        ' necesita el SkeletonInstance del actor para descubrir el bone target via lookup
-        ' case-insensitive contra el dictionary (evita hardcodear "PipboyBone" — distintas razas
-        ' pueden tener otra convención de nombre). Ver llamada post-PrepareSkeleton más abajo.
-
-        ' Map shape → (MountSocket, chunkNif) para los robot chunks resueltos. Consumido por
-        ' PrepareSkeleton para inyectar bones internos del chunk al SkeletonInstance del actor
-        ' anchored al socket bone (BSConnectPointBoneInjector_Class). Solo se popula para
-        ' chunks robot con MountSocket asignado — humanoides quedan ausentes y el inject
-        ' es no-op para ellos (skinning normal del actor ya los posiciona).
-        For Each cand In selectedCandidates
-            If cand.MountSocket Is Nothing Then Continue For
-            ' Use candidate-specific NIF (populated per-candidate by LoadNifShapes), not the
-            ' DictKey lookup. Multi-instance candidates that share DictKey have DIFFERENT
-            ' NIF instances — referencia identity matches only this candidate's shapes.
-            Dim chunkNif As Nifcontent_Class_Manolo = Nothing
-            If Not result.CandidateNif.TryGetValue(cand, chunkNif) Then
-                If Logger.Enabled Then
-                    Dim cfid = cand.SourceFormID
-                    Logger.LogLazy(Function() $"[MOUNT-MAP] cand=0x{cfid:X8} NO CandidateNif entry — skipping")
-                End If
-                Continue For
-            End If
-            Dim matched As Integer = 0
-            For Each shape In result.Shapes
-                If shape.NifContent IsNot chunkNif Then Continue For
-                result.ShapeMountSocket(shape) = cand.MountSocket
-                result.ShapeChunkNif(shape) = chunkNif
-                matched += 1
-            Next
-            If Logger.Enabled Then
-                Dim cFidLog = cand.SourceFormID
-                Dim socketNameLog = cand.MountSocket.Name
-                Dim nifHashLog2 = chunkNif.GetHashCode()
-                Dim matchedLog = matched
-                Logger.LogLazy(Function() $"[MOUNT-MAP] cand=0x{cFidLog:X8} socket='{socketNameLog}' nifHash={nifHashLog2} matchedShapes={matchedLog}")
-            End If
-        Next
-        If Logger.Enabled Then
-            Dim shapeCountLog = result.Shapes.Count
-            Dim mountCountLog = result.ShapeMountSocket.Count
-            Logger.LogLazy(Function() $"[MOUNT-MAP] DONE result.Shapes.Count={shapeCountLog} result.ShapeMountSocket.Count={mountCountLog}")
-        End If
-
-
-        NpcManagerFormat.DeduplicateWarnings(result.Warnings)
-        Return result
+    ''' <summary>pre-S7 paso 7e (rev7e-01): SeleccionDeLaVista for the gates, without a render (EstadoAbGate --ranura and --hermanas-attach): the
+    ''' selected candidates, no NIF loaded, and the writer's table over the whole attach.</summary>
+    Friend Function AttachDeLaVista(previewVariant As MainForm.PreviewVariantDefinition) As (Seleccionados As List(Of MainForm.MeshCandidate), Tabla As DuenosDeSlot)
+        Dim tabla As DuenosDeSlot = Nothing
+        Dim sel = SeleccionDeLaVista(previewVariant, New MainForm.PreviewResolutionResult(), tabla)
+        Return (sel, tabla)
     End Function
 
     Private Function CollectMeshCandidates(state As MainForm.NPCVisualState, warnings As List(Of String), Optional useFaceGen As Boolean = False, Optional onlyFaceCollect As Boolean = False, Optional onlyOutfitCollect As Boolean = False,
-                                           Optional raceFilterBypassArmaFormID As UInteger = 0UI) As List(Of MainForm.MeshCandidate)
+                                           Optional raceFilterBypassArmaFormID As UInteger = 0UI,
+                                           Optional ByRef instanciaSellada As ObjectTemplateResolver.CombinationResolution = Nothing) As List(Of MainForm.MeshCandidate)
         Dim candidates As New List(Of MainForm.MeshCandidate)
         Dim order As Integer = 0
-
         ' Collect scope (Full / OnlyFace / OnlyOutfit):
         '   • Skin (body) — Full only; OnlyFace and OnlyOutfit both drop it.
         '   • Outfit      — Full + OnlyOutfit (the picker's single-piece preview uses a 1-item draft);
@@ -344,9 +256,18 @@ Friend NotInheritable Class NpcMeshCollector
         ' BSConnectPoint::Parents del skeleton del actor; los OMOD sin ModelPath pero con Properties alimentan
         ' OmodResolutionApplier con formType="NPC_". El AttachPoint se resuelve OMOD.DataAttachPoint -> KYWD
         ' -> EditorID, matcheado case-insensitive contra ConnectPointInfo.Name. Ver 24-robots-mounting.
-        If Not onlyOutfitCollect AndAlso state.HasObjectTemplate AndAlso state.ObjectTemplateCombinations IsNot Nothing _
-           AndAlso state.ObjectTemplateCombinations.Count > 0 Then
-            CollectRobotChunkCandidates(state, candidates, order, warnings)
+        ' pre-S7 paso 7a, H-MSWP (rv-64): the actor's instance, ONCE per collection, at the place the NPC's combination was always built (the
+        ' session's draw order, plan 6.0.2: lists, the NPC's combination, the worn ARMO - reading an election draws only a collection it does
+        ' not name), and sealed on every piece of the actor's 3D collected so far - the skin, the worn ARMA and a worn ARMO's pieces, NOT
+        ' the head parts (propuesta §2.10.13 «La cabeza FaceGen no la recibe») - and on the NPC's own pieces. The single piece (OnlyOutfit:
+        ' the picker's preview of one garment, without an actor) goes as the file: none.
+        Dim actorInstance = If(onlyOutfitCollect, Nothing, InstanciaDelActor(state, warnings))
+        instanciaSellada = actorInstance
+        If actorInstance IsNot Nothing Then
+            For Each c In candidates
+                If c.Kind <> MainForm.MeshCandidateKind.HeadPart Then c.ActorInstance = actorInstance
+            Next
+            CollectRobotChunkCandidates(state, actorInstance, candidates, order)
         End If
 
         Return candidates
@@ -397,7 +318,10 @@ Friend NotInheritable Class NpcMeshCollector
                                       candidates As List(Of MainForm.MeshCandidate),
                                       ByRef order As Integer,
                                       warnings As List(Of String),
-                                      Optional raceFilterBypassArmaFormID As UInteger = 0UI)
+                                      Optional raceFilterBypassArmaFormID As UInteger = 0UI,
+                                      Optional actorInstance As ObjectTemplateResolver.CombinationResolution = Nothing)
+        ' pre-S7 paso 7a (rv-64): <actorInstance> is the actor's instance sealed on every candidate of this ARMO (InstanciaDelActor; Nothing
+        ' = none: the single piece, EmisionDeArmo's footprint, the Tools that ask the collector for one garment).
         ' EFECTIVA: la pregunta es que MALLAS va a emitir el motor. Con `TNAM` la lista de armatures
         ' sale del TERMINAL (SkyrimSE 0x14027E540 / Fallout4 0x140462410) y los `MODL` del hijo son
         ' letra muerta. Medido: 2 records del orden de carga cambian lo que se dibuja, en las DOS
@@ -439,35 +363,85 @@ Friend NotInheritable Class NpcMeshCollector
         ' AdditionalRaces. The per-ARMA check (EquipResolver.ArmaMatchesRace) handles this correctly.
         ' Log the ARMO race only for visibility; don't reject based on it.
 
-        ' Multi-addon: los ARMO con varios Models (ej. Combat Torso Lite/Mid/Heavy) eligen UN addon por la
-        ' cadena LVLI.LLKC -> keyword de combinacion OBTS -> OMOD Property AddonIndex, con fallback a
-        ' BaseAddonIndex (FNAM) o al indice 0. El INDX del array Models NO es indice unico: es etiqueta de
-        ' "grupo de addons que se cargan juntos", asi que el motor resuelve UN AddonIndex efectivo y carga
-        ' TODOS los Models con ese INDX (Sturgess: idx 0 = clothes + gloves, los dos).
-        ' ctxKeywords se saca del bloque de resolucion para que el resolver OBTS/OMOD de abajo use el MISMO
-        ' set. Vacio si al ARMO no se llego por un outfit leveled (p.ej. la piel del WNAM): ahi las
-        ' combinaciones Default=True siguen aplicando y las que dependen de keywords no.
-        Dim ctxKeywords As List(Of UInteger) = Nothing
-        state.LoadoutArmorContextKeywords?.TryGetValue(armoFormID, ctxKeywords)
 
         ' Resolve OBTS/OMOD canonical view ONCE per ARMO. Shared by every MainForm.MeshCandidate
         ' produced for this ARMO's addons — they all live under the same combination overlay.
         ' The applier runs in ApplyShapeMaterialOverrides after the ARMA-direct base swap.
         ' OBTS sólo existe en Fallout 4: Nothing en Skyrim resuelve a un CombinationResolution vacío,
         ' mismo comportamiento que antes cuando el SSE ARMO_Data.Combinations venía siempre vacío.
-        Dim omodResolution = ObjectTemplateResolver.ResolveArmoCombinations(TryCast(armo, Canon.ArmoFO4), ctxKeywords, _ctx.PluginManager)
+        ' pre-S7 paso 6a (P-ROPA, rv-84): the combination the view ELECTED for this worn ARMO (MainForm.VestirParaRender,
+        ' ObjectTemplateSelectorLaw), built from the published election with no draw. An ARMO without Object Template has none.
+        ' THE SKIN WITHOUT AN INSTANCE (pre-S7 paso 7a, user decision of 9-dic, pre_s7\decisiones_usuario.md:144: «7a la borra junto con H-MSWP
+        ' y [ot-piel-sin-instancia]»; propuesta §2.10.13 «La piel no lleva instancia»; pre_s7\rv30\piel_obts_para_propuesta.md §1-§5): the
+        ' engine loads the skin - [npc+0x150], the Traits hoja's WNAM, else the race's [race+0x60] - with a NULL instance (FO4 0x1403593D0:
+        ' 0x140359739 -> 0x140436B50 with r8 = 0, constructor 0x140436B65), so its Object Template runs on no path: no combination, no
+        ' piece, no property. The only skin whose OBTS changed what is seen, SkinRadscorpionGlowing 1BC0E8, brings the swap its two hojas'
+        ' own Object Template applies to the whole 3D (H-MSWP, MeshCandidate.ActorInstance; rv30\out\hmswp_medicion.txt:470, :476). The
+        ' transition of 9-dic (the skin's OBTS through the seat with a null context and seed 1) is removed here.
+        Dim omodResolution As ObjectTemplateResolver.CombinationResolution
+        If kind = MainForm.MeshCandidateKind.Skin Then
+#If DEBUG Then
+            ' mutant piel-con-instancia (NpcModelMaterialGate [ot-piel-sin-instancia]): the transition of 9-dic back (the skin resolves its OBTS)
+            Dim armoPiel = TryCast(armo, Canon.ArmoFO4)
+            If NpcGateMutant.Activo("piel-con-instancia") AndAlso armoPiel?.Combinations IsNot Nothing AndAlso armoPiel.Combinations.Count > 0 Then
+                omodResolution = ObjectTemplateSelectorLaw.ElegirYArmarArmo(armoPiel, ObjectTemplateSelectorLaw.Contexto.Nulo, 1UI, _ctx.PluginManager).Resolucion
+            Else
+                omodResolution = New ObjectTemplateResolver.CombinationResolution()
+            End If
+#Else
+            omodResolution = New ObjectTemplateResolver.CombinationResolution()
+#End If
+        Else
+            Dim eleccionArmo As ObjectTemplateSelectorLaw.Eleccion = Nothing
+            state.EleccionesDeRopa.TryGetValue(armoFormID, eleccionArmo)
+            If eleccionArmo Is Nothing Then
+                ' THE GARMENT WITHOUT AN ELECTION (pre-S7 paso 6d; user decisions of 9-dic, pre_s7\decisiones_usuario.md:141, :143): an ARMO
+                ' the view did not elect (OutfitPicker_Form's row through EmisionDeArmo, the Tools that ask the collector with a bare state)
+                ' takes ONE combination, as every item that enters a container in the game (0x1402550F0 and its 5 callers, NULL context,
+                ' re\paso6\prenda_sin_instancia\re.md): the session's store of NpcStateResolver elects it (the session's generator) and keeps
+                ' it; the collector only reads it. A re-roll notice goes to the warnings (EmisionDeArmo hands them to the bar).
+                Dim armoFo4 = TryCast(armo, Canon.ArmoFO4)
+                Dim avisoPrenda As String = Nothing
+                eleccionArmo = NpcStateResolver.EleccionDePrendaSinEleccion(armoFo4, _ctx.PluginManager, avisoPrenda)
+                If avisoPrenda IsNot Nothing Then
+                    Dim edid = _ctx.PluginManager.GetRecord(armoFormID)?.EditorID
+                    warnings.Add($"{If(String.IsNullOrEmpty(edid), armoFormID.ToString("X8"), edid)}: {avisoPrenda}")
+                End If
+                ' pre-S7 paso 7d (the coordinator's answer of 12-dic, rev7d-03): reading an election is a QUERY - it takes nothing from the
+                ' session's generator (ObjectTemplateSelectorLaw.ResolucionDe: the election without a draw for what the election does not answer)
+                omodResolution = ObjectTemplateSelectorLaw.ResolucionDeArmo(armoFo4, eleccionArmo, ObjectTemplateSelectorLaw.Contexto.Nulo, _ctx.PluginManager)
+            Else
+                Dim ctxArmo As ObjectTemplateSelectorLaw.Contexto = Nothing
+                state.ContextoLlkcDeRopa.TryGetValue(armoFormID, ctxArmo)
+                ' pre-S7 paso 7d (rev7d-03): the stored election, shown as it is (P6-2: the VIEW re-rolls when it dresses, not this query); with
+                ' a context whose list is not the stored one, the election without a draw - never the session's generator
+                omodResolution = ObjectTemplateSelectorLaw.ResolucionDeArmo(TryCast(armo, Canon.ArmoFO4), eleccionArmo,
+                                                                            If(ctxArmo, ObjectTemplateSelectorLaw.Contexto.Nulo), _ctx.PluginManager)
+#If DEBUG Then
+                ' SocketsCacheGate C4 (the subject): the query draws again with the session's generator, as before rev7d-03 (the stored
+                ' election re-anchored through the entry that draws, ObjectTemplateSelectorLaw.ResolverArmo, and its resolution)
+                If NpcGateMutant.Activo("consulta-sortea") Then
+                    Dim armoM = TryCast(armo, Canon.ArmoFO4)
+                    Dim ctxM = If(ctxArmo, ObjectTemplateSelectorLaw.Contexto.Nulo)
+                    Dim avisoM As String = Nothing
+                    SyncLock NpcStateResolver.Generador.Bloque
+                        Dim eM = ObjectTemplateSelectorLaw.ResolverArmo(armoM, ctxM, eleccionArmo, NpcStateResolver.Generador, _ctx.PluginManager, avisoM)
+                        omodResolution = ObjectTemplateSelectorLaw.ResolucionDeArmo(armoM, eM, ctxM, _ctx.PluginManager)
+                    End SyncLock
+                End If
+#End If
+            End If
+        End If
 
-        ' [FASE 3] Chunk-mount path biped: OMODs con AttachPoint != 0 AND ModelPath != "" se
-        ' montan vía BSConnectPoint igual que robot chunks. Delegate al shared con
-        ' formType="ARMO". Para ARMOs sin chunk-mount OMODs (solo property modifiers tipo
-        ' ap_armor_Lining/Tier/Size), el shared early-returns sin emitir candidates.
-        ' Capa V2 ahora SÍ aplica a biped: el gate Fase 2.5 fue removido. Toda shape con
-        ' MountSocket recibe el mount vía RE-BIND de su skin (huesos del esqueleto intactos).
-        ' El ARMO está en mano: su BOD2 es lo que hace que un casco montado por socket cuente como
-        ' headwear para el toggle. Por el otro camino (NPC_) no hay ítem y va 0.
-        CollectOmodChunkCandidates(omodResolution, armo.SlotMaskDe(), "ARMO", state, candidates, order, warnings)
+        ' The ARMO's Object Template pieces (OMOD with a model): one candidate each, formType "ARMO", sharing omodResolution with the
+        ' candidates of its ARMA below - that shared resolution is how pre-S7 paso 4 finds the worn ARMA whose 3D they hang on
+        ' (NpcMountingResolver.ColgarPorElArbolDelActor; FO4 0x14035F550 -> 0x140247F90). The ARMO's BOD2 makes a piece count as headwear
+        ' for the toggle; the NPC_ path has no item and passes 0.
+        CollectOmodChunkCandidates(omodResolution, armo.SlotMaskDe(), "ARMO", candidates, order, actorInstance)
 
         Dim addonOrder As List(Of UInteger)
+        Dim armoFp As EquipResolver.ArmoFootprint
+        Dim equipCtx = _ctx.EquipCtx(state.RaceFormID, state.IsFemale)
         If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
             ' Skyrim ARMO Armature = RArray PLANO de MODL (ARMA FormIDs), SIN INDX/Addon-Index
             ' (verificado: SkinNaked 0x00000D64 = 25×MODL, 0×INDX). TODOS los armatures aplican
@@ -476,62 +450,36 @@ Friend NotInheritable Class NpcMeshCollector
             ' aplicarlo tomaba sólo el armature en posición 0 (el parser da índice posicional sin INDX)
             ' → una skin multi-armature perdía body/hands/feet = "sin manos"/"sin cuerpo".
             addonOrder = Canon.CanonInterpretacion.LeerComplementos(armo).Select(Function(a) a.ArmaFormID).ToList()
+            armoFp = EquipResolver.BuildFootprint(armoFormID, equipCtx, addonOrder)
         Else
-            ' Models/BaseAddonIndex/Combinations sólo existen en el ARMO de Fallout 4 — la rama
-            ' Skyrim ya volvió arriba, así que acá "armo" siempre resuelve a ArmoFO4.
+            ' pre-S7 paso 7d (P-ADDON, user decision of 4-dic: as the game; propuesta §2.10.13): WHICH ARMA THE ARMO LOADS, by the one seat
+            ' ArmoAddonLaw - the request is the instance's AddonIndex (ArmoAddonLaw.PedidoAddon: the FNAM folded by the AddonIndex properties
+            ' of omodResolution, the SAME resolution the material uses; the skin's is empty, so it asks the FNAM, 0x14035973E) and the groups
+            ' are the rule of 0x1404629D0 over the models valid for the race (ArmoAddonLaw.GruposCargados: INDX 0 and the request, then the
+            ' largest INDX not above it). ResolveEffectiveAddonIndex (the «Parent Combination Index» as AddonIndex, ADD from 0) and the
+            ' «lowest INDX» fallback are gone. The models through the one reader of the layout (CanonInterpretacion.LeerComplementos).
             Dim armoFo4 = TryCast(armo, Canon.ArmoFO4)
-            ' ⛔ Por la primitiva unica, no por `armoFo4.Models` directo: era el TERCER carril de
-            ' lectura del layout -los otros dos, `ComplementosDe` y el del editor, ya se unificaron- y
-            ' un layout leido en tres lados es la duplicacion que esta tanda vino a matar.
-            ' `ARMO_AddonEntry` ya lleva `AddonIndex`, asi que cambia la FUENTE de las entradas y NO
-            ' las reglas: el INDX efectivo por OBTS, el fallback a `BaseAddonIndex`, el take-por-grupo
-            ' y el fallback defensivo del INDX minimo quedan exactamente igual.
-            Dim fo4Models = If(armoFo4 IsNot Nothing,
-                               Canon.CanonInterpretacion.LeerComplementos(armoFo4),
-                               New List(Of ARMO_AddonEntry))
-            If fo4Models.Count >= 1 Then
-                ' Resolve effective AddonIndex. ResolveEffectiveAddonIndex ahora devuelve Integer? —
-                ' HasValue=True cuando hay OMOD override keyword-driven; sino Nothing → usar
-                ' BaseAddonIndex (FNAM) si está, sino 0 (vanilla default).
-                Dim resolved = ResolveEffectiveAddonIndex(armoFo4, ctxKeywords)
-                Dim effectiveIdx As Integer
-                If resolved.HasValue Then
-                    effectiveIdx = resolved.Value
-                ElseIf armoFo4.BaseAddonIndex <> &HFFFFUS Then
-                    effectiveIdx = armoFo4.BaseAddonIndex
-                Else
-                    effectiveIdx = 0
-                End If
-
-                ' Take ALL models whose INDX matches the effective AddonIndex (group, not single).
-                addonOrder = New List(Of UInteger)
-                For Each entry In fo4Models
-                    If CInt(entry.AddonIndex) = effectiveIdx Then
-                        addonOrder.Add(entry.ArmaFormID)
-                    End If
-                Next
-                ' Defensive fallback: si el INDX resuelto no existe en los Models (datos malformados
-                ' o keyword-driven INDX que apunta a un grupo no presente), usar todas las entries
-                ' con el menor INDX disponible — no crashear ni dejar el outfit vacío.
-                If addonOrder.Count = 0 Then
-                    Dim minIdx As Integer = fo4Models.Min(Function(e) CInt(e.AddonIndex))
-                    For Each entry In fo4Models
-                        If CInt(entry.AddonIndex) = minIdx Then addonOrder.Add(entry.ArmaFormID)
-                    Next
-                End If
-            Else
-                addonOrder = Canon.CanonInterpretacion.LeerComplementos(armo).Select(Function(a) a.ArmaFormID).ToList()
-            End If
+            Dim fo4Models = If(armoFo4 IsNot Nothing, Canon.CanonInterpretacion.LeerComplementos(armoFo4), New List(Of ARMO_AddonEntry))
+            ' every model's footprint: its race test (EquipResolver.ArmaMatchesRace with the Armor Race chain = 0x14045EF70) is the groups' input;
+            ' the ARMA editor's «Only Model» bypass (NpcRenderHost.RaceFilterBypassArmaFormID) passes it, as below
+            armoFp = EquipResolver.BuildFootprint(armoFormID, equipCtx, fo4Models.Select(Function(m) m.ArmaFormID).Distinct().ToList())
+            Dim razaDe As New Dictionary(Of UInteger, Boolean)
+            For Each af In armoFp.Addons
+                razaDe(af.ArmaFormID) = af.RaceOk
+            Next
+            Dim razaOk = Function(a As UInteger) As Boolean
+                             Dim ok As Boolean
+                             Return (razaDe.TryGetValue(a, ok) AndAlso ok) OrElse (raceFilterBypassArmaFormID <> 0UI AndAlso a = raceFilterBypassArmaFormID)
+                         End Function
+            addonOrder = ArmoAddonLaw.GruposCargados(fo4Models, ArmoAddonLaw.PedidoAddon(armoFo4, omodResolution), razaOk)
         End If
 
-        ' Within-ARMO armature slot occupancy (engine "first addon claims the slot" rule, see the
-        ' coveredSlots check before candidates.Add below). Accumulates the biped slots already taken
-        ' by earlier race-matching armature entries of THIS ARMO.
-        Dim coveredSlots As UInteger = 0UI
+        ' pre-S7 paso 7e (P-RANURA, user decision of 4-dic): the ARMA candidates of THIS ARMO, in the attach order (the groups' order,
+        ' 0x14027EAE0 / 0x1404629D0 -> one writer pass each); which of them reach the list is the writer's, after the loop (SistersDelArmo).
+        Dim hermanas As New List(Of MainForm.MeshCandidate)
         ' LEY ÚNICA: raza y footprint por armature salen de EquipResolver (FO4_Base_Library), acotado al
         ' grupo de Models que el AddonIndex efectivo seleccionó. Este bucle ya no decide slots: sólo resuelve
         ' lo suyo (malla, facebones, material swap, bone scale) para los armatures que la ley deja pasar.
-        Dim armoFp = EquipResolver.BuildFootprint(armoFormID, _ctx.EquipCtx(state.RaceFormID, state.IsFemale), addonOrder)
         Dim addonFp As New Dictionary(Of UInteger, EquipResolver.ArmaFootprint)
         For Each af In armoFp.Addons
             addonFp(af.ArmaFormID) = af
@@ -578,24 +526,8 @@ Friend NotInheritable Class NpcMeshCollector
                 Continue For
             End If
 
-            ' Pick the gender-matching bone scale block (if any) and log + stash it on the
-            ' candidate. Engine-side these per-bone Vec3 deltas are added on top of RACE.BSMS
-            ' to shape the outfit around the body (cinched waist, wider hips, vest volume).
-            Dim targetGender As UInteger = If(state.IsFemale, 1UI, 0UI)
-            Dim genderBoneScale As List(Of ARMA_BoneScaleDelta) = Nothing
-            ' El sculpt (BSMP/BSMB/BSMS) sólo existe en el ARMA de Fallout 4.
-            Dim armaFo4ForSculpt = TryCast(arma, Canon.ArmaFO4)
-            If armaFo4ForSculpt IsNot Nothing Then
-                For Each bsg In ArmaEditor_Form.ReadAllBoneScaleFromRecord(armaFo4ForSculpt)
-                    If bsg.Gender <> targetGender Then Continue For
-                    If bsg.Bones.Count = 0 Then Continue For
-                    genderBoneScale = bsg.Bones
-                    For Each bd In bsg.Bones
-                        Dim mag = Math.Sqrt(bd.DeltaX * bd.DeltaX + bd.DeltaY * bd.DeltaY + bd.DeltaZ * bd.DeltaZ)
-                    Next
-                    Exit For
-                Next
-            End If
+            ' pre-S7 paso 11 (F1-H4): the ARMA's sculpt is no longer stashed on the candidate (ArmaBoneScaleDeltas): the scale array reads it
+            ' from the declarant's record (FO4_Base_Library.BipedScaleTargets.SculptDelSexo, the ARMA load's map of the sex).
 
             ' Resolve mesh path with ARMA-first / ARMO-WorldModel-fallback semantics.
             ' ARMO.MOD2 (male) / MOD4 (female) populate when the mesh is authored at ARMO level
@@ -605,7 +537,7 @@ Friend NotInheritable Class NpcMeshCollector
             ' ⛔ La decisión vive en `EquipResolver.ResolverMalla`, UNA sola vez. Estaba escrita acá y
             ' otra vez en `BuildFootprint` con un criterio distinto —allá sólo miraba la ARMA—, así que
             ' el gate de oclusión del bake y el render discrepaban justo en el patrón de los robots.
-            Dim meshPath = EquipResolver.ResolverMalla(arma, armo, state.IsFemale).Ruta
+            Dim malla = EquipResolver.ResolverMalla(arma, armo, state.IsFemale), meshPath = malla.Ruta
             If meshPath = "" Then
                 Continue For
             End If
@@ -640,26 +572,6 @@ Friend NotInheritable Class NpcMeshCollector
 
             Dim effSlotMask As UInteger = fpArma.GeometryMask
 
-            ' Within-ARMO armature dedup. The engine processes the armature in Models order; the FIRST
-            ' race-matching addon to claim a biped slot owns it, and a later addon overlapping an
-            ' already-claimed slot is dropped. This is what selects the human variant over the Mr Handy
-            ' variant of a hat that lists BOTH races at the same INDX (AAClothesMobsterHat #0 race={Human}
-            ' + AAHandyMobsterHat #1 race={Human,Handy}, both INDX 0, both slot 30): on a human #0 claims
-            ' slot 30 → #1 overlaps → dropped; on a Mr Handy #0 fails the race check → #1 claims it.
-            ' Per-SLOT, so complementary same-index addons (Sturgess clothes BODY + gloves Hands, different
-            ' slots) BOTH still load. Distinct from SelectWinningCandidates' cross-outfit last-equipped-wins
-            ' (that's between DIFFERENT equipped ARMOs). Slotless addons (effSlotMask=0) are never dropped
-            ' here — they occupy no biped slot.
-            If effSlotMask <> 0UI AndAlso (effSlotMask And coveredSlots) <> 0UI Then
-                Dim aEdid = If(arma.EditorID, "")
-                Dim afid2 = armaFormID
-                Dim armoFid2 = armoFormID
-                Dim slotL = effSlotMask
-                Logger.LogLazy(Function() $"[ARMA-ARMATURE-DEDUP] ARMO=0x{armoFid2:X8} dropped ARMA=0x{afid2:X8} '{aEdid}' slot=0x{slotL:X8} — biped slot already claimed by an earlier race-matching armature entry of this ARMO")
-                Continue For
-            End If
-            coveredSlots = coveredSlots Or effSlotMask
-
             ' SlotMask = ARMA ∪ (ARMO ∩ región de cabeza). ⛔ NO es una máscara del motor: la oclusión de head
             ' parts usa el worn mask (BOD2 de los ARMO, `wornEquipMask`) y qué se DIBUJA sale de la tabla de
             ' dueños (EntradaQueCargaElModelo). Lo que queda leyendo esto es de la app: la categoría de display
@@ -667,7 +579,7 @@ Friend NotInheritable Class NpcMeshCollector
             ' la presencia en ShapeOwnSlots. ⛔ La nota vieja decía que el gate de cabeza evitaba «marcar la
             ' piel como cubierta (broke hands)»: esa ley (IsCoveredByOutfit) era inventada y ya no existe, y el
             ' "broke hands" era el motor — un ARMO que declara 34/35 desaloja NakedHands por el loop 1.
-            ' The within-ARMO armature dedup above intentionally stays on the per-ARMA effSlotMask.
+            ' The sister ARMA of this ARMO are all emitted; the writer decides them over the whole attach on the per-ARMA effSlotMask (pre-S7 paso 7e).
             ' MO2S/MO3S (material swap) y MO2C/MO3C (color remap) sólo existen en el ARMA de Fallout 4.
             Dim armaFo4ForSwap = TryCast(arma, Canon.ArmaFO4)
             Dim maleSwapC As UInteger = If(armaFo4ForSwap IsNot Nothing, armaFo4ForSwap.MaleMaterialSwap, 0UI)
@@ -687,14 +599,15 @@ Friend NotInheritable Class NpcMeshCollector
                 Dim flst = _ctx.HeadParts.Flst(arma.MaleSkinTextureSwapList)
                 swapDePiel = flst IsNot Nothing AndAlso flst.FormIDs IsNot Nothing AndAlso flst.FormIDs.Count > 0
             End If
-            candidates.Add(New MainForm.MeshCandidate With {
+            hermanas.Add(New MainForm.MeshCandidate With {
                 .DictKey = armaDictKey,
                 .FaceBonesDictKey = armaFaceBonesInputKey,
                 .SlotMask = effSlotMask Or (armoSlotDe And headOcclGate),
                 .ArmaOwnSlotMask = effSlotMask,
                 .ArmoOwnSlotMask = armoSlotDe,
                 .ArmaTieneSwapDePielMasculina = swapDePiel,
-                .Priority = If(state.IsFemale, arma.DataFemalePriority, arma.DataMalePriority),
+                .Priority = ArmoAddonLaw.PrioridadDeRanura(arma, state.IsFemale),
+                .PielQueEscribe = PielQueEscribe(arma, state.IsFemale, kind),
                 .Kind = kind,
                 .SourceFormID = armoFormID,
                 .ArmorAddonFormID = armaFormID,
@@ -707,28 +620,175 @@ Friend NotInheritable Class NpcMeshCollector
                 .ColorRemapIndex = If(state.IsFemale,
                                        If(femaleRemapC.HasValue, femaleRemapC, maleRemapC),
                                        If(maleRemapC.HasValue, maleRemapC, femaleRemapC)),
+                .AlternateTextures = If(malla.Alternas Is Nothing, Nothing, AlternateTextureLaw.Read(malla.Alternas)),
                 .OmodResolution = omodResolution,
-                .Order = order,
-                .ArmaBoneScaleDeltas = genderBoneScale
+                .ActorInstance = actorInstance,
+                .Order = order
             })
 
-            ' [OUTFIT-RESOLVE] dump por cada candidate emitido. Tag PIPBOY-CANDIDATE cuando el
-            ' SlotMask contiene bit 30 (slot 60 - Pipboy). Permite ver
-            ' qué ARMA produce el mesh del Pipboy, qué path se resuelve, qué slot mask trae, y
-            ' poder cotejar contra el NIF (skinned? BSConnectPoint::Parents declarado?).
-            Dim slotHex = effSlotMask.ToString("X8")
-            Dim armoEdid = If(armo.EditorID, "")
-            Dim armaEdid = If(arma.EditorID, "")
-            Dim isPipboyBit As Boolean = (effSlotMask And BipedSlots.SlotBitPipboy) <> 0UI
-            Dim tag = If(isPipboyBit, "[OUTFIT-RESOLVE PIPBOY-CANDIDATE]", "[OUTFIT-RESOLVE]")
-            Dim meshPathL = meshPath
-            Dim orderL = order
-            Dim kindL = kind
-            Logger.LogLazy(Function() $"{tag} kind={kindL} order={orderL} ARMO=0x{armoFormID:X8} '{armoEdid}' ARMA=0x{armaFormID:X8} '{armaEdid}' slot=0x{slotHex} mesh='{meshPathL}'")
-
+        Next
+        ' pre-S7 paso 7e (P-RANURA, rev7e-01): every sister ARMA of this ARMO is emitted, in the group's order (HermanasQueSeEmiten); who
+        ' keeps each slot, which ARMA loads its model and where the ARMO's instance and pieces go is the writer's over the WHOLE attach
+        ' (SelectWinningCandidates -> InstanciasDelAttach; the render's table, ApplyRenderToggleVisibility)
+        For Each c In HermanasQueSeEmiten(hermanas, armoFormID)
+            c.Order = order
+            candidates.Add(c)
+            ' [OUTFIT-RESOLVE] dump por cada candidate emitido. Tag PIPBOY-CANDIDATE cuando el SlotMask contiene bit 30 (slot 60 - Pipboy).
+            Dim cL = c, kindL = kind, armoEdid = If(armo.EditorID, "")
+            Dim tag = If((c.ArmaOwnSlotMask And BipedSlots.SlotBitPipboy) <> 0UI, "[OUTFIT-RESOLVE PIPBOY-CANDIDATE]", "[OUTFIT-RESOLVE]")
+            Logger.LogLazy(Function() $"{tag} kind={kindL} order={cL.Order} ARMO=0x{armoFormID:X8} '{armoEdid}' ARMA=0x{cL.ArmorAddonFormID:X8} slot=0x{cL.ArmaOwnSlotMask:X8} mesh='{cL.DictKey}'")
             order += 1
         Next
     End Sub
+
+    ''' <summary>pre-S7 paso 7e (P-RANURA, user decision of 4-dic: «gana la prioridad como el juego, 0x1403597E0»; propuesta §2.10.13 :607;
+    ''' rev7e-01): WHICH SISTER ARMA OF AN ARMO REACH THE CANDIDATES - every one. The engine attaches every ARMA of the ARMO's group that
+    ''' passes the race test, one writer pass each in the group's order (Fallout4.exe 0x1404629D0 -&gt; 0x14045F270 -&gt; 0x1403597E0; Skyrim
+    ''' SE 0x14027EAE0 -&gt; 0x14027CD90 -&gt; 0x140218AE0), and the writer decides slot by slot who keeps it (ArmoAddonLaw.GanaLaRanura) and
+    ''' which ARMA loads its model (the entry with the ARMO as parent, EntradaQueCargaElModelo) over the WHOLE attach: the skin first, then
+    ''' every worn item. That decision has one seat, TablaDeDuenosPorSlot over the whole attach - the selection's (SelectWinningCandidates:
+    ''' the instance's slot and the piece passes, InstanciasDelAttach) and the render's (ApplyRenderToggleVisibility: what is drawn) -, so
+    ''' an ARMA the table leaves without its model is collected and not drawn, as every other ARMA of the attach.
+    ''' <para>⛔ No prefilter over the sisters alone (the 7e r1 HermanasQueQuedan, rev7e-01): in Fallout 4 the writer's one-shot
+    ''' (0x140359A90..B15) makes a sister's result depend on the items attached before it - the ARMO goes as parent to the FIRST slot the
+    ''' ARMA wins that the ARMO declares, and an occupant with its ARMO as parent is compared without the «occupant wins by having more» test
+    ''' (0x140359A2A / 0x140359A30) - so a sister that keeps no slot against its sisters alone can win one in the whole attach (the
+    ''' reviewer's case: scripts\paso7e\sintetico_ranura_attach.json, EstadoAbGate --ranura [ranura-attach]).</para>
+    ''' <para>Replaces «first addon claims the slot» (the first ARMA kept, a later overlapping one dropped whole: no citation of the engine),
+    ''' which dropped the gloves of Armor_Raider_Suit_02B_GlovesC 0732B9 (prio 10) under the torso (prio 0) - rv30\out\ranura.txt.</para>
+    ''' <para>Both games (Skyrim: user decision of 13-dic, «as the game»). Debug mutants: ranura-primera-gana, «first claims»
+    ''' (NpcModelMaterialGate [ot-ranura], EstadoAbGate --ranura in Skyrim); hermanas-solas, the 7e r1 prefilter with its instance slots
+    ''' (EstadoAbGate --ranura in Fallout 4, [ranura-attach]).</para></summary>
+    Private Shared Function HermanasQueSeEmiten(hermanas As List(Of MainForm.MeshCandidate), armoFormID As UInteger) As List(Of MainForm.MeshCandidate)
+#If DEBUG Then
+        If NpcGateMutant.Activo("ranura-primera-gana") Then Return PrimeraGanaLaRanura(hermanas, armoFormID)
+        If NpcGateMutant.Activo("hermanas-solas") Then Return HermanasSolas(hermanas, armoFormID)
+#End If
+        Return hermanas
+    End Function
+
+#If DEBUG Then
+    ''' <summary>Mutant ranura-primera-gana (see HermanasQueSeEmiten): «first addon claims the slot», with the instance's slot without the
+    ''' writer (the first slot the ARMA and its ARMO both cover).</summary>
+    Private Shared Function PrimeraGanaLaRanura(hermanas As List(Of MainForm.MeshCandidate), armoFormID As UInteger) As List(Of MainForm.MeshCandidate)
+        Dim quedan As New List(Of MainForm.MeshCandidate)
+        ' «first addon claims the slot» (see the summary)
+        Dim cubiertas As UInteger = 0UI
+        For Each c In hermanas
+            If c.ArmaOwnSlotMask <> 0UI AndAlso (c.ArmaOwnSlotMask And cubiertas) <> 0UI Then
+                Dim cL = c
+                Logger.LogLazy(Function() $"[ARMA-ARMATURE-DEDUP] ARMO=0x{armoFormID:X8} dropped ARMA=0x{cL.ArmorAddonFormID:X8} slot=0x{cL.ArmaOwnSlotMask:X8} (first addon claims the slot)")
+                Continue For
+            End If
+            cubiertas = cubiertas Or c.ArmaOwnSlotMask
+            ' the instance's slot without the writer: the first slot the ARMA and its ARMO both cover
+            Dim comunes = c.ArmaOwnSlotMask And c.ArmoOwnSlotMask
+            c.RanuraDeLaInstancia = If(comunes = 0UI, -1, System.Numerics.BitOperations.TrailingZeroCount(comunes))
+            quedan.Add(c)
+        Next
+        Return quedan
+    End Function
+
+    ''' <summary>Mutant hermanas-solas (see HermanasQueSeEmiten): the 7e r1 prefilter - the writer over the sisters alone; a sister that keeps
+    ''' no slot there is not emitted, the others take the instance's slot of that table.</summary>
+    Private Shared Function HermanasSolas(hermanas As List(Of MainForm.MeshCandidate), armoFormID As UInteger) As List(Of MainForm.MeshCandidate)
+        Dim quedan As New List(Of MainForm.MeshCandidate)
+        Dim adjuntos As New List(Of AdjuntoDeBiped)
+        For Each c In hermanas
+            Dim a = AdjuntoDe(c)
+            If a.HasValue Then adjuntos.Add(a.Value)
+        Next
+        Dim tabla = TablaDeDuenosPorSlot(adjuntos, Config_App.Current.Game)
+        For Each c In hermanas
+            If Not AdjuntoDe(c).HasValue OrElse tabla.ArmaId.Where(Function(x, b) tabla.Dueno(b) IsNot Nothing AndAlso x = c.ArmorAddonFormID).Any() Then
+                ' Q7d-2: the slot where it takes the ARMO's instance, the writer's (EntradaQueCargaElModelo), -1 when it takes none
+                c.RanuraDeLaInstancia = If(AdjuntoDe(c).HasValue, EntradaQueCargaElModelo(tabla, c.ArmorAddonFormID), -1)
+                quedan.Add(c)
+            Else
+                Dim cL = c
+                Logger.LogLazy(Function() $"[ARMA-RANURA] ARMO=0x{armoFormID:X8} ARMA=0x{cL.ArmorAddonFormID:X8} slot=0x{cL.ArmaOwnSlotMask:X8}: keeps no slot of the writer (0x1403597E0) against its sister ARMA - not attached")
+            End If
+        Next
+        Return quedan
+    End Function
+
+    ''' <summary>The two mutants above decide the instance's slot in the collector, as the app they stand for did: InstanciasDelAttach keeps
+    ''' it.</summary>
+    Private Shared Function InstanciaDelColector() As Boolean
+        Return NpcGateMutant.Activo("ranura-primera-gana") OrElse NpcGateMutant.Activo("hermanas-solas")
+    End Function
+#End If
+
+    ''' <summary>pre-S7 paso 7e (rev7e-01; Q7d-2): what the WHOLE attach decides of each ARMO's instance, from the writer's table over it
+    ''' (<paramref name="tabla"/>: TablaDeDuenosPorSlot over the skin and the worn items in the attach order, SelectWinningCandidates'):
+    ''' <list type="bullet">
+    ''' <item>every attached ARMA's MeshCandidate.RanuraDeLaInstancia: the entry its pass left with its ARMO as parent (EntradaDeLaInstancia),
+    ''' -1 when it holds none (it took none, or a later pass took it: loop 1 0x140359982, loop 2 0x140359B17);</item>
+    ''' <item>every worn ARMA's MeshCandidate.PielDeSuRanura: the skin texture a garment left in the slot its model hangs from;</item>
+    ''' <item>(Fallout 4) the ARMO's pieces once per ARMA that holds its instance, with new clones each (Q7d-2, user decision of 12-dic;
+    ''' re\paso4\re_armo_colgado.md §4 «Varios ARMA por ARMO»; 0x14035A6C2 -&gt; 0x14035F550 slot by slot). The first one's set the collector
+    ''' emitted before the ARMA (CollectArmoCandidates); every further ARMA gets its own set here - fresh candidates (each loads its own NIF,
+    ''' LoadNifShapes) added to <paramref name="destino"/>, named by PasadaDeArmaFormID. Skyrim has no Object Template.</item>
+    ''' </list></summary>
+    Private Sub InstanciasDelAttach(adjuntados As List(Of MainForm.MeshCandidate), tabla As DuenosDeSlot, destino As List(Of MainForm.MeshCandidate))
+        For Each c In adjuntados
+            Dim b = If(c.Kind = MainForm.MeshCandidateKind.Outfit, EntradaQueCargaElModelo(tabla, c.ArmorAddonFormID), -1)
+            c.PielDeSuRanura = If(b < 0, 0UI, tabla.PielDePrenda(b))
+        Next
+        Dim delColector = False
+#If DEBUG Then
+        delColector = InstanciaDelColector()
+#End If
+        If Not delColector Then
+            For Each c In adjuntados
+                c.RanuraDeLaInstancia = If(AdjuntoDe(c).HasValue, EntradaDeLaInstancia(tabla, c.SourceFormID, c.ArmorAddonFormID), -1)
+            Next
+        End If
+        If Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return
+        Dim order = If(destino.Count = 0, 0, destino.Max(Function(c) c.Order) + 1)
+        For Each grupo In adjuntados.Where(Function(c) c.Kind <> MainForm.MeshCandidateKind.Attachment AndAlso c.OmodResolution IsNot Nothing AndAlso
+                                                       c.RanuraDeLaInstancia >= 0).GroupBy(Function(c) c.OmodResolution)
+            Dim instancias = grupo.OrderBy(Function(c) c.RanuraDeLaInstancia).ToList()
+            Dim hasta = instancias.Count - 1
+#If DEBUG Then
+            ' the fixture's tooth (scripts\paso7e\sintetico_pasadas7e.json): the pieces hung once, on the first ARMA (the app before Q7d-2)
+            If NpcGateMutant.Activo("pasada-unica") Then hasta = 0
+#End If
+            For i = 1 To hasta
+                Dim a = instancias(i)
+                Dim juego As New List(Of MainForm.MeshCandidate)
+                CollectOmodChunkCandidates(a.OmodResolution, a.ArmoOwnSlotMask, "ARMO", juego, order, a.ActorInstance)
+                For Each p In juego
+                    p.PasadaDeArmaFormID = a.ArmorAddonFormID
+                    destino.Add(p)
+                Next
+            Next
+        Next
+    End Sub
+
+    ''' <summary>The writer's entry of a candidate - ONE pass of the writer of the attach per ARMA of an attached ARMO (IdentidadDeAdjunto) -,
+    ''' or Nothing when the writer does not touch it (not a skin or worn item, no ARMA, or an ARMA with no biped slot). The one conversion:
+    ''' the selection's whole attach (SelectWinningCandidates), the outfit tournament and the gates.</summary>
+    Friend Shared Function AdjuntoDe(c As MainForm.MeshCandidate) As AdjuntoDeBiped?
+        If c Is Nothing OrElse Not EsAdjuntoDeBiped(c.Kind) Then Return Nothing
+        If c.ArmaOwnSlotMask = 0UI OrElse c.ArmorAddonFormID = 0UI Then Return Nothing
+        Return New AdjuntoDeBiped With {
+            .Key = c.DictKey, .ArmaId = c.ArmorAddonFormID, .ArmoId = c.SourceFormID,
+            .ArmaOwnSlots = c.ArmaOwnSlotMask, .ArmoOwnSlots = c.ArmoOwnSlotMask,
+            .TieneSwapDePiel = c.ArmaTieneSwapDePielMasculina, .Priority = c.Priority, .Piel = c.PielQueEscribe}
+    End Function
+
+    ''' <summary>The skin texture a worn ARMA writes in its slots (ArmoAddonLaw.PielDeRanura), 0 when its TXST does not exist (the engine's form is then null and writes nothing) and for the actor's
+    ''' own skin (MeshCandidate.PielQueEscribe).</summary>
+    Private Function PielQueEscribe(arma As Canon.IArma, esMujer As Boolean, kind As MainForm.MeshCandidateKind) As UInteger
+        If kind <> MainForm.MeshCandidateKind.Outfit Then Return 0UI
+#If DEBUG Then
+        ' NpcModelMaterialGate --garment-skin directed mutant: the app before 20-dec (a garment's own skin texture is never read)
+        If NpcGateMutant.Activo("garment-skin-ignored") Then Return 0UI
+#End If
+        Dim fid = ArmoAddonLaw.PielDeRanura(arma, esMujer)
+        Return If(fid <> 0UI AndAlso _ctx.HeadParts.Txst(fid) IsNot Nothing, fid, 0UI)
+    End Function
 
     ''' <summary>Qué emite REALMENTE un ARMO sobre este NPC, contestado por el MISMO código que arma el
     ''' render: se corre <see cref="CollectArmoCandidates"/> sobre listas frescas y se mira qué salió.
@@ -750,32 +810,22 @@ Friend NotInheritable Class NpcMeshCollector
     ''' otra copia del colector, que es lo que <c>ResolverMalla</c> vino a terminar. Es de sólo lectura sobre
     ''' <paramref name="state"/> —las tres listas son del llamador— y corre en el hilo de UI igual que
     ''' <c>NpcSkinLivePreview.ResolveBodySkinCandidates</c>, que ya la llama así desde un diálogo.</para>
-    ''' <para><b>El contexto OBTS se puede PEDIR</b> con <paramref name="ctxKeywords"/>. Acá había un
-    ''' límite declarado —«las combinaciones se resuelven con <c>state.LoadoutArmorContextKeywords</c>,
-    ''' que se llena al MUESTREAR el atuendo, así que una prenda recién agregada sólo resuelve las
-    ''' <c>Default=True</c>»— con el argumento de que sembrar keywords sería inventar. <b>Ese argumento
-    ''' caducó.</b> Las keywords del pick NO son especulativas: las trajo el sorteo REAL del LLKC y son
-    ''' las MISMAS que <c>MainForm.ProyeccionesDelBorrador</c> le publica al preview y al guardado.
-    ''' El selector las tenía en la mano y las tiraba, así que la fila calculaba OTRA variante —y OTRA
-    ''' máscara— que el dibujo. Medido en Fallout 4: 331 ARMO con combinaciones gateadas por keyword, y
-    ''' en 211 el contexto CAMBIA los OMOD incluidos.</para>
+    ''' <para><b>El contexto OBTS se puede PEDIR</b> con <paramref name="ctx"/> (pre-S7 paso 7d, rv-66: los pares (palabra, chance) del
+    ''' camino de LVLI, <see cref="CaminoDeLvli.Contexto"/>; el estado lo lee de <c>ContextoLlkcDeRopa</c>): el MISMO contexto que
+    ''' <c>MainForm.ProyeccionesDelBorrador</c> publica al preview por el camino de cada pick, así que la fila resuelve la combinación
+    ''' y el AddonIndex (ArmoAddonLaw.PedidoAddon) que el dibujo.</para>
     '''
-    ''' <para>⛔ <b>El estado COMPARTIDO no se toca.</b> Cuando el contexto pedido difiere del que el
-    ''' estado ya trae, se trabaja sobre un CLON — el hilo de UI pregunta mientras los renders de fondo
-    ''' leen el mismo estado. Y no hay una segunda ley del contexto: todos siguen leyéndolo de
-    ''' <c>state.LoadoutArmorContextKeywords</c>; el llamador sólo aporta un estado que describe el
-    ''' loadout que está armando, que es literalmente su pregunta.</para>
+    ''' <para>⛔ <b>El estado COMPARTIDO no se toca.</b> Cuando el contexto pedido difiere del que el estado ya trae, se trabaja sobre un
+    ''' CLON — el hilo de UI pregunta mientras los renders de fondo leen el mismo estado. Y no hay una segunda ley del contexto: todos lo
+    ''' leen de <c>state.ContextoLlkcDeRopa</c>; el llamador sólo aporta un estado que describe el loadout que está armando.</para>
     '''
-    ''' <para>⚠️ LÍMITE RESIDUAL, y es la VERDAD y no una carencia: una pieza ARMO <b>directa</b> no pasó
-    ''' por ningún LLKC, así que su contexto es vacío de verdad —el borrador le da la misma lista vacía—
-    ''' y sólo le aplican las combinaciones <c>Default=True</c>. Igual la piel del WNAM. Lo que se cerró
-    ''' es la pieza LEVELED, que sí traía keywords y las perdía en el camino.</para>
+    ''' <para>Una pieza ARMO <b>directa</b> no pasó por ningún LLKC: su contexto es el nulo (0x140508776..799), como la piel del WNAM.</para>
     ''' <para>⛔ Y devuelve TAMBIÉN LAS TRES MÁSCARAS del torneo, porque son la MISMA respuesta y ya
     ''' estaban calculadas acá adentro. El selector de atuendos las derivaba por su cuenta con
     ''' <c>EquipResolver.BuildFootprint(addonFormIDs:=Nothing)</c> —la unión de TODOS los Models— mientras
     ''' el render las arma con los candidates que EMITIÓ: el grupo INDX que resolvió OBTS y ya pasado por
-    ''' el dedup intra-ARMO <c>coveredSlots</c>. Medido sobre FO4: 10 de 1.067 ARMO donde
-    ''' <c>coveredSlots</c> pierde bits de la unión, así que la fila podía decir «✗ eliminated» sobre una
+    ''' todas las ARMA hermanas que pasan la raza (<c>HermanasQueSeEmiten</c>, pre-S7 paso 7e, rev7e-01; antes el dedup «first claims»). Medido sobre FO4
+    ''' (con el dedup viejo): 10 de 1.067 ARMO donde ese filtro pierde bits de la unión, así que la fila podía decir «✗ eliminated» sobre una
     ''' prenda que el render dibuja. Se agregan con las MISMAS tres expresiones del torneo
     ''' (ver <c>armoGroups</c>/<c>equipItems</c> más abajo en este archivo) y sobre el MISMO filtro: el
     ''' grupo de un ARMO son sus candidates no-Skin con <c>SlotMask &lt;&gt; 0</c>. Una segunda derivación
@@ -784,19 +834,27 @@ Friend NotInheritable Class NpcMeshCollector
     ''' generar grupo: el ARMO no entra al torneo, no ocupa slot y no elimina a nadie.</para></summary>
     Friend Function EmisionDeArmo(armoFormID As UInteger,
                                   state As MainForm.NPCVisualState,
-                                  Optional ctxKeywords As List(Of UInteger) = Nothing) _
+                                  Optional ctx As ObjectTemplateSelectorLaw.Contexto = Nothing,
+                                  Optional avisos As List(Of String) = Nothing) _
                                   As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger,
                                       GeometryMask As UInteger, OcclusionMask As UInteger)
         If armoFormID = 0UI OrElse state Is Nothing Then Return (False, False, 0UI, 0UI, 0UI)
+#If DEBUG Then
+        ' pre-S7 paso 7d (rev7d-03): SocketsCacheGate C4 / OutfitDraftSaveGate C35 P4 - the row's context ignored, the emission resolved with
+        ' the state's (the defect C35 was written for)
+        If NpcGateMutant.Activo("emision-sin-contexto") Then ctx = Nothing
+#End If
         ' Sólo se clona cuando el contexto pedido DIFIERE del que el estado ya dice para este ARMO: con
         ' `Nothing` -o con el mismo- corre byte a byte como antes y no paga nada. Es exacto, no una
         ' heurística: se comparan los conjuntos.
-        If ctxKeywords IsNot Nothing AndAlso Not MismoContextoDe(state, armoFormID, ctxKeywords) Then
-            state = ConEsteContexto(state, armoFormID, ctxKeywords)
+        If ctx IsNot Nothing AndAlso Not MismoContextoDe(state, armoFormID, ctx) Then
+            state = ConEsteContexto(state, armoFormID, ctx)
         End If
         Dim candidates As New List(Of MainForm.MeshCandidate)
         Dim order As Integer = 0
-        Dim warnings As New List(Of String)
+        ' pre-S7 paso 6d: the collector's notices for this ARMO (the re-roll of its stored election, NpcStateResolver) go to the caller's
+        ' list when it passes one (MainForm.EmisionDeArmo hands them to the bar)
+        Dim warnings = If(avisos, New List(Of String))
         CollectArmoCandidates(armoFormID, state, MainForm.MeshCandidateKind.Outfit, candidates, order, warnings)
         ' El grupo del ARMO, con el MISMO filtro que `slottedCandidates` del torneo.
         ' ⛔ EN UNA SOLA LINEA a proposito: el caso C16 del gate compara ESTE predicado contra el del
@@ -810,351 +868,114 @@ Friend NotInheritable Class NpcMeshCollector
                 OcclusionMask:=grupo.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask))
     End Function
 
-    ''' <summary>¿El estado YA dice exactamente eso para este ARMO? Compara como CONJUNTO: el contexto es
-    ''' un conjunto de keywords, no una secuencia, y dos órdenes distintos son el mismo contexto — la
-    ''' misma razón por la que la llave del preview las ordena.</summary>
+    ''' <summary>¿El estado YA dice exactamente ese contexto para este ARMO (<c>ContextoLlkcDeRopa</c>)? pre-S7 paso 7d (rv-66): el
+    ''' contexto es el del selector - el nivel, la marca épica y los pares (palabra, chance), una entrada por palabra (0x140316D28..38: gana
+    ''' la de más afuera), comparados como conjunto -, y lo nulo (sin camino) es una entrada ausente.</summary>
     Private Shared Function MismoContextoDe(state As MainForm.NPCVisualState, armoFormID As UInteger,
-                                            ctxKeywords As List(Of UInteger)) As Boolean
-        Dim actual As List(Of UInteger) = Nothing
-        state.LoadoutArmorContextKeywords?.TryGetValue(armoFormID, actual)
-        If actual Is Nothing Then Return ctxKeywords.Count = 0
-        Return New HashSet(Of UInteger)(actual).SetEquals(ctxKeywords)
+                                            ctx As ObjectTemplateSelectorLaw.Contexto) As Boolean
+        Dim actual As ObjectTemplateSelectorLaw.Contexto = Nothing
+        state.ContextoLlkcDeRopa.TryGetValue(armoFormID, actual)
+        If actual Is Nothing Then Return ctx.EsNulo
+        Return actual.EsNulo = ctx.EsNulo AndAlso actual.Nivel = ctx.Nivel AndAlso actual.Epica = ctx.Epica AndAlso
+               actual.Entradas.OrderBy(Function(e) e.Palabra).SequenceEqual(ctx.Entradas.OrderBy(Function(e) e.Palabra))
     End Function
 
-    ''' <summary>Un estado IGUAL al de entrada salvo por el contexto OBTS de UN ARMO. El original no se
-    ''' toca.
-    ''' <para>⛔ Se REEMPLAZA LA INSTANCIA del diccionario en el clon en vez de escribir sobre la que
-    ''' vino. Hoy <c>CloneVisualState</c> lo copia en PROFUNDIDAD (arma un <c>New List</c> por entrada
-    ''' sobre el diccionario propio del clon), así que escribirle encima tampoco tocaría el original —
-    ''' pero esta función no puede depender de eso: el día que aquélla pase a copiar la referencia, esta
-    ''' escritura mutaría el estado COMPARTIDO que leen los renders de fondo, y lo haría en silencio.
-    ''' Con la instancia propia, la garantía es de acá y no de allá.</para>
-    ''' <para>El campo nunca es <c>Nothing</c> en la práctica —lo crea el inicializador de
-    ''' <c>NPCVisualState</c>— pero se contempla igual, que es lo que ya hace el <c>?.</c> del sitio donde
-    ''' se lee.</para></summary>
+    ''' <summary>Un estado IGUAL al de entrada salvo por el contexto del selector de UN ARMO. El original no se toca: se REEMPLAZA la
+    ''' instancia del diccionario en el clon (la garantía es de acá y no de que <c>CloneVisualState</c> copie en profundidad); el
+    ''' contexto es inmutable.</summary>
     Private Function ConEsteContexto(state As MainForm.NPCVisualState, armoFormID As UInteger,
-                                     ctxKeywords As List(Of UInteger)) As MainForm.NPCVisualState
+                                     ctx As ObjectTemplateSelectorLaw.Contexto) As MainForm.NPCVisualState
         Dim clon = _stateResolver.CloneVisualState(state)
-        ' ⛔ UNA sola copia profunda, no dos. `CloneVisualState` ya armó un `New List` por entrada sobre su
-        ' propio diccionario, así que reconstruirlo desde el ORIGINAL copiaba todo por segunda vez. Se
-        ' parte del diccionario DEL CLON —cuyas listas ya son frescas— y sólo se copia el mapa.
-        ' ⛔ Pero SE SIGUE REEMPLAZANDO LA INSTANCIA: ésa es la garantía de que escribirle no toca el
-        ' estado compartido, y no puede depender de que `CloneVisualState` siga copiando en profundidad.
-        ' La guarda de `Nothing` que había acá era INALCANZABLE: `CloneVisualState` recorre ese campo sin
-        ' protección, así que un estado con el campo nulo habría tirado una línea antes.
-        Dim propio As New Dictionary(Of UInteger, List(Of UInteger))(clon.LoadoutArmorContextKeywords)
-        propio(armoFormID) = New List(Of UInteger)(ctxKeywords)
-        clon.LoadoutArmorContextKeywords = propio
+        Dim propio As New Dictionary(Of UInteger, ObjectTemplateSelectorLaw.Contexto)(clon.ContextoLlkcDeRopa)
+        If ctx.EsNulo Then propio.Remove(armoFormID) Else propio(armoFormID) = ctx
+        clon.ContextoLlkcDeRopa = propio
         Return clon
     End Function
 
-    ''' <summary>Camino robot del NPC: recorre NPC_.OBTE por el resolver canonico, elige UNA combinacion,
-    ''' expande sus IncludedOmods recursivamente y emite un candidate por chunk (con el transform de montaje
-    ''' del lookup BSConnectPoint::Parents), compartiendo la resolucion entre todos los candidates para que el
-    ''' applier corra las Properties una sola vez a nivel de actor.
-    ''' <para>Semantica del motor: cada chunk OMOD tiene ModelPath y un AttachPointFormID cuyo KYWD.EditorID
-    ''' matchea un BSConnectPoint::Parents.Name del skeleton; el chunk se dibuja en el transform local del
-    ''' socket sobre el bone padre. Los OMOD sin ModelPath aportan swaps de material/color.</para>
-    ''' <para>El merge de skeleton lo hace PrepareSkeleton via BPTD.MODL (RACE.GNAM), no una heuristica de
-    ''' filesystem. Ver 24-robots-mounting.</para></summary>
-    Private Sub CollectRobotChunkCandidates(state As MainForm.NPCVisualState,
-                                            candidates As List(Of MainForm.MeshCandidate),
-                                            ByRef order As Integer,
-                                            warnings As List(Of String))
-        ' [DIAG] Entry log — confirma estado de entrada del robot path.
-        ' GATEADO POR Logger.Enabled: `LogLazy` hace lazy el STRING, no el CALCULO, y `apSlotStr` resuelve
-        ' un KYWD (GetRecord + parse del EditorID) POR CADA attach-point del NPC. Eso se pagaba entero en
-        ' release, donde el log ni existe.
+    ''' <summary>pre-S7 paso 7a, H-MSWP (propuesta_pre_s7.md §2.10.13 «Qué cambia en la app» 3; rv-64): THE ACTOR'S INSTANCE - the
+    ''' CombinationResolution of the NPC's Object Template by the combination the resolution ELECTED (NPCVisualState.ObjectTemplateEleccion,
+    ''' pre-S7 paso 6a; ObjectTemplateSelectorLaw.ResolucionDeNpc, built from the published election with no draw). In the game it is the
+    ''' NPC's instance (extra 0xBA): 0x1402474C0 writes the combination's index and its includes into extra 0x35, 0x14027EEB0 -&gt;
+    ''' 0x14024A680 -&gt; 0x140457420 creates it (vfunc +0x2B0, 0x140652E90) and 0x14064E010 -&gt; 0x140662330 applies its properties
+    ''' (pre_s7\rv30\hmswp_para_propuesta.md §1.1). ONE owner for the full render and the skin's fast path
+    ''' (NpcSkinLivePreview.ResolveBodySkinCandidates calls it with the host's LastRenderedState): both build it from the same election.
+    ''' Nothing when the actor has no Object Template. A state with combinations and no election (one built by hand) is not elected here - the
+    ''' collector only reads -: an empty instance, and the warning says why (avance.md «Paso 6» §3n).</summary>
+    Friend Function InstanciaDelActor(state As MainForm.NPCVisualState, warnings As List(Of String)) As ObjectTemplateResolver.CombinationResolution
+        If state Is Nothing OrElse Not state.HasObjectTemplate OrElse state.ObjectTemplateCombinations Is Nothing OrElse
+           state.ObjectTemplateCombinations.Count = 0 Then Return Nothing
+        ' [DIAG] Entry log - GATEADO POR Logger.Enabled: `apSlotStr` resuelve un KYWD (GetRecord + parse del EditorID) POR CADA
+        ' attach-point del NPC; eso se pagaba entero en release, donde el log ni existe.
         If Logger.Enabled Then
             Dim stateFid = state.FormID
             Dim stateRace = state.RaceFormID
-            Dim hasOT = state.HasObjectTemplate
-            Dim otCount = If(state.ObjectTemplateCombinations Is Nothing, 0, state.ObjectTemplateCombinations.Count)
+            Dim otCount = state.ObjectTemplateCombinations.Count
             Dim apSlotCount = If(state.AttachParentSlotFormIDs Is Nothing, 0, state.AttachParentSlotFormIDs.Count)
             Dim apSlotStr = If(state.AttachParentSlotFormIDs Is Nothing OrElse state.AttachParentSlotFormIDs.Count = 0, "[]",
                                "[" & String.Join(",", state.AttachParentSlotFormIDs.Select(Function(f) "0x" & f.ToString("X8") & "(" & ObjectTemplateResolver.KywdEditorIdSafe(f, _ctx.PluginManager) & ")")) & "]")
-            Logger.LogLazy(Function() $"[ROBOT-ENTRY] npc=0x{stateFid:X8} race=0x{stateRace:X8} hasOT={hasOT} combos={otCount} npcAPPR={apSlotCount}={apSlotStr}")
+            Logger.LogLazy(Function() $"[ACTOR-INSTANCE] npc=0x{stateFid:X8} race=0x{stateRace:X8} combos={otCount} npcAPPR={apSlotCount}={apSlotStr}")
         End If
+        If state.ObjectTemplateEleccion Is Nothing Then
+            warnings?.Add($"{state.FormID:X8}: the state carries no Object Template election; its pieces are not drawn.")
+            Return New ObjectTemplateResolver.CombinationResolution()
+        End If
+        ' pre-S7 paso 7d (rev7d-03): reading the published election is a QUERY: nothing from the session's generator
+        Return ObjectTemplateSelectorLaw.ResolucionDeNpc(state.ObjectTemplateCombinations, state.AttachParentSlotFormIDs, state.RaceFormID,
+                                                         state.ObjectTemplateEleccion, state.ObjectTemplateContexto, _ctx.PluginManager)
+    End Function
 
-        ' ctxKeywords: los robots NPC no suelen recibir la propagacion de LLKC de una LVLI (no van
-        ' envueltos en un OTFT). Se pasa vacio para que el resolver caiga en la primera por defecto.
-        ' El estado ya trae las combinaciones y los enganches del NPC; la APPR de la RAZA la lee el
-        ' resolver por su cuenta a partir de la raza.
-        Dim ctxKeywords As New List(Of UInteger)
-        Dim combos As New List(Of Canon.IBloque_Combinations)
-        For Each ch In state.ObjectTemplateCombinations
-            If ch IsNot Nothing Then combos.Add(ch)
-        Next
-        Dim resolution = ObjectTemplateResolver.ResolveNpcCombinations(
-            combos, state.AttachParentSlotFormIDs, state.RaceFormID, ctxKeywords, _ctx.PluginManager)
-
-        ' Delegate to shared OMOD chunk-mounting collector (robot + biped share capas 1+2:
-        ' coord fix + socket disambig). Capa 3 (V2 SKEL-OVERRIDE) aplica a robot Y biped
-        ' (gate Fase 2.5 removido).
+    ''' <summary>The NPC's Object Template pieces (NPC_.OBTE): one candidate per included OMOD with a model of the actor's instance
+    ''' (CollectOmodChunkCandidates); the pieces hang by the actor's tree (NpcMountingResolver.ColgarPorElArbolDelActor, pre-S7 F1-H0). Since
+    ''' 7a the instance's properties reach them - and the rest of the actor's 3D - by MeshCandidate.ActorInstance (the reference's pass),
+    ''' not as the piece's own resolution. The skeleton merge is PrepareSkeleton's (BPTD.MODL by RACE.GNAM).</summary>
+    Private Sub CollectRobotChunkCandidates(state As MainForm.NPCVisualState,
+                                            actorInstance As ObjectTemplateResolver.CombinationResolution,
+                                            candidates As List(Of MainForm.MeshCandidate),
+                                            ByRef order As Integer)
         ' Chunks de robot y de criatura: salen del record del NPC, no de un ARMO, así que no hay slots
         ' que heredar. Es lo que deja los CUERNOS DE BRAHMIN fuera del toggle de headwear.
-        CollectOmodChunkCandidates(resolution, 0UI, "NPC_", state, candidates, order, warnings)
+        CollectOmodChunkCandidates(actorInstance, 0UI, "NPC_", candidates, order, actorInstance)
     End Sub
 
-    ''' <summary>Shared OMOD chunk-mounting candidate emit. Toma una CombinationResolution
-    ''' ya construida (vía ResolveNpcCombinations o ResolveArmoCombinations) y emite los
-    ''' MeshCandidates Attachment con host-scoped socket resolution. formType marca el
-    ''' origen ("NPC_" robot, "ARMO" biped) y se propaga al candidate para downstream
-    ''' filtering. La capa V2 SKEL-OVERRIDE NO vive aquí — se colecta en CollectV2PlanForShape
-    ''' (shape loop) y se aplica en ApplyMountPlanForActor. Robot Y biped por igual.</summary>
+    ''' <summary>The Object Template's pieces of a CombinationResolution (ObjectTemplateSelectorLaw.ResolucionDeNpc / ResolucionDeArmo): one
+    ''' Attachment candidate per included OMOD with a model, in the list's order (the engine clones and hangs them in that order, FO4
+    ''' 0x140434C70 / 0x140434F60), with its Attach Point Index (the include's byte +8, 0x140251D90). <paramref name="formType"/> marks the
+    ''' origin ("NPC_" robot, "ARMO" worn item) for the tree's passes. A worn ARMO's pieces carry its resolution as their own instance
+    ''' (OmodResolution: the piece's pass, and how pre-S7 paso 4 finds the worn ARMA they hang on); the NPC's pieces carry none of their own
+    ''' (pre-S7 paso 7a: the NPC's instance is the ACTOR's, <paramref name="actorInstance"/>, applied by the reference's pass to the whole 3D).
+    ''' Nothing of the mount is resolved here: the actor's tree hangs them (NpcMountingResolver.ColgarPorElArbolDelActor).</summary>
     ''' <param name="ownerSlotMask">BOD2 del ítem del que cuelgan estos chunks, o 0 cuando no hay ítem
     ''' con slots (camino <c>NPC_</c>: robots y criaturas). Viaja al candidato como
     ''' <see cref="MainForm.MeshCandidate.MountOwnerSlotMask"/> y lo consume SÓLO la categoría de display.</param>
     Private Sub CollectOmodChunkCandidates(resolution As ObjectTemplateResolver.CombinationResolution,
                                            ownerSlotMask As UInteger,
                                            formType As String,
-                                           state As MainForm.NPCVisualState,
                                            candidates As List(Of MainForm.MeshCandidate),
                                            ByRef order As Integer,
-                                           warnings As List(Of String))
-
-        If resolution.IncludedOmods.Count = 0 AndAlso resolution.DirectProperties.Count = 0 Then
-            Return
-        End If
-
-        ' Load the actor's skeleton NIF once and pre-index its BSConnectPoint::Parents by
-        ' socket name (case-insens). Used to look up MountSocket transform per chunk.
-        Dim socketsByName = _mountingResolver.LoadActorBSConnectPoints(state, warnings)
-
-        ' [HOST-SCOPED-SNAPSHOT] skeletonSockets = SRC1+SRC2 sockets ANTES de que SRC3
-        ' contribuya. Estos son los sockets del actor/skeleton root — el fallback final
-        ' de la cadena host walk. Cualquier socket que un chunk publique vía SRC3 vive en
-        ' su propio namespace (publisherSockets[omodFid]) y se resuelve consultando el
-        ' host inmediato del consumer hacia arriba. El namespace flat global socketsByName
-        ' se mantiene para callers legacy que aún no migraron, pero el robot path mount-
-        ' lookup ya no lo consulta — usa host-scoped.
-        Dim skeletonSockets As New Dictionary(Of String, BSConnectPointReader.ConnectPointInfo)(socketsByName, StringComparer.OrdinalIgnoreCase)
-        ' Per-publisher socket map: cada chunk publisher (OMOD FormID) tiene su propio
-        ' diccionario de sockets que él publica vía BSConnectPoint::Parents. Sin merging
-        ' con skeleton, sin FIRST-WINS — cada publisher tiene su namespace propio.
-        ' Cada entry guarda MainForm.PublisherSocketInfo (Socket + HostSocketGlobalT + flag de parent),
-        ' computado UNA vez al indexing time, reusado por todos los consumers de ese host.
-        ' Keyed por OMOD FormID asset-level: los sockets que un OMOD publica son los mismos
-        ' independiente de apIdx (son propiedad del NIF, no de la instancia). La identidad
-        ' por instancia (FormID, ApIdx) la lleva hostChainMap aparte.
-        Dim publisherSockets As New Dictionary(Of UInteger, Dictionary(Of String, MainForm.PublisherSocketInfo))
-
-        ' Source 3 (runtime pre-mount): cada chunk en IncludedOmods puede exponer sub-sockets
-        ' (BSConnectPoint::Parents en su NIF) que child chunks van a buscar para montarse.
-        ' Estos sockets pueden vivir SOLO en el chunk NIF y no en RACE.ANAM/BPTD.MODL.
-        ' Caso vivo Assaultron: TorsoAssaultron expone P-AssaultronArmorSlotTorsoFront/Rear,
-        ' LegsAssaultron expone P-ModLegLeft/RightAssaultronArmorLow/Upper, HeadAssaultron
-        ' expone P-HeadArmorAssaultron. Sin esta tercera fuente MOUNT-LOOKUP falla para los
-        ' armors y caen al fallback __chunkAnchor__ con offset incorrecto.
-        For preIdx = 0 To resolution.IncludedOmods.Count - 1
-            Dim omodPre = resolution.IncludedOmods(preIdx)
-            If omodPre Is Nothing OrElse String.IsNullOrEmpty(omodPre.ModelFileName) Then Continue For
-            Dim dictKeyPre = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(omodPre.ModelFileName)
-            Dim bytesPre = MeshPathHelpers.TryLoadMeshBytes(dictKeyPre)
-            If bytesPre Is Nothing Then Continue For
-            Try
-                Dim nifPre As New Nifcontent_Class_Manolo()
-                nifPre.Load_Manolo(bytesPre)
-                Dim chunkParents = BSConnectPointReader.ReadParents(nifPre)
-                ' [DIAG-CHAIN] Para cada sub-socket que el chunk expone, buscar el NiNode del
-                ' parent_bone en la jerarquía interna del chunk. Si existe Y su chunk-world
-                ' position difiere de actor.parent_bone.world, entonces el socket.local está
-                ' relativo al chunk's internal view del bone (NO al actor's), y hay que
-                ' encadenar via chunk's position cuando computamos M_mesh.
-                For Each cpD In chunkParents
-                    If cpD Is Nothing OrElse String.IsNullOrEmpty(cpD.ParentBoneName) Then Continue For
-                    Try
-                        Dim chunkParentNode = nifPre.FindBlockByName(Of NiflySharp.Blocks.NiNode)(cpD.ParentBoneName)
-                        Dim socketNm = cpD.Name, parentNm = cpD.ParentBoneName, omNmL = omodPre.EditorID
-                        If chunkParentNode IsNot Nothing Then
-                            Dim chunkParentWorld = Transform_Class.GetGlobalTransform(chunkParentNode, nifPre)
-                            Dim cpwT = chunkParentWorld.Translation, cpwR = chunkParentWorld.Rotation
-                            Dim sT = cpD.Translation
-                            ' Chain-derived socket world = chunk.parent.world × socket.local (translation rough)
-                            Dim chainImpliedX = cpwT.X + sT.X, chainImpliedY = cpwT.Y + sT.Y, chainImpliedZ = cpwT.Z + sT.Z
-                            Logger.LogLazy(Function() $"[DIAG-CHAIN]   chunk '{omNmL}' exposes socket='{socketNm}' parent='{parentNm}' chunk.parent.world.T=({cpwT.X:F3},{cpwT.Y:F3},{cpwT.Z:F3}) socket.local.T=({sT.X:F3},{sT.Y:F3},{sT.Z:F3}) chain-implied socket world (T sum, no rotation)=({chainImpliedX:F3},{chainImpliedY:F3},{chainImpliedZ:F3})")
-                        Else
-                            Logger.LogLazy(Function() $"[DIAG-CHAIN]   chunk '{omNmL}' exposes socket='{socketNm}' parent='{parentNm}' chunk hierarchy has NO NiNode named '{parentNm}' → socket.local interpretado contra actor.parent")
-                        End If
-                    Catch exCH As Exception
-                        Dim socketNm2 = cpD.Name, exMsg = exCH.Message
-                        Logger.LogLazy(Function() $"[DIAG-CHAIN] EXCEPTION socket='{socketNm2}': {exMsg}")
-                    End Try
-                Next
-                ' [HOST-SCOPED] publisherSockets[omod.FormID] lleva TODOS los sockets que publica este chunk,
-                ' sin merge con el skeleton y sin first-wins: el namespace del publisher es propio. Un nombre
-                ' repetido dentro del MISMO chunk es inconsistencia local: se loguea y gana el primero.
-                ' HostSocketGlobalT se computa EN EL ESPACIO DEL NIF DEL HOST: si el parent existe en este NIF,
-                ' parent.global compuesto con socket.local; si no existe, ParentFoundInHostNif=False y el
-                ' consumidor cae al camino del skeleton; si el parent name esta vacio, se trata como root del
-                ' NIF (identidad), que es la semantica del motor para sockets sin parent explicito.
-                Dim hostMap As Dictionary(Of String, MainForm.PublisherSocketInfo) = Nothing
-                If Not publisherSockets.TryGetValue(omodPre.FormID, hostMap) Then
-                    hostMap = New Dictionary(Of String, MainForm.PublisherSocketInfo)(StringComparer.OrdinalIgnoreCase)
-                    publisherSockets(omodPre.FormID) = hostMap
-                End If
-                For Each cpHost In chunkParents
-                    Dim nmHost = If(cpHost.Name, "")
-                    If String.IsNullOrEmpty(nmHost) Then Continue For
-                    If hostMap.ContainsKey(nmHost) Then
-                        Dim nmHostL = nmHost, omNmHostL = omodPre.EditorID
-                        Logger.LogLazy(Function() $"[SOCKETS-PUBLISHER-DUP]   '{nmHostL}' duplicado dentro del mismo chunk '{omNmHostL}' — keep first")
-                        Continue For
-                    End If
-                    Dim parentFound As Boolean = False
-                    Dim parentGlobal As New Transform_Class() ' identity default = host NIF root
-                    Dim parentNm = If(cpHost.ParentBoneName, "")
-                    If String.IsNullOrEmpty(parentNm) Then
-                        ' Parent vacío = parent implícito root del host NIF (identity).
-                        parentFound = True
-                    Else
-                        Dim parentNode = nifPre.FindBlockByName(Of NiflySharp.Blocks.NiNode)(parentNm)
-                        If parentNode IsNot Nothing Then
-                            parentFound = True
-                            parentGlobal = Transform_Class.GetGlobalTransform(parentNode, nifPre)
-                        End If
-                    End If
-                    Dim socketLocalAsTransform As New Transform_Class With {
-                        .Translation = cpHost.Translation,
-                        .Rotation = BSConnectPointReader.QuatToMatrix33(cpHost.Rotation),
-                        .Scale = If(cpHost.Scale > 0.0F, cpHost.Scale, 1.0F)
-                    }
-                    Dim hostSocketGlobal As Transform_Class = parentGlobal.ComposeTransforms(socketLocalAsTransform)
-                    hostMap(nmHost) = New MainForm.PublisherSocketInfo With {
-                        .Socket = cpHost,
-                        .HostSocketGlobalT = hostSocketGlobal,
-                        .HostParentGlobalT = parentGlobal,
-                        .ParentFoundInHostNif = parentFound
-                    }
-                    Dim nmHostL2 = nmHost, omNmHostL2 = omodPre.EditorID, pfL = parentFound
-                    Dim hsT = hostSocketGlobal.Translation
-                    Logger.LogLazy(Function() $"[PUBLISHER-SOCKET-INDEX] chunk='{omNmHostL2}' socket='{nmHostL2}' parent='{parentNm}' parentFoundInHostNif={pfL} hostSocketGlobal.T=({hsT.X:F3},{hsT.Y:F3},{hsT.Z:F3})")
-                Next
-            Catch exPre As Exception
-                Dim msgL = exPre.Message, omodNmL = omodPre.EditorID
-                Logger.LogLazy(Function() $"[SOCKETS-SRC3-CHUNK] EXCEPTION reading chunk '{omodNmL}': {msgL}")
-            End Try
-        Next
-
-        ' Recorre IncludedOmods (lista paralela IncludedOmodApIdx con el apIdx por emision). Cada OMOD con
-        ' ModelPath es un chunk a montar; los que no tienen aportan solo Properties, resueltas en bloque por
-        ' el applier al final.
-        ' Lookup del socket: el apEditorId es el EditorID del KYWD de AttachPoint (ap_Bot_ArmsTypeA1) y los
-        ' sockets del host se llaman P-<base> o P-<base>|<n>. Se saca el prefijo ap_Bot_ / ap_ y se prueba
-        ' primero la forma indexada, luego la simple. Las dos conviven en vanilla (TorsoHandy -> P-BotCore,
-        ' Arm_Right_Flamer -> P-ArmsTypeA1|1).
-        ' [HOST-SCOPED ORDINAL] hostChainMap[ordinal] = ordinal del padre inmediato. La identidad por ordinal
-        ' monotonico (en expand-time, antes de cualquier dedup) garantiza que el mismo OMOD reutilizado bajo
-        ' hosts distintos no colapse identidades. El ordinal 0 queda reservado al root del skeleton.
-        Dim hostChainMap As New Dictionary(Of Integer, Integer)
-        For hi = 0 To resolution.IncludedOmods.Count - 1
-            Dim omodHi = resolution.IncludedOmods(hi)
-            If omodHi Is Nothing Then Continue For
-            Dim ordHi As Integer = If(hi < resolution.IncludedOmodInstanceOrdinal.Count, resolution.IncludedOmodInstanceOrdinal(hi), 0)
-            Dim hostOrdHi As Integer = If(hi < resolution.IncludedOmodHostInstanceOrdinal.Count, resolution.IncludedOmodHostInstanceOrdinal(hi), 0)
-            If ordHi = 0 Then Continue For ' unslotted properties-only — no host concept
-
-            Dim existingHL As Integer = Nothing
-
-            If hostChainMap.TryGetValue(ordHi, existingHL) Then
-                Dim ordHiL = ordHi, newHL = hostOrdHi
-                Logger.LogLazy(Function() $"[HOSTCHAIN-OVERWRITE] ordinal={ordHiL} existing.host={existingHL} new.host={newHL} — bug de implementación: ordinal monotónico debería ser único")
-            End If
-            hostChainMap(ordHi) = hostOrdHi
-        Next
-
-        Dim chunkCount As Integer = 0
+                                           actorInstance As ObjectTemplateResolver.CombinationResolution)
+        Dim propia = If(String.Equals(formType, "NPC_", StringComparison.Ordinal), Nothing, resolution)
         For i = 0 To resolution.IncludedOmods.Count - 1
             Dim omod = resolution.IncludedOmods(i)
+            If omod Is Nothing OrElse String.IsNullOrEmpty(omod.ModelFileName) Then Continue For ' property-only OMODs
+            ' Note: vanilla rusty/variant OMODs (Bot_ArmLeftProtectronRusty1 etc.) have FormType=NONE while the originals have
+            ' FormType=NPC_. Filtering by FormType would drop the variants - they render in-game, so any FormType is accepted here.
             Dim apIdx = If(i < resolution.IncludedOmodApIdx.Count, resolution.IncludedOmodApIdx(i), CByte(0))
-            Dim ord As Integer = If(i < resolution.IncludedOmodInstanceOrdinal.Count, resolution.IncludedOmodInstanceOrdinal(i), 0)
-            Dim hostOrd As Integer = If(i < resolution.IncludedOmodHostInstanceOrdinal.Count, resolution.IncludedOmodHostInstanceOrdinal(i), 0)
-            Dim hostFid As UInteger = If(i < resolution.IncludedOmodHostFormID.Count, resolution.IncludedOmodHostFormID(i), 0UI)
-            Dim hostApIdx As Byte = If(i < resolution.IncludedOmodHostApIdx.Count, resolution.IncludedOmodHostApIdx(i), CByte(0))
-            If omod Is Nothing Then Continue For
-            If String.IsNullOrEmpty(omod.ModelFileName) Then Continue For ' property-only OMODs
-            ' Note: vanilla rusty/variant OMODs (Bot_ArmLeftProtectronRusty1 etc.) have
-            ' FormType=NONE while the originals have FormType=NPC_. Filtering by FormType
-            ' would drop the variants — they render in-game, so we accept any FormType here.
-
-            Dim apEditorId = _mountingResolver.ResolveAttachPointEditorId(omod.DataAttachPoint)
-            ' Host-scoped resolution: walk host chain por ORDINAL hasta caer en skeleton root.
-            ' Devuelve MainForm.PublisherSocketInfo (con HostSocketGlobalT precomputado) + matchedHostOrdinal —
-            ' el consumer no re-descubre el publisher después.
-            Dim resolvedInfo As MainForm.PublisherSocketInfo = Nothing
-            Dim matchedHostOrdResolved As Integer = 0
-            Dim matchedHostFid As UInteger = 0UI
-            Dim matchedHostAi As Byte = 0
-            Dim socket = _mountingResolver.ResolveMountSocketHostScoped(apEditorId, apIdx, hostOrd, publisherSockets, hostChainMap, resolution, skeletonSockets, resolvedInfo, matchedHostOrdResolved, matchedHostFid, matchedHostAi)
-
-            ' [SKELETON-FALLBACK-SOCKET] Resolución paralela contra skeletonSockets (SRC1+SRC2)
-            ' para Path B. El skeleton publica P-X con ParentBoneName usando nomenclatura
-            ' actor-skel (indexed: Arm1|0, Arm1|1, etc.), distinto al publisher chunk socket
-            ' que usa chunk-internal naming sin suffix. Path B (chunks sin C-X NiNode interno)
-            ' usa ESTE socket para que ResolveEffectiveWorld(parentBone) encuentre el bone
-            ' indexed correcto en actor.skel. Nothing si el skeleton no publica este socket
-            ' (raro — Path B caería al publisher socket como último recurso, loggeado).
-            ' Lookup: indexed (P-base|apIdx) primero, plain (P-base) fallback.
-            Dim skelFallbackSocket As BSConnectPointReader.ConnectPointInfo = Nothing
-            If Not String.IsNullOrEmpty(apEditorId) Then
-                Dim baseNm_fb = apEditorId
-                If baseNm_fb.StartsWith("ap_Bot_", StringComparison.OrdinalIgnoreCase) Then
-                    baseNm_fb = baseNm_fb.Substring("ap_Bot_".Length)
-                ElseIf baseNm_fb.StartsWith("ap_", StringComparison.OrdinalIgnoreCase) Then
-                    baseNm_fb = baseNm_fb.Substring("ap_".Length)
-                End If
-                Dim indexed_fb = $"P-{baseNm_fb}|{apIdx}"
-                Dim plain_fb = $"P-{baseNm_fb}"
-                If Not skeletonSockets.TryGetValue(indexed_fb, skelFallbackSocket) Then
-                    skeletonSockets.TryGetValue(plain_fb, skelFallbackSocket)
-                End If
-            End If
-
-            Dim apIdxLog = apIdx
-            Dim apEditorLog = apEditorId
-            Dim socketLocalForLog = socket
-            Dim ordLog = ord, hostOrdLog = hostOrd, matchedOrdLog = matchedHostOrdResolved
-            Dim hostFidLog = hostFid, hostApIdxLog = hostApIdx, matchedHostFidLog = matchedHostFid
-            Dim skelFbForLog = skelFallbackSocket
-            Logger.LogLazy(Function() $"[ROBOT-CHUNK] omod={omod.EditorID}({omod.FormID:X8}) ord={ordLog} apEditor='{apEditorLog}' apIdx={apIdxLog} host=(ord={hostOrdLog},0x{hostFidLog:X8},apIdx={hostApIdxLog}) matchedHost=(ord={matchedOrdLog},0x{matchedHostFidLog:X8}) → socket={If(socketLocalForLog Is Nothing, "NOT-FOUND", $"'{socketLocalForLog.Name}' onBone='{socketLocalForLog.ParentBoneName}'")} skelFallback={If(skelFbForLog Is Nothing, "NOT-FOUND", $"'{skelFbForLog.Name}' onBone='{skelFbForLog.ParentBoneName}'")}")
-
-            Dim dictKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(omod.ModelFileName)
             candidates.Add(New MainForm.MeshCandidate With {
-                .DictKey = dictKey,
+                .DictKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(omod.ModelFileName),
                 .SlotMask = 0UI,
                 .Priority = 0,
                 .Kind = MainForm.MeshCandidateKind.Attachment,
                 .SourceFormID = omod.FormID,
                 .ChunkOmodFormID = omod.FormID,
-                .AttachPointKywdEditorId = apEditorId,
                 .MountOwnerSlotMask = ownerSlotMask,
                 .MountApIdx = apIdx,
-                .MountSocket = socket,
-                .SkeletonFallbackSocket = skelFallbackSocket,
-                .ChunkInstanceOrdinal = ord,
-                .MountHostOmodFormID = hostFid,
-                .MountHostApIdx = hostApIdx,
-                .MountHostInstanceOrdinal = hostOrd,
-                .MatchedHostOmodFormID = matchedHostFid,
-                .MatchedHostApIdx = matchedHostAi,
-                .MatchedHostInstanceOrdinal = matchedHostOrdResolved,
-                .ResolvedHostSocketGlobalT = resolvedInfo?.HostSocketGlobalT,
-                .ResolvedHostParentGlobalT = resolvedInfo?.HostParentGlobalT,
-                .ParentFoundInMatchedHostNif = resolvedInfo IsNot Nothing AndAlso resolvedInfo.ParentFoundInHostNif,
-                .OmodResolution = resolution,
+                .OmodResolution = propia,
                 .OmodResolutionFormType = formType,
+                .ActorInstance = actorInstance,
                 .Order = order
             })
             order += 1
-            chunkCount += 1
         Next
-
-        ' [PRE-PASS A_HOST] La pre-pass que computa ChunkToActor por candidate corre más
-        ' tarde, en V2 setup, donde el SkeletonInstance (inst) está disponible para resolver
-        ' actor.parentBone.world en el path fallback (Path B). Ver PopulateRobotChunkChunkToActor
-        ' llamado en RegisterRobotMountSockets / antes del V2 shape loop. Aquí solo persistimos
-        ' las estructuras necesarias en renderData para que la pre-pass las pueda consumir.
-
     End Sub
 
     Private Sub CollectHeadPartCandidates(headPartFormIDs As IEnumerable(Of UInteger),
@@ -1376,6 +1197,8 @@ Friend NotInheritable Class NpcMeshCollector
         ''' attach a IGUAL prioridad: el entrante gana sólo si el OCUPANTE tiene esta lista no vacía.</summary>
         Public TieneSwapDePiel As Boolean
         Public Priority As Integer
+        ''' <summary>The skin texture (TXST) a worn ARMA writes in the slots it takes; 0 = none (MeshCandidate.PielQueEscribe).</summary>
+        Public Piel As UInteger
     End Structure
 
     ''' <summary>⭐ LA ley del estado del slot occluder, que el resolver <c>Fallout4.exe 0x14035E3B0</c> lee
@@ -1442,6 +1265,10 @@ Friend NotInheritable Class NpcMeshCollector
         Public ReadOnly ParentEsArmo(31) As Boolean
         ''' <summary>El ARMA dueña trae NAM2 con FLST no vacía (el desempate a igual prioridad).</summary>
         Public ReadOnly TieneSwapDePiel(31) As Boolean
+        ''' <summary>The skin texture (TXST) the last GARMENT that took the slot with one wrote there (Skyrim SE entry+0x28, 0x140218DBF..C8; Fallout 4 entry+0x28 = biped+0x38, 0x140359B28..2D: only a non-null
+        ''' one is written). An eviction does not clear it (Skyrim SE 0x14021837B..84 clears the item, the ARMA and the model), so a garment without its own inherits it; 0 = none wrote: the actor's
+        ''' skin, which the attach puts first. Read by the SkinTint shapes of the model that hangs from the slot (Skyrim SE 0x14021EEBE..F10, Fallout 4 0x140360E74..EDC).</summary>
+        Public ReadOnly PielDePrenda(31) As UInteger
     End Class
 
     ''' <summary>⭐ LA sede de la tabla de dueños por biped-slot. Reproduce los DOS loops del writer del
@@ -1525,7 +1352,13 @@ Friend NotInheritable Class NpcMeshCollector
                 ' desalojara a la primera.
                 If a.ArmaId <> 0UI AndAlso t.ArmaId(b) = a.ArmaId Then Continue For
                 If t.ParentEsArmo(b) AndAlso a.ArmoId <> 0UI AndAlso t.ArmoId(b) = a.ArmoId Then Continue For
-                If t.ParentEsArmo(b) Then
+                Dim desalojaElModelo = t.ParentEsArmo(b)
+#If DEBUG Then
+                ' NpcModelMaterialGate [ot-ranura] (the skin under the power armor frame, pre-S7 paso 7e): the eviction of the whole model
+                ' without the occupant's parent type (0x1403598F4..FE), the reading of re_pa_npc.md §A.5 that re\paso7e\re_piel_marco.md refutes
+                If NpcGateMutant.Activo("desalojo-sin-tipo") Then desalojaElModelo = True
+#End If
+                If desalojaElModelo Then
                     ' Desaloja el MODELO entero del ocupante, en los 32 slots y sin mirar prioridad.
                     Dim victima As UInteger = t.ArmaId(b)
                     For k As Integer = 0 To 31
@@ -1580,24 +1413,15 @@ Friend NotInheritable Class NpcMeshCollector
                 Else
                     chequeaMayor = (Not t.ParentEsArmo(b)) OrElse armoYaPuesto
                 End If
-                Dim gana As Boolean
-                If t.Dueno(b) Is Nothing Then
-                    gana = True
-                ElseIf a.ArmaId <> 0UI AndAlso t.ArmaId(b) = a.ArmaId Then
-                    gana = True                                   ' 0x140359A6A cmp rcx,r13 / je
-                ElseIf chequeaMayor AndAlso t.Prio(b) > a.Priority Then
-                    gana = False                                  ' 0x140359A54 ja
-                ElseIf t.Prio(b) <> a.Priority Then
-                    gana = True                                   ' 0x140359A7A jne
-                Else
-                    gana = t.TieneSwapDePiel(b)                   ' 0x140359A85 je
-                End If
-                If Not gana Then Continue For
+                ' pre-S7 paso 7e (P-RANURA): the slot's rule, its one seat (0x140359A20..85 / 0x140218D44..83)
+                If Not ArmoAddonLaw.GanaLaRanura(t.Dueno(b) IsNot Nothing, a.ArmaId <> 0UI AndAlso t.ArmaId(b) = a.ArmaId, chequeaMayor,
+                                                 t.Prio(b), a.Priority, t.TieneSwapDePiel(b)) Then Continue For
                 t.Dueno(b) = a.Key
                 t.ArmaId(b) = a.ArmaId
                 t.ArmoId(b) = a.ArmoId
                 t.Prio(b) = a.Priority
                 t.TieneSwapDePiel(b) = a.TieneSwapDePiel
+                If a.Piel <> 0UI Then t.PielDePrenda(b) = a.Piel
                 If esSse Then
                     ' SSE: parent por SLOT, sin memoria. 0x140218D9D pregunta por ESTE slot y de ahí sale
                     ' 0x140218DAC (ARMO) o 0x140218DA6 (ARMA). Dos slots compartidos ⇒ los DOS parent=ARMO.
@@ -1678,6 +1502,19 @@ Friend NotInheritable Class NpcMeshCollector
         If tabla Is Nothing OrElse armaId = 0UI Then Return -1
         For b As Integer = 0 To 31
             If tabla.Dueno(b) IsNot Nothing AndAlso tabla.ArmaId(b) = armaId AndAlso tabla.ParentEsArmo(b) Then Return b
+        Next
+        Return -1
+    End Function
+
+    ''' <summary>pre-S7 paso 7e (rev7e-01): the slot of an ARMO's INSTANCE on one of its ARMA - the entry of <paramref name="tabla"/> whose
+    ''' ARMA is <paramref name="armaId"/> with <paramref name="armoId"/> as parent, -1 when none. Fallout 4's writer writes the parent and
+    ''' the instance together, once per pass, in the first slot the ARMA wins that the ARMO declares (0x140359A90..B15); a later pass of the
+    ''' same ARMA under another ARMO takes the entry back and rewrites both (0x140359A6A), and the entry's pieces are the instance's that
+    ''' wrote it (0x14035A6C2 -&gt; 0x14035F550). EntradaQueCargaElModelo asks the other question - whose model loads, by the ARMA alone.</summary>
+    Friend Shared Function EntradaDeLaInstancia(tabla As DuenosDeSlot, armoId As UInteger, armaId As UInteger) As Integer
+        If tabla Is Nothing OrElse armaId = 0UI Then Return -1
+        For b As Integer = 0 To 31
+            If tabla.Dueno(b) IsNot Nothing AndAlso tabla.ArmaId(b) = armaId AndAlso tabla.ArmoId(b) = armoId AndAlso tabla.ParentEsArmo(b) Then Return b
         Next
         Return -1
     End Function
@@ -1772,7 +1609,8 @@ Friend NotInheritable Class NpcMeshCollector
     Private Function SelectWinningCandidates(candidates As List(Of MainForm.MeshCandidate),
                                              faceCullMask As UInteger, hairMask As UInteger,
                                              facialHairMask As UInteger,
-                                             hairBitB As UInteger, hairBitB1 As UInteger) As List(Of MainForm.MeshCandidate)
+                                             hairBitB As UInteger, hairBitB1 As UInteger,
+                                             ByRef tablaDelAttach As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
         Dim selected As New List(Of MainForm.MeshCandidate)
 
         ' HDPT type=7 Meatcaps used to be filtered here. Now they pass through to the render
@@ -1817,8 +1655,8 @@ Friend NotInheritable Class NpcMeshCollector
         ' outfit que pierde el torso pero conserva sus guantes), lo que diverge del juego Y de la pestaña
         ' Create. Por eso se agrupan por ARMO dueño, se resuelve con la UNIÓN de slots del grupo y su Order
         ' más temprano, y recién después se expande el grupo ganador de vuelta a sus ARMA.
-        ' Un candidate sin ARMO dueño es su propio grupo unitario. El dedup de slots dentro de un ARMO ya
-        ' corrió antes, así que acá ninguna ARMA compite con sus hermanas.
+        ' Un candidate sin ARMO dueño es su propio grupo unitario. Las ARMA hermanas de un ARMO van todas en su grupo (HermanasQueSeEmiten): acá
+        ' ninguna ARMA compite con sus hermanas; las decide el writer sobre el attach entero (duenosDelTorneo, más abajo, y el render).
         Dim armoGroups As New List(Of List(Of MainForm.MeshCandidate))
         Dim groupByArmo As New Dictionary(Of UInteger, List(Of MainForm.MeshCandidate))
         For Each c In slottedCandidates
@@ -1864,13 +1702,10 @@ Friend NotInheritable Class NpcMeshCollector
         Dim armasDelTorneo As New HashSet(Of Object)
         Dim MeterAdjunto As Action(Of MainForm.MeshCandidate) =
             Sub(c As MainForm.MeshCandidate)
-                If c Is Nothing OrElse Not EsAdjuntoDeBiped(c.Kind) Then Exit Sub
-                If c.ArmaOwnSlotMask = 0UI OrElse c.ArmorAddonFormID = 0UI Then Exit Sub
+                Dim a = AdjuntoDe(c)
+                If Not a.HasValue Then Exit Sub
                 If Not armasDelTorneo.Add(IdentidadDeAdjunto(c, c.SourceFormID, c.ArmorAddonFormID)) Then Exit Sub
-                adjuntosDelTorneo.Add(New AdjuntoDeBiped With {
-                    .Key = c.DictKey, .ArmaId = c.ArmorAddonFormID, .ArmoId = c.SourceFormID,
-                    .ArmaOwnSlots = c.ArmaOwnSlotMask, .ArmoOwnSlots = c.ArmoOwnSlotMask,
-                    .TieneSwapDePiel = c.ArmaTieneSwapDePielMasculina, .Priority = c.Priority})
+                adjuntosDelTorneo.Add(a.Value)
             End Sub
         ' ⛔ LA PIEL PRIMERO, igual que el render y que el motor: el driver adjunta el ARMO de piel en
         ' 0x140506371 (FO4) / 0x1403C5452 (SSE) ANTES del loop de ítems. Sin ella la tabla del collect y
@@ -1884,6 +1719,11 @@ Friend NotInheritable Class NpcMeshCollector
             Next
         Next
         Dim duenosDelTorneo = TablaDeDuenosPorSlot(adjuntosDelTorneo, Config_App.Current.Game)
+        tablaDelAttach = duenosDelTorneo
+        ' pre-S7 paso 7e (rev7e-01): the instance's slot of every attached ARMA and the ARMO's further piece passes, from THIS table - the
+        ' whole attach, before any NIF loads; the passes go into the slotless pass below, as the collector's first set
+        InstanciasDelAttach(skinCandidates.Concat(slotResolution.Winners.SelectMany(Function(it) DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))).ToList(),
+                            duenosDelTorneo, visibleCandidates)
         ' WORN MASK DEL MOTOR — OR del BOD2 de los ARMO EQUIPADOS, y NADA de la ARMA. Verificado byte-level
         ' en el Fallout4.exe instalado: `0x14051F530` recorre la lista de ítems equipados del actor 3D
         ' (`[actor3D+0xF8]`, count `+0x68` / data `+0x58`, stride 0x10), saltea LIGH/WEAP/AMMO y por cada uno
@@ -2339,90 +2179,6 @@ Friend NotInheritable Class NpcMeshCollector
         Return MainForm.ShapeRenderCategory.Other
     End Function
 
-    ''' <summary>Resuelve el selector de AddonIndex de una ARMO multi-addon: devuelve el INDX a forzar, o
-    ''' Nothing = "cargar todos los addons compatibles", que es el default del motor.
-    ''' <para>El motor carga TODAS las ARMA del array Models filtradas por raza/genero; la unica forma de
-    ''' seleccionar una es la OMOD AddonIndex Property disparada por una combinacion OBTS cuyas keywords
-    ''' matcheen el contexto (LVLI.LLKC). Eso distingue el ARMO que empaqueta un set multi-pieza sin keywords
-    ''' (torso + guantes, se cargan los dos) del Combat Torso, donde la keyword Heavy fuerza INDX=2.</para>
-    ''' <para>BaseAddonIndex (FNAM) NO se usa como filtro: es el default al que apunta el ARMO si nadie lo
-    ''' modifica, pero el motor sigue cargando los demas addons salvo override. Ver 23-armor-arma-sculpt.</para></summary>
-    Private Function ResolveEffectiveAddonIndex(armo As Canon.ArmoFO4, ctxKeywords As List(Of UInteger)) As Integer?
-        ' OBTS combinations override sólo cuando hay keyword match con el contexto.
-        If ctxKeywords Is Nothing OrElse ctxKeywords.Count = 0 OrElse armo Is Nothing Then
-            Return Nothing
-        End If
-
-        Dim effectiveIdx As Integer = -1
-        ' El bucle declara la interfaz de FORMA, no la clase generada: los nombres de las listas de
-        ' adentro llevan sufijo en la clase (Keywords2, Properties2) y sin sufijo en la interfaz.
-        For Each combo As Canon.IBloque_Combinations In armo.Combinations
-            If combo.Keywords Is Nothing OrElse combo.Keywords.Count = 0 Then Continue For
-            Dim matches = False
-            For Each kw In combo.Keywords
-                If ctxKeywords.Contains(kw.Keyword) Then
-                    matches = True
-                    Exit For
-                End If
-            Next
-            If Not matches Then Continue For
-
-            ' Layer 1: la OBTS combination misma puede dictar el AddonIndex via su s16
-            ' "Parent Combination Index". -1 = "no override desde la
-            ' OBTS, dejar que un OMOD include lo decida". ≥0 = la combination fija el AddonIndex.
-            If combo.ObjectModTemplateItemParentCombinationIndex >= 0 Then
-                effectiveIdx = combo.ObjectModTemplateItemParentCombinationIndex
-            End If
-
-            ' Layer 2: cada OMOD include dentro de la combination puede sobrescribir via su
-            ' AddonIndex Property. FunctionType=0 SET (overwrite),
-            ' FunctionType=2 ADD (add to running value) — medido: 59 casos SET + 10 casos ADD en el dump
-            ' vanilla confirman que ambos existen. Walk ops en orden de declaración del OMOD.
-            For Each inc In combo.Includes
-                Dim omodRec = _ctx.PluginManager.GetRecord(inc.IncludeMod)
-                If omodRec Is Nothing OrElse omodRec.Header.Signature <> "OMOD" Then Continue For
-                Dim omod = Canon.CanonRecords.Omod(omodRec, _ctx.PluginManager)
-                If omod Is Nothing Then Continue For
-                For Each addonOp In AddonIndexOpsDe(omod)
-                    Dim opLabel = If(addonOp.IsSet, "SET", "ADD")
-                    Dim oldIdx = effectiveIdx
-                    If addonOp.IsSet Then
-                        effectiveIdx = addonOp.Value
-                    Else
-                        ' ADD over a still-uninitialized index treats the running base as 0
-                        ' (engine convention: ADD without prior SET = absolute value).
-                        effectiveIdx = If(effectiveIdx >= 0, effectiveIdx, 0) + addonOp.Value
-                    End If
-                Next
-            Next
-        Next
-
-        If effectiveIdx >= 0 Then Return effectiveIdx
-        Return Nothing
-    End Function
-
-    ''' <summary>Reimplementacion local de OMOD_Data.GetAddonIndexOps del parser viejo: junta todos los
-    ''' ops de la Property de indice 7 (AddonIndex), en orden de declaracion, para que el caller los
-    ''' pliegue via SET (pisa)/ADD (acumula). AddonIndex viaja siempre en la rama Int de la union
-    ''' Value1 — dato de esquema, no una suposicion — asi que alcanza con esa
-    ''' rama; una Property de indice 7 con otro ValueType es un record que no cumple el esquema y se
-    ''' descarta en vez de adivinar de que rama leer.</summary>
-    Private Function AddonIndexOpsDe(omod As Canon.IOmod) As List(Of (Value As Integer, IsSet As Boolean))
-        Const AddonIndexProperty As UShort = 7US
-        Const ValueTypeInt As Byte = 0 ' Canon.CanonRecords.Omod: Property\Value Type = Int.
-        Dim ops As New List(Of (Integer, Boolean))
-        For Each prop In omod.Properties
-            If prop.[Property] <> AddonIndexProperty Then Continue For
-            If prop.PropertyValueType <> ValueTypeInt Then Continue For
-            ' Reinterpretar los 4 bytes crudos como Int32 (no convertir el VALOR): AddonIndex puede
-            ' ser negativo y el patron de bits tiene que sobrevivir intacto, igual que hacia el
-            ' parser viejo yendo y viniendo por un Single.
-            Dim asInt = BitConverter.ToInt32(BitConverter.GetBytes(prop.PropertyValue1Int), 0)
-            ops.Add((asInt, prop.PropertyFunctionType = 0))
-        Next
-        Return ops
-    End Function
-
     ''' <summary>⭐ UNA sede para lo que la tabla de dueños lee de una shape de piel o de worn item: la
     ''' identidad (ARMA, ARMO), las dos máscaras, la prioridad DNAM gender-resuelta —en SSE desempata quién
     ''' POSEE un slot compartido— y el NAM2. La llaman la carga normal (LoadNifShapes) y el camino rápido de
@@ -2440,9 +2196,7 @@ Friend NotInheritable Class NpcMeshCollector
         result.ShapePriority(shape) = candidate.Priority
     End Sub
 
-    Private Sub LoadNifShapes(candidate As MainForm.MeshCandidate, state As MainForm.NPCVisualState, loadedNifs As Dictionary(Of String, Nifcontent_Class_Manolo), result As MainForm.PreviewResolutionResult,
-                              Optional sculptToApply As List(Of ARMA_BoneScaleDelta) = Nothing,
-                              Optional sculptSourceFormID As UInteger = 0)
+    Private Sub LoadNifShapes(candidate As MainForm.MeshCandidate, state As MainForm.NPCVisualState, result As MainForm.PreviewResolutionResult)
         Dim dictKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(candidate.DictKey)
         If dictKey = "" Then Return
 
@@ -2458,15 +2212,12 @@ Friend NotInheritable Class NpcMeshCollector
             nif.Load_Manolo(bytes)
             ' S5 X16: the preview's notice lists the shapes the loader leaves out of every loaded NIF, also one that gives no shape.
             result.SourceNifs.Add(nif)
-            Dim trackChunkNif = candidate.ChunkOmodFormID <> 0UI
-            Dim trackCandidateNif = trackChunkNif OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy
-            If trackChunkNif Then
-                ' Keep one representative parsed NIF per DictKey only for chunk-mount consumers.
-                loadedNifs(dictKey) = nif
-            End If
-            If trackCandidateNif Then
-                ' Track the candidate↔NIF link only for paths that need the exact instance
-                ' downstream (chunk mounting / pipboy synthetic skin).
+            ' The candidate<->NIF link (the exact instance) for the paths that need it downstream: an Object Template piece and the worn
+            ' ARMA model its ARMO's pieces hang on (pre-S7 paso 4: the actor's tree, NpcMountingResolver.ColgarPorElArbolDelActor; that
+            ' model can have no geometry, as the power armor's ArmorPA*.nif), and the Pip-Boy's synthetic skin.
+            Dim modeloConPiezas = candidate.Kind <> MainForm.MeshCandidateKind.Attachment AndAlso candidate.ArmorAddonFormID <> 0UI AndAlso
+                                  candidate.OmodResolution IsNot Nothing AndAlso candidate.OmodResolution.IncludedOmods.Any(Function(o) o IsNot Nothing AndAlso Not String.IsNullOrEmpty(o.ModelFileName))
+            If candidate.ChunkOmodFormID <> 0UI OrElse modeloConPiezas OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy Then
                 result.CandidateNif(candidate) = nif
             End If
 
@@ -2521,7 +2272,7 @@ Friend NotInheritable Class NpcMeshCollector
                         Dim shp = sh.NifShape
                         Dim sir = If(shp IsNot Nothing, shp.SkinInstanceRef, Nothing)
                         If sir IsNot Nothing AndAlso sir.Index >= 0 Then
-                            Dim dism = TryCast(nif.Blocks(sir.Index), NiflySharp.Blocks.BSDismemberSkinInstance)
+                            Dim dism = TryCast(nif.GetBlock(sir), NiflySharp.Blocks.BSDismemberSkinInstance)   ' a link to no block of the file: no skin
                             If dism IsNot Nothing AndAlso dism.Partitions IsNot Nothing Then
                                 For Each p In dism.Partitions
                                     ' Ley del plegado: BipedSlots.FoldPartitionBodyPart (una sola sede).
@@ -2550,27 +2301,9 @@ Friend NotInheritable Class NpcMeshCollector
                 shapes = kept
             End If
 
-            ' Multi-instance bone rename: chunks robot mounteados en P-X|<apIdx> traen
-            ' bone references al set |0 nativo del NIF. Cuando MountApIdx > 0, hay que
-            ' redirigir los bone references al set |<apIdx> del skeleton del actor (los 3
-            ' sets |0/|1/|2 ya existen en el skeleton — verificado en log [SKEL-PRE]).
-            ' Mutamos NiNode.Name.String solo de los bones referenciados por los shapes,
-            ' sin tocar el resto del NIF. Reescritura quirúrgica per-instancia.
-            If candidate.ChunkOmodFormID <> 0UI AndAlso candidate.MountApIdx > 0 Then
-                RenameShapeBoneIndices(shapes, candidate.MountApIdx)
-                ' Los sub-sockets que esta chunk NIF expone también necesitan rename del ParentBoneName,
-                ' sino sub-chunks se anclan al bone |0 equivocado.
-                RenameSubSocketParentBones(nif, candidate.MountApIdx)
-            End If
-
-            ' Los shapes skinned a bones del ACTOR (PackBase brahmin: Pelvis/Spine; brazos Mr Handy) NO
-            ' necesitan el MountSocket — cabalgan los bones del actor que YA están posicionados. Los bones
-            ' PRIVADOS del chunk (lag bones, etc.) los coloca InjectChunkBonesIntoLiveSkeleton (regla:
-            ' A=actorWorld(huesoCompartido)×bind; privados en A×inv(bind) — ver memoria
-            ' 24-robots-huesos-inyectados; brahmin validado sin regresión).
-            ' Por eso NO se aplica el socket a los bind transforms de estos shapes: aplicarlo a shapes
-            ' que cabalgan el actor DISTORSIONA (verificado: invertir el orden tampoco lo arregla).
-            ' NO re-habilitar. (Pendiente: validar visualmente Mr Handy/Codsworth multi-instancia.)
+            ' pre-S7 F1-H0 / paso 4: an Object Template piece keeps its file's names; the actor's tree renames its clone as the engine
+            ' (FO4 0x141870570 -> 0x14186F170: every node, not only the skin's) and hands the skin its nodes
+            ' (NpcMountingResolver.ColgarPorElArbolDelActor).
 
             If logEnabled Then
                 Dim candFidLog = candidate.SourceFormID
@@ -2701,26 +2434,10 @@ Friend NotInheritable Class NpcMeshCollector
                 Next
             End If
 
-            ' Convert the externally-determined sculpt-to-apply (per the slot-based rule
-            ' computed in ResolvePreviewVariant) to a Dict(boneName -> Vec3). This is NOT the
-            ' candidate's own ArmaBoneScaleDeltas — it's whatever sculpt SOURCE applies to this
-            ' candidate's shapes (could be a slot-33 BODY underarmor's SCLP, a [U] piece's SCLP
-            ' if the shape covers the matching [A] slot, or Nothing if rule says no scaling).
-            Dim armaSculptDict As Dictionary(Of String, System.Numerics.Vector3) = Nothing
-            If sculptToApply IsNot Nothing AndAlso sculptToApply.Count > 0 Then
-                armaSculptDict = New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase)
-                For Each bd In sculptToApply
-                    armaSculptDict(bd.BoneName) = New System.Numerics.Vector3(bd.DeltaX, bd.DeltaY, bd.DeltaZ)
-                Next
-            End If
-
             ' Compute render category once per candidate (igual para todos sus shapes).
             Dim category As MainForm.ShapeRenderCategory = ClassifyShapeCategory(candidate)
 
             ' Track shape -> dict key for TRI lookup, plus explicit HDPT TRI paths if present.
-            ' Also: shape -> sculpt source FormID + shape -> sculpt deltas (for per-skeleton sculpt).
-            ' ShapeArmaFormID is the FormID of the SCULPT SOURCE (not the candidate's own ARMA),
-            ' so that shapes from different candidates pointing to the same source share a skeleton.
             ' One occlusion group id per candidate (LoadNifShapes runs once per candidate): all of this
             ' candidate's shapes share it so an item never occludes its own segments. See ShapeSlotGroup.
             Dim occGroupId As Integer = result.OcclusionGroupSeq
@@ -2729,7 +2446,6 @@ Friend NotInheritable Class NpcMeshCollector
                 result.MeshDictKeys(shape) = dictKey
                 ' Camino head-bake: el `_faceBones` NO se dibuja, viaja como insumo por shape.
                 If candidate.FaceBonesDictKey <> "" Then result.ShapeFaceBonesKeys(shape) = candidate.FaceBonesDictKey
-                result.ShapeArmaFormID(shape) = sculptSourceFormID
                 result.ShapeCategory(shape) = category
                 result.ShapeKind(shape) = candidate.Kind
                 result.ShapeOccludedByHeadwear(shape) = candidate.IsOccludedByHeadwear
@@ -2775,9 +2491,6 @@ Friend NotInheritable Class NpcMeshCollector
                 If candidate.Hide Then
                     result.ShapeMeatcap(shape) = MainForm.MeatcapClassification.Confirmed
                 End If
-                If armaSculptDict IsNot Nothing Then
-                    result.ShapeArmaSculpt(shape) = armaSculptDict
-                End If
                 If candidate.Kind = MainForm.MeshCandidateKind.HeadPart Then
                     If Not String.IsNullOrEmpty(candidate.ChargenMorphTriPath) Then
                         result.ShapeChargenTriPaths(shape) = candidate.ChargenMorphTriPath
@@ -2790,161 +2503,6 @@ Friend NotInheritable Class NpcMeshCollector
                     End If
                 End If
             Next
-
-            ' DIAG: dump shape properties for chunk candidates (multi-instance debug).
-            ' We want to verify what bone names the shape ACTUALLY references and if there's
-            ' any anchor/transform info we're not consuming. Goal: figure out if the shape
-            ' carries '|N' suffix already, or if engine adds it via something else.
-            If logEnabled AndAlso candidate.ChunkOmodFormID <> 0UI Then
-                Dim cFid = candidate.ChunkOmodFormID
-                Dim apIdx = candidate.MountApIdx
-                Dim sock = candidate.MountSocket
-                Dim sockDesc As String
-                If sock IsNot Nothing Then
-                    Dim qx = sock.Rotation.X, qy = sock.Rotation.Y, qz = sock.Rotation.Z, qw = sock.Rotation.W
-                    sockDesc = $"name='{sock.Name}' parentBone='{sock.ParentBoneName}' T=({sock.Translation.X:F2},{sock.Translation.Y:F2},{sock.Translation.Z:F2}) Quat(x,y,z,w)=({qx:F4},{qy:F4},{qz:F4},{qw:F4}) S={sock.Scale:F3}"
-                Else
-                    sockDesc = "Nothing"
-                End If
-                Dim rootNode = nif.GetRootNode()
-                Dim rootDesc As String
-                Dim rootIsIdentity As Boolean = False
-                If rootNode IsNot Nothing Then
-                    Dim r = rootNode.Rotation
-                    Dim rt = rootNode.Translation
-                    Dim rs = rootNode.Scale
-                    Const eps As Single = 0.0001F
-                    rootIsIdentity = (Math.Abs(rt.X) < eps AndAlso Math.Abs(rt.Y) < eps AndAlso Math.Abs(rt.Z) < eps AndAlso
-                                      Math.Abs(rs - 1.0F) < eps AndAlso
-                                      Math.Abs(r.M11 - 1.0F) < eps AndAlso Math.Abs(r.M12) < eps AndAlso Math.Abs(r.M13) < eps AndAlso
-                                      Math.Abs(r.M21) < eps AndAlso Math.Abs(r.M22 - 1.0F) < eps AndAlso Math.Abs(r.M23) < eps AndAlso
-                                      Math.Abs(r.M31) < eps AndAlso Math.Abs(r.M32) < eps AndAlso Math.Abs(r.M33 - 1.0F) < eps)
-                    Dim idTag = If(rootIsIdentity, "IDENTITY", "NON-IDENTITY")
-                    rootDesc = $"name='{rootNode.Name?.String}' {idTag} T=({rt.X:F4},{rt.Y:F4},{rt.Z:F4}) S={rs:F4} R=[{r.M11:F4},{r.M12:F4},{r.M13:F4} | {r.M21:F4},{r.M22:F4},{r.M23:F4} | {r.M31:F4},{r.M32:F4},{r.M33:F4}]"
-                Else
-                    rootDesc = "Nothing"
-                End If
-                Logger.LogLazy(Function() $"[CHUNK-PROP] omod=0x{cFid:X8} apIdx={apIdx} socket={sockDesc}")
-                Logger.LogLazy(Function() $"[CHUNK-PROP]   nif.root: {rootDesc}")
-
-                ' [DIAG-ROOT] NIF root global = walk hacia arriba desde root (es solo root.local).
-                ' Para chunks con root NON-IDENTITY este es exactamente el transform que el render
-                ' está IGNORANDO (SkinningHelper:151-156 fuerza GlobalTransform=Identity para skinned).
-                If rootNode IsNot Nothing Then
-                    Try
-                        Dim rootGlobal = Transform_Class.GetGlobalTransform(rootNode, nif)
-                        Dim rg = rootGlobal.Rotation
-                        Dim rgt = rootGlobal.Translation
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif.root.computedGlobal: T=({rgt.X:F4},{rgt.Y:F4},{rgt.Z:F4}) S={rootGlobal.Scale:F4} R=[{rg.M11:F4},{rg.M12:F4},{rg.M13:F4} | {rg.M21:F4},{rg.M22:F4},{rg.M23:F4} | {rg.M31:F4},{rg.M32:F4},{rg.M33:F4}]")
-                    Catch ex As Exception
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif.root.computedGlobal EXCEPTION: {ex.Message}")
-                    End Try
-                End If
-
-                ' DIAG sub-sockets/children: dump BSConnectPoint::Parents (sub-sockets que el chunk
-                ' EXPONE para que otro chunk se monte encima — ej. HandLeftProtectronClaw expone
-                ' P-ModHandLeftProtectronArmor donde se mountea el armor) y BSConnectPoint::Children
-                ' (lo que el chunk consume — el "C-X" que matchea contra algún P-X del host o de
-                ' otro chunk previo). Sin estos datos el lookup AP→socket por strings es ciego.
-                Try
-                    Dim subSockets = BSConnectPointReader.ReadParents(nif)
-                    If subSockets IsNot Nothing AndAlso subSockets.Count > 0 Then
-                        Dim subSocketNames = String.Join(", ", subSockets.Select(Function(s) $"'{s.Name}'(parent='{s.ParentBoneName}')"))
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif EXPOSES sub-sockets({subSockets.Count}): [{subSocketNames}]")
-                    Else
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif EXPOSES sub-sockets(0)")
-                    End If
-                Catch
-                End Try
-                Try
-                    Dim children = BSConnectPointReader.ReadChildrenNames(nif)
-                    If children IsNot Nothing AndAlso children.Count > 0 Then
-                        Dim childList = String.Join(", ", children.Select(Function(c) $"'{c}'"))
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif CONSUMES children({children.Count}): [{childList}]")
-                    Else
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]   nif CONSUMES children(0)")
-                    End If
-                Catch
-                End Try
-
-                For Each shape In shapes
-                    Dim sh = shape
-                    Dim shapeName = sh.ShapeName
-                    Dim niShape = sh.NifShape
-                    Dim niShapeT = "<no-transform>"
-                    Dim ts = TryCast(niShape, NiflySharp.Blocks.NiAVObject)
-                    If ts IsNot Nothing Then
-                        Dim r = ts.Rotation
-                        niShapeT = $"T=({ts.Translation.X:F2},{ts.Translation.Y:F2},{ts.Translation.Z:F2}) S={ts.Scale:F3} R=[{r.M11:F3},{r.M12:F3},{r.M13:F3} | {r.M21:F3},{r.M22:F3},{r.M23:F3} | {r.M31:F3},{r.M32:F3},{r.M33:F3}]"
-                    End If
-
-                    ' [DIAG-CHAIN] Cadena del shape NiAVObject hacia el root, con cada local.
-                    ' Aporta info sobre intermedios entre shape y root (no son raros — Bethesda
-                    ' a veces mete NiNodes wrapper con offsets). El render skinned actualmente
-                    ' compone esta cadena y la fuerza a Identity (SkinningHelper:151-156).
-                    Try
-                        Dim curNode = TryCast(niShape, NiflySharp.Blocks.NiAVObject)
-                        Dim depth As Integer = 0
-                        While curNode IsNot Nothing
-                            Dim cn = curNode
-                            Dim cName = If(cn.Name?.String, "<null>")
-                            Dim cT = cn.Translation
-                            Dim cR = cn.Rotation
-                            Dim cS = cn.Scale
-                            Dim isRoot = (rootNode IsNot Nothing AndAlso ReferenceEquals(cn, rootNode))
-                            Dim d = depth, isRootCap = isRoot, cNameCap = cName, cTcap = cT, cRcap = cR, cScap = cS
-                            Const eps As Single = 0.0001F
-                            Dim cIsId = (Math.Abs(cT.X) < eps AndAlso Math.Abs(cT.Y) < eps AndAlso Math.Abs(cT.Z) < eps AndAlso
-                                         Math.Abs(cS - 1.0F) < eps AndAlso
-                                         Math.Abs(cR.M11 - 1.0F) < eps AndAlso Math.Abs(cR.M12) < eps AndAlso Math.Abs(cR.M13) < eps AndAlso
-                                         Math.Abs(cR.M21) < eps AndAlso Math.Abs(cR.M22 - 1.0F) < eps AndAlso Math.Abs(cR.M23) < eps AndAlso
-                                         Math.Abs(cR.M31) < eps AndAlso Math.Abs(cR.M32) < eps AndAlso Math.Abs(cR.M33 - 1.0F) < eps)
-                            Dim cIdTag = If(cIsId, "ID", "NON-ID")
-                            Logger.LogLazy(Function() $"[CHUNK-PROP]     shape-chain[{d}] '{cNameCap}'{If(isRootCap, " (ROOT)", "")} {cIdTag} T=({cTcap.X:F4},{cTcap.Y:F4},{cTcap.Z:F4}) S={cScap:F4} R=[{cRcap.M11:F4},{cRcap.M12:F4},{cRcap.M13:F4}|{cRcap.M21:F4},{cRcap.M22:F4},{cRcap.M23:F4}|{cRcap.M31:F4},{cRcap.M32:F4},{cRcap.M33:F4}]")
-                            If isRoot Then Exit While
-                            curNode = TryCast(nif.GetParentNode(curNode), NiflySharp.Blocks.NiAVObject)
-                            depth += 1
-                            If depth > 20 Then Exit While
-                        End While
-                    Catch ex As Exception
-                        Logger.LogLazy(Function() $"[CHUNK-PROP]     shape-chain EXCEPTION: {ex.Message}")
-                    End Try
-
-                    Dim boneNames As New List(Of String)
-                    If sh.ShapeBones IsNot Nothing Then
-                        For Each bn In sh.ShapeBones
-                            Dim niN = TryCast(bn, NiflySharp.Blocks.NiNode)
-                            boneNames.Add(If(niN?.Name?.String, "<null>"))
-                        Next
-                    End If
-                    Dim boneNamesStr = String.Join(", ", boneNames)
-
-                    Dim firstBindStr = "<no-bind>"
-                    If sh.ShapeBoneTransforms IsNot Nothing AndAlso sh.ShapeBoneTransforms.Count > 0 Then
-                        Dim firstBind = sh.ShapeBoneTransforms(0)
-                        Dim fr = firstBind.Rotation
-                        firstBindStr = $"T=({firstBind.Translation.X:F2},{firstBind.Translation.Y:F2},{firstBind.Translation.Z:F2}) S={firstBind.Scale:F3} R=[{fr.M11:F3},{fr.M12:F3},{fr.M13:F3} | {fr.M21:F3},{fr.M22:F3},{fr.M23:F3} | {fr.M31:F3},{fr.M32:F3},{fr.M33:F3}]"
-                    End If
-
-                    Logger.LogLazy(Function() $"[CHUNK-PROP]   shape='{shapeName}' niShape:{niShapeT}")
-                    Logger.LogLazy(Function() $"[CHUNK-PROP]     ShapeBones({boneNames.Count})=[{boneNamesStr}]")
-                    Logger.LogLazy(Function() $"[CHUNK-PROP]     firstBind={firstBindStr}")
-
-                    ' All bind transforms — para multi-instance shape igual, podemos comparar
-                    ' bind matrices a ver si difieren entre instancias (no deberían si vienen
-                    ' del mismo NIF, pero confirmamos contra evidencia).
-                    If sh.ShapeBoneTransforms IsNot Nothing Then
-                        For i = 0 To sh.ShapeBoneTransforms.Count - 1
-                            Dim bind = sh.ShapeBoneTransforms(i)
-                            Dim boneNameLog = If(i < boneNames.Count, boneNames(i), $"<idx{i}>")
-                            Dim br = bind.Rotation
-                            Dim idxLog = i
-                            Dim btDescLog = $"T=({bind.Translation.X:F2},{bind.Translation.Y:F2},{bind.Translation.Z:F2}) S={bind.Scale:F3} R=[{br.M11:F3},{br.M12:F3},{br.M13:F3}|{br.M21:F3},{br.M22:F3},{br.M23:F3}|{br.M31:F3},{br.M32:F3},{br.M33:F3}]"
-                            Logger.LogLazy(Function() $"[CHUNK-PROP]     bind[{idxLog}] bone='{boneNameLog}' {btDescLog}")
-                        Next
-                    End If
-                Next
-            End If
 
             result.Shapes.AddRange(shapes)
             For Each sh In shapes
@@ -2962,64 +2520,6 @@ Friend NotInheritable Class NpcMeshCollector
             Dim m = ex.GetType().Name & ": " & ex.Message
             Logger.LogLazy(Function() $"[MESH-COLLECT] el candidato '{nm}' quedó SIN shapes por una excepción: {m}")
         End Try
-    End Sub
-
-    ''' <summary>Reescribe el sufijo |N de los bone names referenciados por los shapes,
-    ''' redirigiendo del set |0 nativo al set |&lt;apIdx&gt; del skeleton. Aplicado per-instancia
-    ''' antes del render para que el skinning resuelva contra los bones correctos del actor.
-    '''
-    ''' Reescritura quirúrgica: solo NiNode.Name.String de bones presentes en ShapeBones.
-    ''' No toca el resto del NIF (extra data, anim controllers, etc.). El NIF está clonado
-    ''' por candidate (LoadNifShapes parsea fresh), así que mutar nombres no afecta otras
-    ''' instancias del mismo path.</summary>
-    Private Sub RenameShapeBoneIndices(shapes As IEnumerable(Of IRenderableShape), apIdx As Byte)
-        If shapes Is Nothing OrElse apIdx = 0 Then Return
-        Dim newSuffix = "|" & apIdx.ToString()
-        For Each shape In shapes
-            If shape Is Nothing OrElse shape.ShapeBones Is Nothing Then Continue For
-            For Each bn In shape.ShapeBones
-                Dim niNode = TryCast(bn, NiflySharp.Blocks.NiNode)
-                If niNode Is Nothing OrElse niNode.Name Is Nothing Then Continue For
-                Dim s = niNode.Name.String
-                If String.IsNullOrEmpty(s) Then Continue For
-                If s.EndsWith("|0", StringComparison.Ordinal) Then
-                    Dim renamed = String.Concat(s.AsSpan(0, s.Length - 2), newSuffix)
-                    niNode.Name.String = renamed
-                    Dim sLog = s
-                    Dim renamedLog = renamed
-                    Logger.LogLazy(Function() $"[BONE-RENAME] '{sLog}' → '{renamedLog}'")
-                End If
-            Next
-        Next
-    End Sub
-
-    ''' <summary>Cuando un chunk multi-instance (MountApIdx > 0) tiene sus shape bones renombrados
-    ''' de `Bone|0` a `Bone|N`, los sub-sockets BSConnectPoint::Parents que esa chunk NIF expone
-    ''' siguen apuntando a `Bone|0` en su `ParentBoneName` literal — esto hace que sub-chunks que
-    ''' se mounten sobre el chunk parent terminen anclados al bone |0 en vez del |N correcto.
-    ''' Remap el ParentBoneName de cada sub-socket en la misma sufijo |N que los shape bones.</summary>
-    Private Sub RenameSubSocketParentBones(nif As Nifcontent_Class_Manolo, apIdx As Byte)
-        If nif Is Nothing OrElse apIdx = 0 Then Return
-        Dim root = nif.GetRootNode()
-        If root Is Nothing OrElse root.ExtraDataList Is Nothing Then Return
-        Dim newSuffix = "|" & apIdx.ToString()
-        For Each ref In root.ExtraDataList.References
-            Dim block = nif.Blocks(ref.Index)
-            Dim parents = TryCast(block, NiflySharp.Blocks.BSConnectPoint_Parents)
-            If parents Is Nothing OrElse parents.ConnectPoints Is Nothing Then Continue For
-            For Each cp In parents.ConnectPoints
-                If cp.Parent Is Nothing Then Continue For
-                Dim s = cp.Parent.Content
-                If String.IsNullOrEmpty(s) Then Continue For
-                If s.EndsWith("|0", StringComparison.Ordinal) Then
-                    Dim renamed = String.Concat(s.AsSpan(0, s.Length - 2), newSuffix)
-                    cp.Parent.Content = renamed
-                    Dim sLog = s, renamedLog = renamed
-                    Dim socketLog = If(cp.Name?.Content, "<unnamed>")
-                    Logger.LogLazy(Function() $"[SUBSOCKET-RENAME] socket='{socketLog}' ParentBone '{sLog}' → '{renamedLog}'")
-                End If
-            Next
-        Next
     End Sub
 
 End Class

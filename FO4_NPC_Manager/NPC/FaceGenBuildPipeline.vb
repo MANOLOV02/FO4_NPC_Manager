@@ -3,200 +3,367 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 Imports NiflySharp
 Imports NiflySharp.Blocks
 Imports OpenTK.Mathematics
+Imports System.Runtime.Intrinsics
 
-''' <summary>Orquestador del bake offline de FaceGen. Compone los MISMOS bloques que usa el render en runtime
-''' (NpcRecordOverlay, FaceSkeletonResolver, FaceBonePoseBuilder, MorphEngine, SkinBakeMath, las regiones
-''' faciales de la raza) sin necesitar contexto GL ni NpcRenderHost. Su salida son los "world vertices"
-''' (v_world) por shape: las posiciones que un vertice ocuparia si el render lo hubiera producido desde el mesh
-''' <c>_facebones</c>.
-''' <para>Matematica del bake por shape: cargar el mesh <c>_facebones</c>; aplicar los morphs de vertice del TRI
-''' de chargen en espacio NIF-local; cargar skeletons frescos de cuerpo y cara y armar la pose FMRS desde los
-''' FaceMorphs del NPC mas el JSON de regiones de la raza; skinnear cada vertice con los huesos ya posados.</para>
-''' <para>Con el v_world en mano, el caller (FaceGenBuilder) camina la jerarquia de huesos de cara para
-''' redistribuir pesos a los ancestros de la paleta ORIG y calcula <c>v_baked = inv(Mtot_orig) x v_world</c> para
-''' escribirlo al .nif con particion de skin solo de cuerpo.</para></summary>
+''' <summary>Orquestador del bake offline de FaceGen de Fallout 4, COMO EL CREATION KIT (pre-S7 paso 12, F1-5; decisiones del usuario del
+''' 2-dic C2 «Como el CK, trazandolo» y P4-b «float32 como el CK»; RE <c>C:\RE-Tooling\docs\pre_s7_s7\re\paso12\re_paso12.md</c>). Compone
+''' los MISMOS bloques que usa el render en runtime (NpcRecordOverlay, FaceSkeletonResolver, FaceBonePoseBuilder, MorphEngine, las regiones
+''' faciales de la raza) sin contexto GL ni NpcRenderHost.
+''' <para>El bake del CK (<c>0x140AB3E80</c>) por forma: el modelo A es el <c>_faceBones</c> con los morphs de chargen y la pose FMRS; el
+''' exportador <c>0x140AA8B40</c> aparea cada geometria del modelo B (el NIF plano) con la del A por dato y cantidad de vertices y llama a
+''' <c>ApplyCustomizationRemap</c> <c>0x142B7E7F0</c>, que arma UNA paleta, la del origen (<c>0x142B7E854</c> -&gt; <c>0x142B81F90</c>), y
+''' por vertice mezcla la posicion de origen con el registro de skin del origen y la paleta, y la devuelve con el registro del remap y la
+''' MISMA paleta, invertida (<see cref="CkBakeVertex.VerticeDelHorneado"/>). Sede de la paleta y del vertice: <see cref="CkBakeVertex"/>.</para></summary>
 Public Module FaceGenBuildPipeline
 
-    ''' <summary>Per-shape result of <see cref="ComputeWorldVerticesForShape"/>.</summary>
-    Public Class WorldVertResult
-        ''' <summary>v_world per vertex in render-pipeline coords (post-FMRS, post-chargen-morph).</summary>
-        Public Property WorldVertices As Vector3d()
-        ''' <summary>Skin instance with FMRS pose applied — the same one used to compute v_world.
-        ''' Caller uses this for parent-walk + ancestor lookup when redistributing weights to ORIG palette.</summary>
-        Public Property FaceSkel As SkeletonInstance
-        ''' <summary>Body skel (no pose) — fallback for bones not in face skel (HEAD, Neck_skin, ...).</summary>
-        Public Property BodySkel As SkeletonInstance
-        ''' <summary>Body skel con SÓLO la pose de body-weight (sin FMRS), o Nothing si esta shape no
-        ''' lleva body-weight. Es el bind del lado DESTINO: el CK aplica el mismo array de escalas en
-        ''' las dos pasadas, así que el inverso tiene que usar la paleta escalada.</summary>
-        Public Property BwBindSkel As SkeletonInstance
+    ''' <summary>El modelo A del bake del CK listo para la paleta: el <c>_faceBones</c> con los morphs de chargen aplicados (in place) y los
+    ''' esqueletos de cara y de cuerpo con la raiz de la referencia del CK (su Load3D, CK <c>0x140D7BF50</c>: la altura del NPC en la escala
+    ''' de la raiz, <see cref="BakeState.EscalaDelActor"/>) y la pose FMRS en su capa Morph. El peso del cuerpo NO va a los esqueletos: entra por el arreglo de
+    ''' escala de la skin (<see cref="BoneScaleArray.Construir"/>) en la paleta.</summary>
+    Private NotInheritable Class ModeloDeOrigen
+        Public FaceSkel As SkeletonInstance
+        Public BodySkel As SkeletonInstance
+        ''' <summary>pre-S7 paso 12f: the nodes of the scene (by name, without case, as the CK's lookup) the cloth instancing leaves in memory the
+        ''' CK does not define, with the reason (<see cref="CrearLaTelaEnLaEscena"/>); a bone of the palette that is one of them or hangs from
+        ''' one is not baked (<see cref="TelaNoDefinida"/>).</summary>
+        Public NodosNoDefinidos As Dictionary(Of String, String)
+        ''' <summary>pre-S7 paso 12g (rev12-09): not Nothing when nothing of the scene of model A is defined (a parent index of a cloth
+        ''' hkaSkeleton outside [-1, n)): no shape of the NPC is baked.</summary>
+        Public EscenaNoDefinida As String
     End Class
 
-    ''' <summary>Compute v_world for a shape from its `_facebones` source NIF, with the
-    ''' overlay-applied NPC's FMRS pose + chargen morphs applied. Mutates
-    ''' <paramref name="facebonesShape"/>'s vertex array in place when chargen morphs apply
-    ''' (this is fine because the shape is a freshly-loaded clone from disk, owned by this
-    ''' pipeline run). Returns Nothing if any required input is missing.</summary>
-    Public Function ComputeWorldVerticesForShape(state As BakeState,
-                                                  facebonesNif As Nifcontent_Class_Manolo,
-                                                  facebonesShape As INiShape,
-                                                  chargenTriPath As String,
-                                                  Optional raceMorphTriPath As String = Nothing,
-                                                  Optional srcNif As Nifcontent_Class_Manolo = Nothing) As WorldVertResult
-        If state Is Nothing OrElse facebonesShape Is Nothing OrElse facebonesNif Is Nothing Then Return Nothing
-
-        ' 1) Apply chargen TRI morphs to the facebones shape's vertex array (in place; the
-        ' caller passes a freshly-loaded NIF that nobody else reads).
+    ''' <summary>Arma el <see cref="ModeloDeOrigen"/> de una forma: aplica al <c>_faceBones</c> los morphs de chargen (in place: el NIF es un
+    ''' clon fresco de este bake), carga los esqueletos de cara y de cuerpo y les aplica la pose FMRS. Muta <paramref name="facebonesShape"/>.</summary>
+    Private Function PrepararModeloDeOrigen(state As BakeState,
+                                            facebonesNif As Nifcontent_Class_Manolo,
+                                            facebonesShape As INiShape,
+                                            chargenTriPath As String,
+                                            raceMorphTriPath As String) As ModeloDeOrigen
+        ' 1) Los morphs de chargen del TRI sobre el arreglo de vertices del `_faceBones` (in place). Para una forma de Fallout 4 de media
+        ' precision NiflySharp guarda la posicion como half (BSTriShape.SetVertexPositions: (Half), redondeo al par), que es lo que el CK lee en
+        ' el remap (0x142B7E8E0..912) y lo que escribe su morph de cara (0x140ECDC50 -> 0x1424C8FB0 -> 0x140FA1810, XMConvertFloatToHalfStream).
         ApplyChargenMorphsInPlace(facebonesNif, facebonesShape, chargenTriPath, raceMorphTriPath, state)
 
-        ' 2) Build face + body skel. FMRS va a la capa MorphDeltaTransform (igual que el render en
-        ' vivo); el bake lee GetGlobalTransform, que compone todas las capas.
-        ' Al bodySkel se le aplica la MISMA pose que al faceSkel: ApplyBoneMorphPose sólo escribe
-        ' entradas cuya key existe en el diccionario destino, así que en bodySkel esto fija el morph
-        ' del hueso literal "Neck" (las entradas "skin_*" son no-op) — igual que el render.
+        ' 2) Esqueletos de cara y de cuerpo. FMRS va a la capa MorphDeltaTransform (igual que el render en vivo); el bake lee
+        ' GetGlobalTransform, que compone todas las capas. Al bodySkel se le aplica la MISMA pose que al faceSkel: ApplyBoneMorphPose solo
+        ' escribe entradas cuya key existe en el diccionario destino, asi que en bodySkel esto fija el morph del hueso literal "Neck" (las
+        ' entradas "skin_*" son no-op) — igual que el render.
         Dim faceSkel = LoadFaceSkeleton(state)
         Dim bodySkel = LoadBodySkeleton(state)
+        ' pre-S7 paso 12c (unidad 4 de F1-5; re\paso12c\re_paso12c.md): la escena del modelo A es la de una referencia del CK. Su Load3D
+        ' (CK 0x140D7BF50) sobrescribe el local de la raiz del 3D (el nodo raiz del archivo del esqueleto) con la posicion de la referencia
+        ' (CK 0x140D7C7BC..7DE: 0, referencia nueva), la rotacion de sus angulos (CK 0x140D7C7E9..85A -> CK 0x140D7FB40 -> CK 0x14248EF30: la
+        ' identidad exacta con angulos 0) y |GetScale| (CK 0x140D7C864..877; GetScale CK 0x140D72380 = 1,0 x la altura del NPC CK 0x140A9A2A0, la
+        ' ley de ActorHeightLaw.Factor): RaizDelActor por PonerLaRaizDelActorEnEscena y la altura en la capa Morph de la raiz (ActorHeightLaw.Pose),
+        ' como la vista (NpcMorphPoseResolver.BuildMergedNpcPose), junto con la pose FMRS.
+        For Each sk In {faceSkel, bodySkel}
+            If sk Is Nothing OrElse Not sk.HasSkeleton Then Continue For
+            sk.PonerLaRaizDelActorEnEscena()
+            sk.ApplyBoneMorphPose(PoseMath.MergePoses(ActorHeightLaw.Pose(state.EscalaDelActor, sk.NombreDeLaRaiz), state.FmrsPose))
+        Next
 
-        ' 2b) Body-weight (MWGT + MRSV) — el CK SÍ lo hornea, en las shapes que NO traen
-        ' CustomizationRemapNewBonesData. Ver 40-bake-leyes-fo4:
-        ' el exportador vuelve a llamar al constructor del array per-hueso del skin instance
-        ' (CreationKit.exe 0x140A92960) con los mapas en NULL para las shapes que sí la traen, y
-        ' eso deja sus escalas en identidad. Medido sobre 16.438 shapes del corpus: los que pasan
-        ' de 0,05 contra la referencia del CK bajan de 324 a 3.
-        Dim bwPose As Poses_class = Nothing
-        If bodySkel IsNot Nothing AndAlso bodySkel.HasSkeleton AndAlso
-           Not ShapeHasCustomizationNewBones(facebonesNif, facebonesShape) Then
-            bwPose = BuildBakeBodyWeightPose(state, bodySkel)
-        End If
+        ' 3) pre-S7 paso 12e: los huesos de cloth de la escena del modelo A (re\paso12d\cloth\re_cloth_modelo_a.md, re\paso12e\cloth\re_cloth_12e.md).
+        ' AttachHead CK 0x140EDA450 instancia la tela del pelo (CK 0x140EDA5E2 -> CK 0x1420E8DA0 -> CK 0x1420E39C0 -> CK 0x1420E9790 -> CK
+        ' 0x1420E9EA0) ANTES de colgar el nodo de cara de la raiz del 3D (CK 0x140EDA692): la escena que ve es el esqueleto de CARA solo, y los
+        ' nodos que crea son los que despues encuentra el GET por nombre del bake (CK 0x142B7E540, vt[0x180] CK 0x142B7E686). Una sola tela por
+        ' NPC (BakeState.TelaDelModeloA); se crea en el esqueleto de cara de cada forma (un SkeletonInstance nuevo por forma).
+        Dim noDefinidos As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+        Dim escenaNoDefinida As String = Nothing
+        If faceSkel IsNot Nothing AndAlso faceSkel.HasSkeleton Then CrearLaTelaEnLaEscena(faceSkel, state.TelaDelModeloA, noDefinidos, escenaNoDefinida)
 
-        ' El source lleva FMRS + body-weight mergeados: ApplyBoneMorphPose REEMPLAZA toda la capa
-        ' morph, así que aplicarlas por separado perdería la primera.
-        Dim srcPose As Poses_class = state.FmrsPose
-        If bwPose IsNot Nothing Then
-            srcPose = If(srcPose Is Nothing, bwPose, PoseMath.MergePoses(srcPose, bwPose))
-        End If
-        If srcPose IsNot Nothing Then
-            If faceSkel IsNot Nothing AndAlso faceSkel.HasSkeleton Then faceSkel.ApplyBoneMorphPose(srcPose)
-            If bodySkel IsNot Nothing AndAlso bodySkel.HasSkeleton Then bodySkel.ApplyBoneMorphPose(srcPose)
-        End If
-
-        ' 2c) Huesos de cloth (pelo con BSClothExtraData) — inyectados ANTES de skinear, no después.
-        ' El inverso ya los inyectaba (ver BakeShape), pero el forward corría PRIMERO y resolvía esos
-        ' huesos por el fallback crudo del NIF (BuildPoseResolver nivel 3) ⇒ las dos mitades del bake
-        ' usaban un bind DISTINTO para el mismo hueso. MEDIDO con Tools/BakeAsymmetryProbe sobre la Data
-        ' de FO4: de 271 NIFs `_faceBones` de head parts, 14 traen cloth y 3 referencian huesos ausentes
-        ' de skeleton.nif ∪ skeleton_faceBones.nif — FemaleHair05/FemaleHair30 (Ponytail_C_Cloth01..04)
-        ' y FemaleHair32 (SideTail_BN_A/B_001..004).
-        ' El bind sale de srcNif (el NIF PLANO), la MISMA fuente que usa el inverso, así que el lado
-        ' destino queda bit-idéntico y sólo cambia el forward. La lista de huesos a inyectar la manda la
-        ' shape que se está skineando acá (la `_faceBones`), no la plana.
-        If srcNif IsNot Nothing AndAlso bodySkel IsNot Nothing AndAlso bodySkel.HasSkeleton Then
-            Try
-                Dim clothSkel = SkeletonClothOverlayHelper_Class.ParseClothSkeleton(srcNif)
-                If clothSkel IsNot Nothing Then
-                    Dim fbnsWrap As New NifRenderableShape(facebonesNif, facebonesShape, 0)
-                    SkeletonClothOverlayHelper_Class.InjectMissingBonesIntoLiveSkeleton(fbnsWrap, bodySkel, clothSkel)
-                End If
-            Catch ex As Exception
-            End Try
-        End If
-
-        ' 3) Esqueleto para el lado DESTINO (el inverso del bake). Lleva SÓLO el body-weight, sin
-        ' FMRS: el CK aplica el mismo array de escalas en las dos pasadas (PASS 1 = rig _faceBones,
-        ' PASS 2 = rig plano), así que la escala tiene que estar en las DOS paletas.
-        ' Medido: meterla en un solo lado es PEOR que no meterla (Wfat max 0,5352 → 0,8153 sólo
-        ' en source, contra 0,0039 en ambas). BuildBindResolver usa OriginalGetGlobalTransform, que
-        ' por diseño excluye la capa morph, de ahí este segundo esqueleto.
-        Dim bwBindSkel As SkeletonInstance = Nothing
-        If bwPose IsNot Nothing Then
-            bwBindSkel = LoadBodySkeleton(state)
-            If bwBindSkel IsNot Nothing AndAlso bwBindSkel.HasSkeleton Then
-                bwBindSkel.ApplyBoneMorphPose(bwPose)
-            Else
-                bwBindSkel = Nothing
-            End If
-        End If
-
-        ' ⛔ EL BAKE NO LLEVA FÍSICA. `GetGlobalTransform` compone también la capa
-        ' `PhysicsDeltaTransform`, así que un esqueleto que ya hubiera simulado en el previewer
-        ' metería el último frame de tela en un bake que TIENE que ser determinista y byte-idéntico
-        ' (regla RENDER == BAKE: el render puede tener física, el bake no puede depender del reloj).
-        ' Limpiar acá es barato y hace que la garantía no dependa de en qué orden usó la app el
-        ' esqueleto. Si algún día el bake DEBE llevar física, es una decisión del usuario, no un
-        ' efecto colateral de haber dejado la capa puesta.
+        ' ⛔ EL BAKE NO LLEVA FÍSICA. `GetGlobalTransform` compone también la capa `PhysicsDeltaTransform`, así que un esqueleto que ya
+        ' hubiera simulado en el previewer metería el último frame de tela en un bake que TIENE que ser determinista y byte-idéntico (regla
+        ' RENDER == BAKE: el render puede tener física, el bake no puede depender del reloj). Si algún día el bake DEBE llevar física, es una
+        ' decisión del usuario, no un efecto colateral de haber dejado la capa puesta.
         faceSkel?.ResetPhysics()
         bodySkel?.ResetPhysics()
-        bwBindSkel?.ResetPhysics()
+        Return New ModeloDeOrigen With {.FaceSkel = faceSkel, .BodySkel = bodySkel, .NodosNoDefinidos = noDefinidos, .EscenaNoDefinida = escenaNoDefinida}
+    End Function
 
-        ' 4) Skin shape with poseT resolved from faceSkel ∪ bodySkel ∪ shape-internal fallback.
-        Dim resolver = BuildPoseResolver(faceSkel, bodySkel, facebonesNif)
-        Dim vWorld = SkinBakeMath.SkinShapeWorldVerticesWithPose(facebonesShape, facebonesNif, resolver)
+    ''' <summary>pre-S7 paso 12e: the hair of the scene of model A - the first head part of type 3 of the bake's list, in its order (AttachHead
+    ''' CK <c>0x140EDA450</c> walks the head part list of CK <c>0x140A988E0</c>, CK <c>0x140EDA549</c>, and takes the ones of type 3,
+    ''' <c>[hp+0x94] == 3</c> CK <c>0x140EDA5A0</c>; type 3 is a unique type of that list, CK <c>0x1409B5250</c>, so the list has at most one:
+    ''' re_cloth_12e.md §1). The raw type of the record, not the effective type of the app's sub-parts. Nothing = no hair.</summary>
+    Public Function PeloDelModeloA(cadenaDeHeadParts As IEnumerable(Of HeadPartResolver.HdptChainEntry)) As Canon.IHdpt
+        If cadenaDeHeadParts Is Nothing Then Return Nothing
+        For Each e In cadenaDeHeadParts
+            If e?.Hdpt IsNot Nothing AndAlso e.Hdpt.TipoDeParte() = 3 Then Return e.Hdpt
+        Next
+        Return Nothing
+    End Function
 
-        Return New WorldVertResult With {
-            .WorldVertices = vWorld,
-            .FaceSkel = faceSkel,
-            .BodySkel = bodySkel,
-            .BwBindSkel = bwBindSkel
+    ''' <summary>The <see cref="ConjuntoDeTela"/> of <paramref name="sk"/> for the hclClothData <paramref name="nombreDeLaTela"/> with its USED
+    ''' transforms; Nothing when the hkaSkeleton has no bones, parents or referencePose for all of them.</summary>
+    Private Function ConjuntoDe(nombreDeLaTela As String, sk As Havok.Canon.Objects.HkObj_HkaSkeleton, usados As HashSet(Of Integer)) As ConjuntoDeTela
+        If sk Is Nothing OrElse sk.Bones Is Nothing OrElse sk.ParentIndices Is Nothing OrElse sk.ReferencePose Is Nothing Then Return Nothing
+        Dim n = sk.Bones.Count
+        If sk.ParentIndices.Count < n OrElse sk.ReferencePose.Count < n Then Return Nothing
+        Return New ConjuntoDeTela With {
+            .NombreDeLaTela = nombreDeLaTela,
+            .Nombres = sk.Bones.Select(Function(b) b?.Name).ToArray(),
+            .Padres = sk.ParentIndices.Take(n).ToArray(),
+            .Referencia = sk.ReferencePose.Take(n).ToList(),
+            .Usados = Enumerable.Range(0, n).Select(Function(i) usados.Contains(i)).ToArray()
         }
     End Function
 
-    ''' <summary>True si el shape del `_faceBones.nif` trae `CustomizationRemapNewBonesData`. Esas
-    ''' shapes (cara, neck gore, barbas, MaleHeadRear…) necesitan que el CK les inyecte un hueso que
-    ''' su rig no declara — típicamente "Neck" — y esa inyección reconstruye el array de escalas
-    ''' per-hueso del skin instance desde cero, con lo que el body-weight se pierde. NO es un filtro
-    ''' deliberado: es efecto colateral de la inyección. Medido: separación 13/13 en los shapes con
-    ''' señal, incluida la anomalía Male/FemaleHeadRear (mismo tipo de HDPT, comportamiento opuesto).</summary>
-    Private Function ShapeHasCustomizationNewBones(nif As Nifcontent_Class_Manolo, shape As INiShape) As Boolean
-        If nif Is Nothing OrElse shape Is Nothing Then Return False
+    ''' <summary>Reads the cloth of <paramref name="pelo"/> as the CK loads it in the face node of model A (re_cloth_12e.md §2): the NIF is
+    ''' <c>MODL</c> without its last 4 characters + <c>"_faceBones.nif"</c> (InitItem of the HDPT CK <c>0x1409B4F7D..FAF</c> -&gt; CK <c>0x140A94420</c>;
+    ''' loaded by CK <c>0x140ED8EEF</c>), else the <c>MODL</c> (CK <c>0x140ED901D..76</c>); the hair's 3D is a clone of the FIRST direct child of
+    ''' the root of the BSTriShape family (CK <c>0x140ECB51A..595</c>, CK <c>0x140ECABD0</c>), to which CK <c>0x140ED914E..91A1</c> adds the root's
+    ''' extra data «CED»; CK <c>0x1420E8E09</c> takes the FIRST «CED» of the clone's list (CK <c>0x142497600</c> -&gt; CK <c>0x142495BD0</c>: every
+    ''' BSClothExtraData is named «CED» in memory, CK <c>0x1420E3550</c> / <c>0x1420E360C</c>). Nothing = the CK creates no cloth.</summary>
+    Private Function LeerTelaDelModeloA(pelo As Canon.IHdpt) As TelaDelModeloA
+        If pelo Is Nothing OrElse String.IsNullOrEmpty(pelo.ModelFileName) Then Return Nothing     ' CK 0x140ED8F34..5E: no MODL, no 3D
+        Dim edid = If(pelo.EditorID, "")
+        Dim clave = MeshPathHelpers.NormalizeMeshKey(pelo.ModelFileName)
+        Dim bytes As Byte() = Nothing
+        If clave.Length >= 4 Then bytes = MeshPathHelpers.TryLoadMeshBytes(String.Concat(clave.AsSpan(0, clave.Length - 4), "_facebones.nif"))
+        If bytes Is Nothing Then bytes = MeshPathHelpers.TryLoadMeshBytes(clave)
+        If bytes Is Nothing Then Return Nothing
+        Dim nif As New Nifcontent_Class_Manolo()
+        Try
+            nif.Load_Manolo(bytes)
+        Catch ex As Exception
+            Dim m = ex.Message
+            Logger.LogLazy(Function() $"[FACEGEN-CK] hair '{edid}': its NIF did not load ({m}) - no cloth in the scene of model A")
+            Return Nothing
+        End Try
+        Dim raiz = TryCast(nif.GetRootNode(), NiNode)
+        If raiz Is Nothing OrElse raiz.Children Is Nothing Then Return Nothing
+        Dim forma As BSTriShape = Nothing
+        ' pre-S7 paso 15 ([ln-owner], rv-78; decision del usuario del 17-dic): the root's children array the CK walks is the one its NiStream
+        ' link leaves - the CK links like the game (re\paso15\re_paso15.md §1: NiNode::LinkObject CK 0x142498760 = Fallout4.exe 0x1416BE1A0
+        ' instruction for instruction, SetAt CK vt+0x218 / 0x142499590, SetParent CK 0x1424BE710, DetachChild CK 0x1424990C0, RemoveAt CK
+        ' 0x14249B9B0: a child a later node lists is a null slot here), so the children of the engine's link (NifLinkLaw), in slot order
+        For Each c In NifLinkLaw.EngineChildren(nif, NifLinkLaw.Link(nif), raiz)
+            forma = TryCast(c, BSTriShape)
+            If forma IsNot Nothing Then Exit For
+        Next
+        If forma Is Nothing Then Return Nothing
+        Dim ced = If(PrimeraTela(nif, forma), PrimeraTela(nif, raiz))
+        If ced Is Nothing Then Return Nothing
+
+        Dim graph As HkxObjectGraph_Class
+        Try
+            graph = HkxObjectGraphParser_Class.BuildGraph(HkxPackfileParser_Class.Parse(ced))
+        Catch ex As Exception
+            Dim m = ex.Message
+            Logger.LogLazy(Function() $"[FACEGEN-CK] hair '{edid}': its BSClothExtraData did not parse ({m}) - no cloth in the scene of model A")
+            Return Nothing
+        End Try
+        ' The load of the CED (CK 0x1420E2DE0) reads the FIRST LEVEL variants of the packfile's hkRootLevelContainer by exact class name, in
+        ' their order (hkRootLevelContainer::findObjectByType CK 0x141CD9BB0): the «hclClothData» ones to the array [ced+0x18] in order (CK
+        ' 0x1420E2E70..F3D) and the «hkaSkeleton» ones to the scatter table of [ced+0x38] keyed by the object's address (CK 0x1420E2F43..3019
+        ' -> CK 0x1420E6400; re_cloth_12e.md §4).
+        Dim contenedor = Havok.Canon.Objects.HkObj_HkRootLevelContainer.Read(graph, graph.GetRootObject())
+        If contenedor?.NamedVariants Is Nothing Then Return Nothing
+        Dim variantes = contenedor.NamedVariants.Where(Function(v) v?.Variant IsNot Nothing).ToList()
+        Dim datosDeTela = variantes.Where(Function(v) String.Equals(v.ClassName, Havok.Canon.Objects.HkObj_HclClothData.NombreDeClase, StringComparison.Ordinal)).
+                                    Select(Function(v) Havok.Canon.Objects.HkObj_HclClothData.Read(graph, v.Variant)).ToList()
+        ' pre-S7 paso 12i (rev12-13): the table keyed by the OBJECT each variant points to (its place in the packfile's data, which the load turns
+        ' into the pointer the CK hashes), two variants to the same object = one entry, the first (CkTelaDelModeloA.TablaDeEsqueletos)
+        Dim esqueletos = CkTelaDelModeloA.TablaDeEsqueletos(
+            variantes.Where(Function(v) String.Equals(v.ClassName, Havok.Canon.Objects.HkObj_HkaSkeleton.NombreDeClase, StringComparison.Ordinal)).
+                      Select(Function(v) (Objeto:=v.Variant.RelativeOffset, Esqueleto:=Havok.Canon.Objects.HkObj_HkaSkeleton.Read(graph, v.Variant)))).
+            Where(Function(e) e.Esqueleto IsNot Nothing).ToList()
+        Dim tela As New TelaDelModeloA()
+        For Each cd In datosDeTela
+            If cd Is Nothing Then Continue For
+            ' The USED transforms: every hclSimpleMeshBoneDeformOperator of the hclClothData, whatever transform set it writes (CK
+            ' 0x1420E9928..9B0: the operators [cd+0x48] / [cd+0x50] of type [op+0x18] = 0x11, which the constructor of that class writes, CK
+            ' 0x14214D977; its array [op+0x28], 4 bytes per entry, index = the u16 boneOffset >> 6, CK 0x1420E9961..994).
+            Dim usados As New HashSet(Of Integer)
+            For Each op In If(cd.Operators, New List(Of Havok.Canon.Objects.HkObj_HclOperator)())
+                If op?.Source Is Nothing OrElse Not String.Equals(op.Source.ClassName, Havok.Canon.Objects.HkObj_HclSimpleMeshBoneDeformOperator.NombreDeClase, StringComparison.Ordinal) Then Continue For
+                Dim smb = Havok.Canon.Objects.HkObj_HclSimpleMeshBoneDeformOperator.Read(graph, op.Source)
+                If smb?.TriangleBonePairs Is Nothing Then Continue For
+                For Each par In smb.TriangleBonePairs
+                    If par IsNot Nothing Then usados.Add((par.BoneOffset And &HFFFF) >> 6)
+                Next
+            Next
+            For Each def In If(cd.TransformSetDefinitions, New List(Of Havok.Canon.Objects.HkObj_HclTransformSetDefinition)())
+                ' The hkaSkeleton of the definition over the table (CkTelaDelModeloA.ConjuntoDeLaDefinicion: the prefix rule, CK
+                ' 0x1420E9806..8C4). The table's order is the CRC-32 of each skeleton object's ADDRESS (CK 0x142003570, re_cloth_12e.md §4),
+                ' which the file does not define: with one candidate it is that one; with two or more the set keeps every candidate with the
+                ' identity of its object and InstanciarLaTela runs every order of the table (rev12-09 / rev12-12; 0 cases: every CED of the
+                ' corpus brings one hkaSkeleton).
+                Dim nombreDeLaTela = If(cd.Name, "")
+                Dim cj = CkTelaDelModeloA.ConjuntoDeLaDefinicion(nombreDeLaTela, def?.Name, esqueletos, Function(sk) sk.Name,
+                                                                 Function(sk) ConjuntoDe(nombreDeLaTela, sk, usados))
+                If cj Is Nothing Then Continue For
+                If cj.Candidatos IsNot Nothing Then
+                    Dim dn = def.Name, nc = cj.Candidatos.Count
+                    Logger.LogLazy(Function() $"[FACEGEN-CK] hair '{edid}': {nc} hkaSkeletons match the transform set '{dn}' - the CK picks by memory address; the nodes that differ between its choices are undefined")
+                End If
+                tela.Conjuntos.Add(cj)
+            Next
+        Next
+        Return If(tela.Conjuntos.Count = 0, Nothing, tela)
+    End Function
+
+    ''' <summary>The first BSClothExtraData of the extra data list of <paramref name="objeto"/> (the GET by the name «CED», CK
+    ''' <c>0x142495BD0</c>: linear, the first one), as the bytes of its packfile; Nothing if it has none.</summary>
+    Private Function PrimeraTela(nif As Nifcontent_Class_Manolo, objeto As NiAVObject) As BSClothExtraData
+        If objeto?.ExtraDataList Is Nothing Then Return Nothing
+        For Each ref As NiRef In objeto.ExtraDataList.References
+            If ref Is Nothing OrElse ref.Index < 0 OrElse ref.Index >= nif.Blocks.Count Then Continue For
+            Dim ced = TryCast(nif.Blocks(ref.Index), BSClothExtraData)
+            If ced IsNot Nothing Then Return ced
+        Next
+        Return Nothing
+    End Function
+
+    ''' <summary>The instancing of the cloth of model A on the face skeleton (CK <c>0x1420E9EA0</c> for every transform set,
+    ''' re_cloth_modelo_a.md §1, re_cloth_12e.md §3): the ONE law is <see cref="CkTelaDelModeloA.InstanciarLaTela"/> (pre-S7 paso 12g, rev12-09),
+    ''' which gives the operations of the scene and what the CK does not define, computed from the file; this executes them on
+    ''' <paramref name="skel"/>: a created node (CK <c>0x142498B30</c>, <see cref="NodoNuevoDeLaTela"/>), AttachChild (<see cref="Colgar"/>) and
+    ''' the R and T the CK writes (the scale is not written: the node's stays). A created node that does not end up hanging from the root of the 3D
+    ''' is not found by the CK's lookup (CK <c>0x1425CDD70</c> walks from the root), so it leaves the skeleton's dictionary. The undefined names go
+    ''' to <paramref name="noDefinidos"/>; a parent index outside [-1, n) leaves the whole scene undefined (<paramref name="escenaNoDefinida"/>):
+    ''' the user's decision of 15-dec, the rule of rev12-04, no shape that reads them is baked.</summary>
+    Private Sub CrearLaTelaEnLaEscena(skel As SkeletonInstance, tela As TelaDelModeloA, noDefinidos As Dictionary(Of String, String), ByRef escenaNoDefinida As String)
+        If tela Is Nothing OrElse skel Is Nothing OrElse String.IsNullOrEmpty(skel.NombreDeLaRaiz) Then Return
+        Dim raiz As HierarchiBone_class = Nothing
+        If Not skel.SkeletonDictionary.TryGetValue(skel.NombreDeLaRaiz, raiz) OrElse raiz Is Nothing Then Return
+        Dim padreDe As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+        For Each kv In skel.SkeletonDictionary
+            If kv.Value IsNot Nothing AndAlso Not padreDe.ContainsKey(kv.Key) Then padreDe(kv.Key) = kv.Value.Parent?.BoneName
+        Next
+        Dim inst = CkTelaDelModeloA.InstanciarLaTela(tela, padreDe, skel.NombreDeLaRaiz)
+        For Each kv In inst.NombresNoDefinidos
+            noDefinidos(kv.Key) = kv.Value
+        Next
+        escenaNoDefinida = inst.EscenaNoDefinida
+        Dim nodos As New Dictionary(Of String, HierarchiBone_class)(StringComparer.Ordinal)
+        Dim nodo = Function(clave As String) As HierarchiBone_class
+                       Dim hb As HierarchiBone_class = Nothing
+                       If clave Is Nothing Then Return Nothing
+                       If nodos.TryGetValue(clave, hb) Then Return hb
+                       If clave.StartsWith("s:", StringComparison.Ordinal) Then skel.SkeletonDictionary.TryGetValue(clave.Substring(2), hb)
+                       Return hb
+                   End Function
+        Dim creados As New List(Of HierarchiBone_class)
+        For Each op In inst.Operaciones
+            Select Case op.Tipo
+                Case TipoDeOperacionDeTela.Crear
+                    Dim nuevo = NodoNuevoDeLaTela(op.Nombre)
+                    nodos(op.Clave) = nuevo
+                    creados.Add(nuevo)
+                Case TipoDeOperacionDeTela.Colgar
+                    Dim h = nodo(op.Clave), p = nodo(op.ClavePadre)
+                    If h IsNot Nothing AndAlso p IsNot Nothing Then Colgar(h, p, skel)
+                Case TipoDeOperacionDeTela.Local
+                    Dim h = nodo(op.Clave)
+                    If h Is Nothing Then Continue For
+                    Dim f = op.Filas
+                    h.OriginalLocaLTransform = New Transform_Class With {
+                        .Rotation = New Structs.Matrix33 With {.M11 = f(0), .M12 = f(1), .M13 = f(2), .M21 = f(3), .M22 = f(4), .M23 = f(5), .M31 = f(6), .M32 = f(7), .M33 = f(8)},
+                        .Translation = op.T,
+                        .Scale = If(h.OriginalLocaLTransform Is Nothing, 1.0F, h.OriginalLocaLTransform.Scale)}
+                    If creados.Contains(h) Then h.LocalDelNif = h.OriginalLocaLTransform
+            End Select
+        Next
+        ' what the CK's lookup does not find: a created node that does not hang from the root
+        For Each c In creados
+            Dim a = c, alcanzable = False
+            Dim vistos As New HashSet(Of HierarchiBone_class)
+            While a IsNot Nothing AndAlso vistos.Add(a)
+                If a Is raiz Then alcanzable = True : Exit While
+                a = a.Parent
+            End While
+            Dim hb As HierarchiBone_class = Nothing
+            If Not alcanzable AndAlso Not String.IsNullOrEmpty(c.BoneName) AndAlso skel.SkeletonDictionary.TryGetValue(c.BoneName, hb) AndAlso hb Is c Then
+                skel.SkeletonDictionary.Remove(c.BoneName)
+                skel.InjectedBones.Remove(c.BoneName)
+            End If
+        Next
+        If escenaNoDefinida IsNot Nothing Then
+            Dim m = escenaNoDefinida
+            Logger.LogLazy(Function() $"[FACEGEN-CK] {m} - no shape of this NPC is baked")
+        ElseIf inst.NombresNoDefinidos.Count > 0 Then
+            Dim nn = inst.NombresNoDefinidos.Count, m = inst.NombresNoDefinidos.First().Value
+            Logger.LogLazy(Function() $"[FACEGEN-CK] {nn} node(s) of the scene of model A the CK does not define (e.g. {m}) - the shapes that read them are not baked")
+        End If
+    End Sub
+
+    ''' <summary>pre-S7 paso 12f / 12g: why the node <paramref name="nombre"/> of the scene of model A is not defined by the CK (a name
+    ''' <see cref="CkTelaDelModeloA.InstanciarLaTela"/> leaves undefined: its node, or its chain of locals to the root, is not the same in every
+    ''' choice of the CK, or passes through a local the CK does not write); Nothing when it is defined.</summary>
+    Private Function TelaNoDefinida(nombre As String, modelo As ModeloDeOrigen) As String
+        If modelo?.NodosNoDefinidos Is Nothing OrElse String.IsNullOrEmpty(nombre) Then Return Nothing
+        Dim m As String = Nothing
+        Return If(modelo.NodosNoDefinidos.TryGetValue(nombre, m), m, Nothing)
+    End Function
+
+    ''' <summary>A NiNode the cloth creates (CK <c>0x141FFC090</c> + CK <c>0x142498B30</c>: local the identity, R of CK <c>.rdata 0x142FC3020</c> /
+    ''' <c>0x142FC3040</c> / <c>0x142FAAA50</c>, T 0, S 1,0, CK <c>0x1424BE880</c> -&gt; CK <c>0x142490920</c>), detached until <see cref="Colgar"/>.</summary>
+    Private Function NodoNuevoDeLaTela(nombre As String) As HierarchiBone_class
+        Dim identidad As New Transform_Class With {
+            .Rotation = New Structs.Matrix33 With {.M11 = 1.0F, .M22 = 1.0F, .M33 = 1.0F},
+            .Translation = System.Numerics.Vector3.Zero,
+            .Scale = 1.0F}
+        ' JuegoDelMotor is not set: it is read only on a chain's root (HierarchiBone_class.JuegoDelMotor), and every node the cloth creates
+        ' hangs from the scene (Colgar: from its parent, the node of bone 0 or the root of the 3D).
+        Return New HierarchiBone_class With {.BoneName = nombre, .OriginalLocaLTransform = identidad, .LocalDelNif = identidad}
+    End Function
+
+    ''' <summary>AttachChild (CK <c>vt[0x1E0]</c>): <paramref name="hijo"/> leaves its parent and hangs from <paramref name="padre"/>; a new node
+    ''' enters the scene, so the bake's GET by name finds it (the first of that name stays: the CK's lookup walks the scene in child order and
+    ''' the created nodes come after the skeleton's).</summary>
+    Private Sub Colgar(hijo As HierarchiBone_class, padre As HierarchiBone_class, skel As SkeletonInstance)
+        If hijo.Parent IsNot Nothing Then
+            hijo.Parent.Childrens.Remove(hijo)
+        Else
+            skel.SkeletonStructure.Remove(hijo)
+        End If
+        hijo.Parent = padre
+        padre.Childrens.Add(hijo)
+        If Not String.IsNullOrEmpty(hijo.BoneName) AndAlso Not skel.SkeletonDictionary.ContainsKey(hijo.BoneName) Then
+            skel.SkeletonDictionary.Add(hijo.BoneName, hijo)
+            skel.InjectedBones.Add(hijo.BoneName)
+        End If
+    End Sub
+
+    ''' <summary>Los bytes del <c>NiBinaryExtraData</c> de nombre <paramref name="nombre"/> de la forma (el GET por nombre del CK,
+    ''' <c>0x142497600</c>), o Nothing si la forma no lo trae. Los dos del bake viven en la forma del <c>_faceBones</c>:
+    ''' <c>CustomizationRemapData</c> (<c>0x142B7E460</c>) y <c>CustomizationRemapNewBonesData</c> (<c>0x142B7E540</c>).</summary>
+    Private Function ExtraDataBinario(nif As Nifcontent_Class_Manolo, shape As INiShape, nombre As String) As Byte()
+        If nif Is Nothing OrElse shape Is Nothing Then Return Nothing
         Dim av = TryCast(shape, NiAVObject)
-        If av Is Nothing OrElse av.ExtraDataList Is Nothing Then Return False
+        If av Is Nothing OrElse av.ExtraDataList Is Nothing Then Return Nothing
         For Each ref As NiRef In av.ExtraDataList.References
             Dim ed = TryCast(nif.Blocks(ref.Index), NiBinaryExtraData)
             If ed Is Nothing Then Continue For
-            If String.Equals(ed.Name?.String, "CustomizationRemapNewBonesData", StringComparison.OrdinalIgnoreCase) Then Return True
+            If String.Equals(ed.Name?.String, nombre, StringComparison.OrdinalIgnoreCase) Then
+                Return If(ed.BinaryData.Data Is Nothing, Array.Empty(Of Byte)(), ed.BinaryData.Data.ToArray())
+            End If
         Next
-        Return False
+        Return Nothing
     End Function
 
-    ''' <summary>Pose de escalas por hueso del body-weight para el bake (MWGT capa 1 + MRSV capa 3). Reusa
-    ''' <see cref="PoseMath.BuildBodyWeightPose"/>, la misma implementacion que el render, con la formula del
-    ''' motor. Dos diferencias deliberadas contra el render, las dos MEDIDAS:
+    ''' <summary>EL PESO QUE HORNEA el bake del CK: el mapa del pase de peso del bake (CK <c>0x140A91F80</c>, gemelo del pase del juego
+    ''' FO4 <c>0x140651AC0</c>: <see cref="BoneScaleArray.MapaDePeso"/>, k CK <c>0x140A92042..0C2</c> y cada eje CK <c>0x140AAE5AD..6EA</c> con el mismo
+    ''' orden de operaciones; el MRSV por el setter de la carga del CK <c>0x140A90F63..FA7</c> -&gt; CK <c>0x140A9C220</c>, gemelo de
+    ''' FO4 <c>0x14065EC00</c>) con el MWGT CRUDO como lo carga el CK (<see cref="Canon.CanonInterpretacion.PesoQueLeeElCk"/>: el centinela
+    ''' entra a la formula; sin MWGT, el 1/3 del constructor del CK). Va SIN filtrar: la compuerta 0,5 &lt; X es de la paleta
+    ''' (<see cref="EngineCompositor.PaletteFo4"/>, CK <c>0x142B771EA..F1</c>). Con el centinela X sale NaN en toda fila <c>_skin</c> del corpus
+    ''' y la paleta no aplica nada (ParityGate <c>bone-scale-array</c> [bsa-peso-ck], que corre el codigo del CK).
     ''' <list type="bullet">
-    ''' <item>Sin ARMA sculpt: el FaceGeom se hornea una vez por NPC y no puede depender del outfit. De 1.093
-    ''' ARMA vanilla solo 5 tienen delta en un hueso con peso real en el pelo.</item>
-    ''' <item>Un slot MWGT centinela ("Default") implica SIN body-weight, en vez de la sustitucion que hace el
-    ''' render. Medido sobre los 12 NPCs vanilla con slots centinela: sustituir da 24 regresiones, tratarlos como
-    ''' 0 da 2, e ignorarlos deja 1 de +0,0001.</item>
+    ''' <item>Sin ARMA sculpt ni NNAM: la regla por geometria del bake (CK <c>0x140AAFAB0</c>, gemela de FO4 <c>0x140665140</c>) solo da la NNAM y el
+    ''' sculpt a las geometrias de la lista de armaduras o del declarante; una head part no es ARMA (re_paso12.md §2.1).</item>
     ''' </list>
-    ''' NNAM sigue fuera del bake.</summary>
-    Private Function BuildBakeBodyWeightPose(state As BakeState, skeleton As SkeletonInstance) As Poses_class
-        If state?.NpcData Is Nothing OrElse state.Race Is Nothing Then Return Nothing
-
-        ' Slot centinela ⇒ el CK no aplica body-weight a esta cabeza.
-        Dim wt = state.NpcData.Record.PesoDelCuerpo(0)
-        Dim wm = state.NpcData.Record.PesoDelCuerpo(1)
-        Dim wf = state.NpcData.Record.PesoDelCuerpo(2)
-        If Not wt.HasValue OrElse Not wm.HasValue OrElse Not wf.HasValue Then Return Nothing
-
-        ' Mismo gate que el render (NpcMorphPoseResolver.ResolveBodyWeightData): sin MWGT efectivo
-        ' no se emite ninguna escala. Sin él la fórmula daría escala NEGATIVA en (0,0,0).
-        If (wt.Value + wm.Value + wf.Value) < 0.001F Then Return Nothing
-
-        Dim targetGender As UInteger = If(state.IsFemale, 1UI, 0UI)
-        Dim genderBlock As Canon.RaceFO4_BoneScaleData = Nothing
-        ' Bone Data es exclusivo de Fallout 4 — Skyrim no lo declara en RACE. Sin raza de Fallout 4
-        ' no hay escala por peso que emitir, que es lo mismo que decia el lector viejo devolviendo
-        ' una lista vacia.
-        Dim razaFo4 = TryCast(state.Race, Canon.RaceFO4)
+    ''' Sede unica: el bake (<see cref="ComputeBakedVertices"/>) y la CLI (<c>--facegengate</c>, la columna del peso). Bone Data es exclusivo de
+    ''' Fallout 4: sin raza de Fallout 4, Nothing.</summary>
+    Friend Function MapaDePesoDelHorneado(npc As Canon.INpc, raza As Canon.IRace, esMujer As Boolean) As Dictionary(Of String, System.Numerics.Vector3)
+        If npc Is Nothing Then Return Nothing
+        Dim razaFo4 = TryCast(raza, Canon.RaceFO4)
         If razaFo4 Is Nothing Then Return Nothing
-        For Each bd In razaFo4.BoneScaleData
-            If bd.BoneWeightScaleDataWeightScaleTargetGender = targetGender Then genderBlock = bd : Exit For
-        Next
-        If genderBlock Is Nothing Then Return Nothing
-
-        Return PoseMath.BuildBodyWeightPose(wt.Value, wm.Value, wf.Value,
-                                            genderBlock, state.NpcData.Record.ValoresDeRegionCorporal(),
-                                            Nothing, skeleton, True)
+        Dim wt = npc.PesoQueLeeElCk(0)
+        Dim wm = npc.PesoQueLeeElCk(1)
+        Dim wf = npc.PesoQueLeeElCk(2)
+        If Not wt.HasValue OrElse Not wm.HasValue OrElse Not wf.HasValue Then Return Nothing
+        Return BoneScaleArray.MapaDePeso(razaFo4, esMujer, wt.Value, wm.Value, wf.Value, npc.ValoresDeRegionCorporal())
     End Function
 
     ''' <summary>Per-NPC bake context. Built once at the start of a BuildCharGen run and
@@ -220,6 +387,22 @@ Public Module FaceGenBuildPipeline
         ''' <summary>Key normalizada del esqueleto de CUERPO, resuelta una vez por NPC (ver <c>LoadBodySkeleton</c>).
         ''' "" = todavía sin resolver; "-" = la raza no declara ninguno (negativo cacheado).</summary>
         Public Property BodySkeletonKey As String = ""
+        ''' <summary>pre-S7 paso 12c: |GetScale| de la referencia del modelo A del bake del CK (CK 0x140D72380: la escala de la referencia, 100 x
+        ''' 0,01 = 1,0, por la altura del NPC CK 0x140A9A2A0), que Load3D escribe en la escala de la raiz del 3D (CK 0x140D7C864..877).</summary>
+        Public Property EscalaDelActor As Single = 1.0F
+        ''' <summary>pre-S7 paso 12e: the hair whose cloth AttachHead (CK <c>0x140EDA450</c>) instances in the scene of model A: the first head
+        ''' part of type 3 of the bake's list (<see cref="PeloDelModeloA"/>); Nothing = no hair.</summary>
+        Public Property PeloDelModeloA As Canon.IHdpt
+        Private ReadOnly _tela As Lazy(Of TelaDelModeloA)
+        Public Sub New()
+            _tela = New Lazy(Of TelaDelModeloA)(Function() LeerTelaDelModeloA(PeloDelModeloA), Threading.LazyThreadSafetyMode.ExecutionAndPublication)
+        End Sub
+        ''' <summary>The cloth of <see cref="PeloDelModeloA"/>, read once per NPC (<see cref="LeerTelaDelModeloA"/>); Nothing = no cloth.</summary>
+        Public ReadOnly Property TelaDelModeloA As TelaDelModeloA
+            Get
+                Return _tela.Value
+            End Get
+        End Property
     End Class
 
     ''' <summary>Build a BakeState for one NPC. Loads NPC, applies LooksMenu overlay, parses
@@ -231,12 +414,17 @@ Public Module FaceGenBuildPipeline
     ''' las cuales el medidor de costo solo ve la primera. Cada caminata re-parsea el record, sondea la
     ''' cadena, arma la sombra del terminal y COPIA el record.
     ''' <para>Nothing = el llamador no lo tiene y esta funcion camina, como antes.</para></param>
+    ''' <param name="cadenaDeHeadParts">pre-S7 paso 12e: the bake's head part list in its order, the SAME the caller bakes or draws
+    ''' (<see cref="HeadPartResolver.BakeShapeChain"/>); the bake takes from it the hair of the scene of model A. OBLIGATORY on purpose, like
+    ''' <paramref name="npcDataResuelto"/>: an optional one would let a caller forget it and bake without the cloth. Nothing only where there is
+    ''' no Fallout 4 head (the Skyrim SE probe).</param>
     Public Function BuildBakeState(npcFormID As UInteger,
                                     pluginManager As PluginManager,
                                     appliedPresets As Dictionary(Of UInteger, LooksmenuLoader.LooksmenuPreset),
                                     facialBoneRegions As FacialBoneRegionsFile,
-                                    resolveLvlnPick As Func(Of UInteger, UInteger),
-                                    npcDataResuelto As NPC_Data) As BakeState
+                                    resolveLvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger),
+                                    npcDataResuelto As NPC_Data,
+                                    cadenaDeHeadParts As IEnumerable(Of HeadPartResolver.HdptChainEntry)) As BakeState
         ' ⛔⛔ ESTA es la caminata que alimenta el horneado de cabeza. El resolvedor de hoja se habia
         ' puesto en otra llamada de `MainForm` que solo aporta raza y genero, asi que el estado del bake
         ' seguia clavando la primera hoja: en un mismo repintado habia dos terminales distintos.
@@ -261,11 +449,25 @@ Public Module FaceGenBuildPipeline
             ' NNAM ("Neck Fat Adjustments Scale") is deliberately NOT included in the bake. It is a
             ' CK RUNTIME scale of the shared "Neck" bone (head+body) applied to the live skeleton —
             ' empirically validated 2026-06-17 that CK does NOT bake it into FaceGeom. The render
-            ' path applies it via BuildBodyWeightPose (Layer 2); the bake must stay NNAM-free.
+            ' path gives it to the skins that take it (scale array, pre-S7 paso 11); the bake stays NNAM-free.
             fmrsPose = FaceBonePoseBuilder.BuildFaceBoneTransforms(npcData, facialBoneRegions)
         End If
 
+        ' pre-S7 paso 12c: la altura del NPC del CK (CK 0x140A9A2A0, gemela de FO4 0x14065A450): (Min [npc+0x304] + (Max [npc+0x308] - Min) x
+        ' sorteo) x la de la raza por sexo [race+0x1C8 + sexo*4], 1,0 para el jugador ([npc+0x14] = 7); por la escala de la referencia nueva
+        ' (u16 100 x 0,01 de CK .rdata 0x142FA7BF8 = 1,0; GetScale CK 0x140D72380). Es ActorHeightLaw.Factor. El sorteo (CK 0x1420084F0: la tabla
+        ' de 512 por el FormID de la referencia) usa el FormID que el constructor de TESForm (CK 0x1408C1AC0..ADE) toma de un contador de la
+        ' sesion del CK, que la imagen no define: la app toma el MEDIO del rango, como la vista (decision D1 del usuario, 3-dic; el bake hornea
+        ' lo que la vista muestra, rv-82). Min / Max por la lectura del motor (ActorHeightLaw.AlturasDelNpc).
+        Dim alturas = ActorHeightLaw.AlturasDelNpc(If(npcData.Record.TieneAltura(), npcData.Record.Altura(), CType(Nothing, Single?)),
+                                                    If(npcData.Record.TieneAlturaMaxima(), npcData.Record.AlturaMaxima(), CType(Nothing, Single?)),
+                                                    Config_App.Game_Enum.Fallout4)
+        Dim escalaDelActor = ActorHeightLaw.Factor(race, npcData.Record.ConfigurationFlagsFemale, npcFormID = 7UI, alturas.Min, alturas.Max, 1.0F,
+                                                   Config_App.Game_Enum.Fallout4)
+
         Return New BakeState With {
+            .EscalaDelActor = escalaDelActor,
+            .PeloDelModeloA = PeloDelModeloA(cadenaDeHeadParts),
             .NpcFormID = npcFormID,
             .RaceFormID = npcData.Record.Race,
             .IsFemale = npcData.Record.ConfigurationFlagsFemale,
@@ -278,51 +480,13 @@ Public Module FaceGenBuildPipeline
         }
     End Function
 
-    ''' <summary>Build a bind-only resolver (NO FMRS) over body skel ∪ face skel ∪ shape NIF
-    ''' fallback. This is what CK / the runtime uses when it skins a baked face NIF: every bone
-    ''' resolves to its canonical bind transform. Reused by <see cref="BakeShape"/> for the
-    ''' inverse step and by the post-write render-vs-baked comparison harness.</summary>
-    Public Function BuildBindResolver(faceSkel As SkeletonInstance,
-                                       bodySkel As SkeletonInstance,
-                                       shapeNif As Nifcontent_Class_Manolo,
-                                       Optional bwBindSkel As SkeletonInstance = Nothing) As Func(Of NiNode, Transform_Class)
-        Return Function(boneNode As NiNode) As Transform_Class
-                   If boneNode Is Nothing Then Return Nothing
-                   Dim bn = If(boneNode.Name?.String, "")
-                   If bn = "" Then Return Nothing
-                   ' Bind + body-weight: se consulta PRIMERO y con GetGlobalTransform (no Original),
-                   ' porque este esqueleto lleva la escala en la capa morph y Original la excluye.
-                   ' Sólo tiene la pose de body-weight, así que GetGlobalTransform = bind ∘ escala.
-                   If bwBindSkel IsNot Nothing AndAlso bwBindSkel.HasSkeleton Then
-                       Dim hbw As HierarchiBone_class = Nothing
-                       If bwBindSkel.SkeletonDictionary.TryGetValue(bn, hbw) AndAlso hbw IsNot Nothing Then
-                           Return hbw.GetGlobalTransform
-                       End If
-                   End If
-                   If bodySkel IsNot Nothing AndAlso bodySkel.HasSkeleton Then
-                       Dim hb As HierarchiBone_class = Nothing
-                       If bodySkel.SkeletonDictionary.TryGetValue(bn, hb) AndAlso hb IsNot Nothing Then
-                           Return hb.OriginalGetGlobalTransform
-                       End If
-                   End If
-                   If faceSkel IsNot Nothing AndAlso faceSkel.HasSkeleton Then
-                       Dim hb As HierarchiBone_class = Nothing
-                       If faceSkel.SkeletonDictionary.TryGetValue(bn, hb) AndAlso hb IsNot Nothing Then
-                           Return hb.OriginalGetGlobalTransform
-                       End If
-                   End If
-                   Return Transform_Class.GetGlobalTransform(boneNode, shapeNif)
-               End Function
-    End Function
-
-    ''' <summary>Full per-shape bake: compute v_world from the FBNS source (FMRS-applied) and
-    ''' write v_baked = inv(Mtot_orig) × v_world into the cloned ORIG shape so that, when later
-    ''' skinned by the runtime/CK with body-only bones, each vertex lands at the SAME world
-    ''' position the renderer's FBNS skin path would produce. This is the core of iter-3.
+    ''' <summary>El bake de una forma: <see cref="ComputeBakedVertices"/> escrito en la forma plana clonada (el modelo B del CK, que el
+    ''' exportador <c>0x140AA8B40</c> reescribe con la salida de <c>ApplyCustomizationRemap</c> <c>0x142B7E7F0</c>, <c>0x142B7E9D3..A69</c>).
+    ''' Devuelve False si el CK no hornearia la forma (ver <see cref="ComputeBakedVertices"/>): la forma queda como esta, como la deja el CK
+    ''' cuando su exportador salta el remap.
     '''
-    ''' Preconditions: the cloned ORIG shape lives in <paramref name="destNif"/>; the FBNS NIF
-    ''' is loaded fresh (caller-owned) and its shape has the same VertexCount and ordering as
-    ''' the cloned ORIG (verified empirically by the THREEWAY harness for face HDPTs).
+    ''' Precondiciones: la forma plana clonada vive en <paramref name="destNif"/>; el NIF <c>_faceBones</c> esta recien cargado (del llamador)
+    ''' y su forma tiene la misma cantidad y orden de vertices que la plana (el apareo del exportador, <c>0x140AA8BAC..C04</c>).
     '''
     Public Function BakeShape(state As BakeState,
                                destNif As Nifcontent_Class_Manolo,
@@ -330,173 +494,469 @@ Public Module FaceGenBuildPipeline
                                facebonesNif As Nifcontent_Class_Manolo,
                                facebonesShape As INiShape,
                                chargenTriPath As String,
-                               Optional srcNif As Nifcontent_Class_Manolo = Nothing,
-                               Optional srcShape As INiShape = Nothing,
-                               Optional raceMorphTriPath As String = Nothing) As Boolean
+                               Optional raceMorphTriPath As String = Nothing,
+                               Optional ByRef informe As InformeDelHorneado = Nothing) As Boolean
         Dim baked = ComputeBakedVertices(state, destNif, clonedOrigShape, facebonesNif, facebonesShape,
-                                          chargenTriPath, srcNif, srcShape, raceMorphTriPath)
+                                          chargenTriPath, raceMorphTriPath, informe)
         If baked Is Nothing Then Return False
 
+        ' The CK writes the baked vertex as halves with its own conversion (CK 0x142B7EA33..69 -> CK 0x140FA1810; CK 0x1424C8FB0 -> the same
+        ' converter): CkBakeVertex.HalfDelCk. NiflySharp stores a half-precision position as (Half) (round to nearest even on the whole value,
+        ' BSTriShape.SetVertexPositions), which differs from the CK below 2^-14 (the CK truncates before rounding) and from 65504 to 65520
+        ' (the CK gives the infinity). Where the two halves differ the coordinate goes in as the CK's half (exact, so (Half) keeps it); where
+        ' they agree it goes in as computed (the stored half is the same and nothing else of the NIF changes).
         Dim geomOut = ShapeGeometryFactory.[For](clonedOrigShape, destNif)
+        Dim tri = TryCast(clonedOrigShape, BSTriShape)
+        If tri IsNot Nothing AndAlso Not tri.IsFullPrecision Then
+            For i = 0 To baked.Count - 1
+                Dim p = baked(i), antes = informe.CoordenadasConvertidasComoElCk
+                Dim c As New System.Numerics.Vector3(CoordenadaComoElCk(p.X, informe), CoordenadaComoElCk(p.Y, informe), CoordenadaComoElCk(p.Z, informe))
+                If informe.CoordenadasConvertidasComoElCk <> antes Then baked(i) = c
+            Next
+            If informe.CoordenadasConvertidasComoElCk > 0 Then
+                Dim nConv = informe.CoordenadasConvertidasComoElCk, npcC = state.NpcFormID, shC = If(clonedOrigShape.Name?.String, "")
+                Logger.LogLazy(Function() $"[FACEGEN-CK] npc=0x{npcC:X8} shape='{shC}': {nConv} coordinate(s) written with the CK's half conversion (0x140FA1810), different from round-to-nearest-even")
+            End If
+        End If
         geomOut.SetVertexPositions(baked)
         Try : geomOut.UpdateBounds() : Catch : End Try
         Return True
     End Function
 
-    ''' <summary>Devuelve las posiciones horneadas SIN escribirlas en ninguna shape. Es el cuerpo real
-    ''' del bake; <see cref="BakeShape"/> es esto + <c>SetVertexPositions</c>.
-    ''' <para>Existe separado porque el PREVIEW también las necesita: <see cref="HeadBakeService"/> las
-    ''' entrega como geometría base del shape plano (<c>IBaseGeometryProvider</c>) en vez de escribirlas
-    ''' al NIF. <b>UNA sola implementación</b> para bake y render — si divergen, el preview deja de ser
-    ''' WYSIWYG, que es justo el bug que este servicio existe para cerrar.</para>
-    ''' <para>Devuelve <c>Nothing</c> si falta cualquier insumo o el VertexCount no aparea.</para></summary>
-    Public Function ComputeBakedVertices(state As BakeState,
-                                          destNif As Nifcontent_Class_Manolo,
-                                          clonedOrigShape As INiShape,
-                                          facebonesNif As Nifcontent_Class_Manolo,
-                                          facebonesShape As INiShape,
-                                          chargenTriPath As String,
-                                          Optional srcNif As Nifcontent_Class_Manolo = Nothing,
-                                          Optional srcShape As INiShape = Nothing,
-                                          Optional raceMorphTriPath As String = Nothing) As List(Of System.Numerics.Vector3)
-        If state Is Nothing OrElse destNif Is Nothing OrElse clonedOrigShape Is Nothing Then Return Nothing
-        If facebonesNif Is Nothing OrElse facebonesShape Is Nothing Then Return Nothing
+    ''' <summary>One baked coordinate as the CK stores it: its half by <see cref="CkBakeVertex.HalfDelCk"/> when that differs, bit for bit, from
+    ''' the (Half) NiflySharp would store (then the exact value of the CK's half, counted in <paramref name="informe"/>); else the coordinate
+    ''' as computed.</summary>
+    Private Function CoordenadaComoElCk(x As Single, ByRef informe As InformeDelHorneado) As Single
+        Dim ck = CkBakeVertex.HalfDelCk(x)
+        If BitConverter.HalfToUInt16Bits(ck) = BitConverter.HalfToUInt16Bits(CType(x, System.Half)) Then Return x
+        informe.CoordenadasConvertidasComoElCk += 1
+        Return CType(ck, Single)
+    End Function
 
-        ' 1) v_world via FBNS skin with FMRS pose applied + chargen morphs.
-        Dim wr = ComputeWorldVerticesForShape(state, facebonesNif, facebonesShape, chargenTriPath, raceMorphTriPath,
-                                              srcNif:=srcNif)
-        If wr Is Nothing OrElse wr.WorldVertices Is Nothing Then
+    ''' <summary>Why the bake does not bake a shape (pre-S7 paso 12, ronda 12, rev12-02 / rev12-04): the shape stays as the plain NIF, without
+    ''' the chargen morph, as the CK leaves it when its exporter skips the remap. Every reason is logged (<c>[FACEGEN-CK]</c>, with the CK's
+    ''' message where the CK has one) and counted in the batch summary by <c>FaceGenBuilder</c>.</summary>
+    Public Enum MotivoSinHornear
+        Ninguno = 0
+        ''' <summary>The shapes do not pair (vertex count, a skin record that is not of four slots, no bones): the CK's exporter pairs a
+        ''' geometry of model B with the one of model A by data and vertex count (CK 0x140AA8BAC..C04) and the remap reads four slots
+        ''' (CK 0x142B822E0).</summary>
+        SinAparear
+        ''' <summary>A bone of <c>CustomizationRemapNewBonesData</c> is not in the scene of model A: CK 0x142B7E6F4..714, «Bone '%s' missing from
+        ''' '%s' - baking aborted».</summary>
+        HuesoNuevoFueraDeLaEscena
+        ''' <summary><c>CreateCustomizationRemap</c> does not find a bone of the plain skin: CK 0x142B7F25F..27E, «Unable to find bone %s in
+        ''' facebones nif. Chargen bake will fail».</summary>
+        HuesoSinEncontrarEnFaceBones
+        ''' <summary><c>CustomizationRemapData</c> shorter than 12 bytes per vertex: the CK only warns («Customization remap extra data size
+        ''' mismatch», CK 0x142B7E486..4AB) and reads 12·i past the block (CK 0x142B7E9AA..B2). Memory the CK does not define: not baked (the
+        ''' user's decision rev12-04, 14-dec).</summary>
+        RemapMasCortoQueLosVertices
+        ''' <summary><c>CreateCustomizationRemap</c>: a bone byte of the plain record past the plain skin's bones: the CK warns
+        ''' («CreateCustomizationRemap : invalid index in destination buffer.», CK 0x142B7F2C9..2E1) and reads its index table past it
+        ''' (CK 0x142B7F2E6). Memory the CK does not define: not baked (rev12-04).</summary>
+        IndiceFueraDeLaSkinDelDestino
+        ''' <summary>pre-S7 paso 12g (rev12-10): <c>CreateCustomizationRemap</c> counts the bones in a byte (CK 0x142B7ED6D..77, 0x142B7EDF2..FC,
+        ''' 0x142B7F1C5..1D3): with 256 or more bones in a list and the name not before the counter wraps, the loop never leaves and the CK
+        ''' never writes the bake.</summary>
+        ElCkNoTermina
+        ''' <summary>A record slot that weighs names a bone past the palette: SkinBlend does not bound the byte (CK 0x142B822E0) and reads
+        ''' memory the bake did not define: not baked (rev12-04).</summary>
+        IndiceFueraDeLaPaleta
+        ''' <summary>The palette has more bones than the skin's scale array (the bones <c>CreateCustomizationRemap</c> appends, CK 0x142B864D0 -&gt;
+        ''' CK 0x1424AD670, which grows the BoneData and not the array): UpdateBoneMatrices reads entry i without bound (CK 0x142B7719A..1AA),
+        ''' memory the CK does not define: not baked (rev12-04).</summary>
+        ArregloMasCortoQueLaPaleta
+        ''' <summary>pre-S7 paso 12f / 12g: a shape whose palette reads a node of the scene of model A the cloth instancing (CK 0x1420E9EA0)
+        ''' leaves in memory the CK does not define (CkTelaDelModeloA.InstanciarLaTela): a name whose node or chain of locals is not the same
+        ''' with every hkaSkeleton the CK may pick by address (CK 0x1420E9806..8C4) or passes through a local whose model pose reads the
+        ''' unwritten output of CK 0x141E70430; or ANY shape of the NPC when a parent index is outside [-1, n) (CK 0x1420EAA86..B46 reads the
+        ''' node array past it, calls a virtual of it and attaches to it). Not baked (the user's decision of 15-dec, the rule of rev12-04).</summary>
+        TelaConMemoriaNoDefinida
+    End Enum
+
+    ''' <summary>What the bake of one shape reports to its caller: the reason it was not baked (<see cref="MotivoSinHornear"/>, with the bone
+    ''' or the record), the warning of a <c>CustomizationRemapData</c> of length other than 12·n that is baked anyway (longer: the CK reads
+    ''' the first 12·n bytes, CK 0x142B7E486..4AB only warns), and the coordinates written with the CK's half conversion.</summary>
+    Public Structure InformeDelHorneado
+        Public Motivo As MotivoSinHornear
+        Public Detalle As String
+        Public RemapDeLargoDistinto As Boolean
+        Public CoordenadasConvertidasComoElCk As Integer
+    End Structure
+
+    ''' <summary>The log line of a shape that is not baked (English, with the CK's message where the CK has one).</summary>
+    Private Sub RegistrarSinHornear(state As BakeState, forma As INiShape, ByRef informe As InformeDelHorneado, motivo As MotivoSinHornear, detalle As String)
+        informe.Motivo = motivo
+        informe.Detalle = detalle
+        Dim npc = If(state Is Nothing, 0UI, state.NpcFormID), sh = If(forma?.Name?.String, ""), d = detalle
+        Logger.LogLazy(Function() $"[FACEGEN-CK] npc=0x{npc:X8} shape='{sh}' NOT BAKED ({motivo}): {d} — written without the chargen morph")
+    End Sub
+
+    ''' <summary>Devuelve las posiciones horneadas SIN escribirlas en ninguna forma. Es el cuerpo real del bake; <see cref="BakeShape"/> es esto
+    ''' + <c>SetVertexPositions</c>.
+    ''' <para>Existe separado porque el PREVIEW también las necesita: <see cref="HeadBakeService"/> las entrega como geometría base de la forma
+    ''' plana (<c>IBaseGeometryProvider</c>) en vez de escribirlas al NIF. <b>UNA sola implementación</b> para bake y render.</para>
+    ''' <para>Devuelve <c>Nothing</c> si falta un insumo, si las formas no aparean (cantidad de vertices, registro de skin de 4 ranuras) o si el
+    ''' CK no hornearia la forma: un hueso de <c>CustomizationRemapNewBonesData</c> que no esta en la escena del modelo A (CK
+    ''' <c>0x142B7E6F4..714</c>, «Bone '%s' missing from '%s' - baking aborted»), un hueso del plano que <c>CreateCustomizationRemap</c> no
+    ''' encuentra (<c>0x142B7F25F..27E</c>, «Unable to find bone %s in facebones nif»), o un registro que nombra un hueso fuera de la paleta
+    ''' (el CK leeria fuera de ella).</para></summary>
+    Public Function ComputeBakedVertices(state As BakeState,                                           destNif As Nifcontent_Class_Manolo,                                           clonedOrigShape As INiShape,                                           facebonesNif As Nifcontent_Class_Manolo,                                           facebonesShape As INiShape,                                           chargenTriPath As String,                                           Optional raceMorphTriPath As String = Nothing,                                           Optional ByRef informe As InformeDelHorneado = Nothing) As List(Of System.Numerics.Vector3)
+        ' pre-S7 paso 9, rev9-01: one Link of each NIF for every world of the bake; paso 12: the `_faceBones`' too (the geometry's world
+        ' translation, the fallback of its bones)
+        Using ambitoPlano = NifLinkLaw.Ambito(destNif), ambitoOrigen = NifLinkLaw.Ambito(facebonesNif)
+            Return ComputeBakedVerticesEnElAmbito(state, destNif, clonedOrigShape, facebonesNif, facebonesShape, chargenTriPath, raceMorphTriPath, informe)
+        End Using
+    End Function
+
+    ''' <summary><see cref="ComputeBakedVertices"/>'s body, inside the scopes its wrapper opens (NifLinkLaw).</summary>
+    Private Function ComputeBakedVerticesEnElAmbito(state As BakeState,                                           destNif As Nifcontent_Class_Manolo,                                           clonedOrigShape As INiShape,                                           facebonesNif As Nifcontent_Class_Manolo,                                           facebonesShape As INiShape,                                           chargenTriPath As String,                                           raceMorphTriPath As String,                                           ByRef informe As InformeDelHorneado) As List(Of System.Numerics.Vector3)
+        If state Is Nothing OrElse destNif Is Nothing OrElse clonedOrigShape Is Nothing OrElse facebonesNif Is Nothing OrElse facebonesShape Is Nothing Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.SinAparear, "an input of the bake is missing (state, plain NIF or shape, _faceBones NIF or shape)")
             Return Nothing
         End If
-        Dim vWorld = wr.WorldVertices
 
-        ' 2a) Inject cloth-physics bones from the source NIF's BSClothExtraData into bodySkel.
-        ' Hair shapes (Hair28.nif et al.) carry an HKX skeleton inside BSClothExtraData with the
-        ' bind reference pose for cloth bones (Hair_C_Cloth00..02 etc.). The render injects these
-        ' at PrepareForShapes time so the live skin uses the HKX bind reference. Without this,
-        ' the bake's bind resolver falls back to Transform_Class.GetGlobalTransform(boneNode,
-        ' destNif) which reads whatever the cloned NIF carries for that bone — leading to
-        ' mismatched Mtot_orig vs CK and ~2 unit vertex RMS on hair shapes.
-        If srcNif IsNot Nothing AndAlso srcShape IsNot Nothing AndAlso wr.BodySkel IsNot Nothing AndAlso wr.BodySkel.HasSkeleton Then
-            Try
-                Dim clothSkel = SkeletonClothOverlayHelper_Class.ParseClothSkeleton(srcNif)
-                If clothSkel IsNot Nothing Then
-                    Dim clothWrap As New NifRenderableShape(srcNif, srcShape, 0)
-                    SkeletonClothOverlayHelper_Class.InjectMissingBonesIntoLiveSkeleton(clothWrap, wr.BodySkel, clothSkel)
-                End If
-            Catch ex As Exception
-            End Try
-        End If
+        Dim modelo = PrepararModeloDeOrigen(state, facebonesNif, facebonesShape, chargenTriPath, raceMorphTriPath)
+        Dim forma = FormaDelCk(state, modelo, destNif, clonedOrigShape, facebonesNif, facebonesShape, informe)
+        If forma Is Nothing Then Return Nothing
+        Dim baked = VerticesDelHorneado(state, clonedOrigShape, forma, informe)
+        If baked Is Nothing Then Return Nothing
 
-        ' 2) Per-vertex Mtot_orig from ORIG bones at canonical bind (body skel ∪ face skel ∪
-        ' shape-internal fallback). NO FMRS applied to ORIG bones — the ORIG palette is body
-        ' bones (HEAD, Neck_skin, ...) + a few face hooks; CK at bake time keeps them at bind.
-        ' With cloth-bone injection above, the resolver also resolves Hair_C_Cloth* etc. via the
-        ' HKX reference pose instead of falling through to the NIF-crude transform.
-        Dim origResolver = BuildBindResolver(wr.FaceSkel, wr.BodySkel, destNif, wr.BwBindSkel)
-
-        ' Walk the cloned ORIG to compute its per-vertex Mtot at bind.
-        Dim wrap As New NifRenderableShape(destNif, clonedOrigShape, 0)
-        Dim shapeBones = wrap.ShapeBones.ToArray()
-        Dim shapeLocalTs = wrap.ShapeBoneTransforms.ToArray()
-        If shapeBones.Length <> shapeLocalTs.Length OrElse shapeBones.Length = 0 Then
-            Return Nothing
-        End If
-        Dim nBones = shapeBones.Length
-        Dim shapeNode = TryCast(destNif.GetParentNode(clonedOrigShape), NiflySharp.Blocks.NiNode)
-        If shapeNode Is Nothing Then shapeNode = destNif.GetRootNode()
-        Dim shapeGlobal As Matrix4d = If(shapeNode IsNot Nothing,
-                                          Transform_Class.GetGlobalTransform(shapeNode, destNif).ToMatrix4d(),
-                                          Matrix4d.Identity)
-        ' Paleta del INVERSO: el motor usa la del `_faceBones` en las DOS pasadas cuando hay
-        ' CustomizationRemapData (501/501 en vanilla). Ver BuildEngineInverseBinds.
-        Dim invBinds = BuildEngineInverseBinds(shapeBones, shapeLocalTs, facebonesNif, facebonesShape)
-        Dim precomputedOrig(nBones - 1) As Matrix4d
-        For k = 0 To nBones - 1
-            Dim bindT As Transform_Class = Nothing
-            If origResolver IsNot Nothing Then bindT = origResolver(shapeBones(k))
-            If bindT Is Nothing Then bindT = Transform_Class.GetGlobalTransform(shapeBones(k), destNif)
-            If bindT Is Nothing Then bindT = New Transform_Class()
-            precomputedOrig(k) = shapeGlobal * bindT.ComposeTransforms(invBinds(k)).ToMatrix4d()
-        Next
-
-        Dim geom = ShapeGeometryFactory.[For](clonedOrigShape, destNif)
-        Dim skin = geom.GetSkinning()
-        Dim wpv = If(skin.WeightsPerVertex > 0, skin.WeightsPerVertex, 4)
-        Dim flatIdx = skin.BoneIndices
-        Dim flatWgt = skin.BoneWeights
-        Dim positions = geom.GetVertexPositions()
-        Dim vCount = positions.Count
-
-        If vCount <> vWorld.Length Then
-            Return Nothing
-        End If
-
-        ' Diagnóstico de fidelidad del preview (--headfidelity). OFF por defecto ⇒ el bake no cambia.
+        ' Diagnóstico de fidelidad (--headfidelity). OFF por defecto ⇒ el bake no cambia.
         If HeadFidelityEnabled Then
             Try
-                ' invBinds (no shapeLocalTs): las DOS paletas del diagnóstico tienen que diferir SÓLO
-                ' en el body-weight, o el autochequeo del grupo de control deja de dar 0 exacto.
-                CollectHeadFidelity(state, destNif, wr, vWorld, shapeBones, invBinds, shapeGlobal,
-                                    skin, wpv, precomputedOrig,
-                                    ShapeHasCustomizationNewBones(facebonesNif, facebonesShape),
-                                    If(clonedOrigShape.Name?.String, ""))
+                CollectHeadFidelity(state, forma, baked, If(clonedOrigShape.Name?.String, ""))
             Catch ex As Exception
             End Try
         End If
-
-
-        Dim baked As New List(Of System.Numerics.Vector3)(vCount)
-        Dim singularCount As Integer = 0
-        ' Buffer reusable para la normalizacion de pesos del MOTOR (ver Fo4EngineSkin). Lado INVERSO
-        ' (mundo → local del mesh destino) = el segundo SkinBlend del CK (invert=1, 142B6F91E), con
-        ' la paleta del destino. El drift ε = s_src/s_dst − 1 sólo aparece si AMBOS lados (el forward
-        ' de SkinBakeMath y este inverso) corren la misma ley, y en Fallout 4 la corren siempre (EngineSkin.UsesEngineLaw; sin gate desde D21).
-        Dim ckW(EngineSkin.Slots - 1) As Single
-        ' Paleta plana para el blend vectorial: UNA vez por shape (20-60 matrices), no por vértice.
-        Dim flatPal = FastGeom.BuildFlatPaletteS(precomputedOrig)
-
-        For i = 0 To vCount - 1
-            Dim Mtot As Matrix4d = BlendMtot(precomputedOrig, skin, i, wpv, nBones, ckW, flatPal)
-
-            Dim vBaked As Vector3d
-            Try
-                ' ReanchorAffine ANTES de invertir, y FUERA del If/Else (las tres ramas lo necesitan).
-                ' `Mtot += mat * peso` escala los 16 elementos, asi que M44 queda en Σpesos. El forward
-                ' no lo nota (TransformPosition ignora w) pero Invert SI hace algebra homogenea y mete
-                ' un 1/Σw que cancela justo el ε de la ley del motor. El CK mezcla un 3x4 y su fila 3
-                ' queda [0,0,0,1] (SkinBlend 0x142B822E0). Ver EngineSkin.ReanchorAffine.
-                Dim invMtot = Matrix4d.Invert(EngineSkin.ReanchorAffine(Mtot))
-                vBaked = Vector3d.TransformPosition(vWorld(i), invMtot)
-            Catch
-                ' Singular Mtot — keep ORIG vertex as fallback. Should be extremely rare.
-                singularCount += 1
-                vBaked = New Vector3d(positions(i).X, positions(i).Y, positions(i).Z)
-            End Try
-            baked.Add(New System.Numerics.Vector3(CSng(vBaked.X), CSng(vBaked.Y), CSng(vBaked.Z)))
-        Next
-
         Return baked
     End Function
 
-    ''' <summary>Una fila del diagnóstico de fidelidad del preview (ver <see cref="CollectHeadFidelity"/>).</summary>
+    ''' <summary>Lo que <c>ApplyCustomizationRemap</c> (CK <c>0x142B7E7F0</c>) usa de UNA forma.
+    ''' <list type="bullet">
+    ''' <item>la posicion de origen de cada vertice (el <c>_faceBones</c> con los morphs: los halves de su bufer, <c>0x142B7E8E0..912</c>);</item>
+    ''' <item>el registro de skin del origen (la skin del <c>_faceBones</c>) y el del destino: con <c>CustomizationRemapData</c> el del remap
+    ''' (<c>r13 + 12 i</c>, <c>0x142B7E9AA..B2</c>), sin el, el que arma <c>CreateCustomizationRemap</c> (<c>0x142B7EB90</c>); cuatro ranuras por
+    ''' vertice (cuatro halves y cuatro bytes, <c>0x142B822E0</c>);</item>
+    ''' <item>los huesos de la UNICA paleta, la del origen (<c>0x142B7E854</c> -&gt; <c>0x142B81F90</c>; con remap no se arma la del destino,
+    ''' <c>0x142B7E859..873</c>, y el segundo blend usa la del origen, <c>0x142B7E9A5..B5</c>): los de la skin del <c>_faceBones</c> en su
+    ''' orden y despues los que se le anexan (<c>0x142B864D0</c>), con su mundo en la escena del modelo A y su BoneData;</item>
+    ''' <item>el arreglo de escala de la skin como lo deja el exportador; la traslacion de mundo de la geometria de origen.</item>
+    ''' </list></summary>
+    Private NotInheritable Class FormaDelHorneado
+        Public Posiciones As List(Of System.Numerics.Vector3)
+        Public PesosOrigen As System.Half()
+        Public HuesosOrigen As Byte()
+        Public PesosDestino As System.Half()
+        Public HuesosDestino As Byte()
+        ''' <summary>Los nombres de los huesos propios de la skin del origen (el arreglo se construye sobre estos, CK <c>0x140A92960</c>).</summary>
+        Public NombresDelOrigen As String()
+        Public ReadOnly Mundos As New List(Of Transform_Class)
+        Public ReadOnly BoneData As New List(Of Transform_Class)
+        ''' <summary>La forma trae <c>CustomizationRemapNewBonesData</c> con registros: el exportador deja la skin SIN arreglo.</summary>
+        Public ConHuesosNuevos As Boolean
+        Public Arreglo As BoneScaleArray.EntradaDeEscala()
+        Public Traslacion As System.Numerics.Vector3
+        Public Paleta As Vector128(Of Single)()
+    End Class
+
+    ''' <summary>Largo de un registro de <c>CustomizationRemapNewBonesData</c>: el nombre (0x80), la esfera (0x10) y el NiTransform (0x40)
+    ''' (CK <c>0x142B7E5AB..5C9</c>: largo / 0xD0, con resto: «invalid extradata size», sin huesos nuevos).</summary>
+    Private Const LargoDelHuesoNuevo As Integer = &HD0
+
+    ''' <summary>La <see cref="FormaDelHorneado"/> de un par (plana, <c>_faceBones</c>), o Nothing si el CK no la hornea (ver
+    ''' <see cref="ComputeBakedVertices"/>).</summary>
+    Private Function FormaDelCk(state As BakeState, modelo As ModeloDeOrigen,
+                                destNif As Nifcontent_Class_Manolo, clonedOrigShape As INiShape,
+                                facebonesNif As Nifcontent_Class_Manolo, facebonesShape As INiShape,
+                                ByRef informe As InformeDelHorneado) As FormaDelHorneado
+        ' pre-S7 paso 12g (rev12-09): a parent index of a cloth hkaSkeleton outside [-1, n): nothing of the scene of model A is defined, and
+        ' every shape reads it (CkTelaDelModeloA.InstanciarLaTela)
+        If modelo.EscenaNoDefinida IsNot Nothing Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.TelaConMemoriaNoDefinida, modelo.EscenaNoDefinida)
+            Return Nothing
+        End If
+        Dim fw As New NifRenderableShape(facebonesNif, facebonesShape, 0)
+        Dim fBones = fw.ShapeBones.ToArray()
+        Dim fData = fw.ShapeBoneTransforms.ToArray()
+        If fBones.Length = 0 OrElse fBones.Length <> fData.Length Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.SinAparear, $"the _faceBones skin has {fBones.Length} bone(s) and {fData.Length} BoneData record(s)")
+            Return Nothing
+        End If
+        Dim fGeom = ShapeGeometryFactory.[For](facebonesShape, facebonesNif)
+        Dim fSkin = fGeom.GetSkinning()
+        Dim posiciones = fGeom.GetVertexPositions().ToList()
+        Dim vCount = posiciones.Count
+        ' El exportador aparea por dato y por cantidad de vertices (CK 0x140AA8BCD..F3); el registro tiene cuatro ranuras (CK 0x142B822E0).
+        Dim vPlano = ShapeGeometryFactory.[For](clonedOrigShape, destNif).VertexCount
+        If vPlano <> vCount Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.SinAparear, $"the plain shape has {vPlano} vertices and the _faceBones shape {vCount}")
+            Return Nothing
+        End If
+        If fSkin.WeightsPerVertex <> 4 OrElse fSkin.VertexCount <> vCount Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.SinAparear, $"the _faceBones skin record has {fSkin.WeightsPerVertex} slot(s) for {fSkin.VertexCount} vertices")
+            Return Nothing
+        End If
+
+        Dim f As New FormaDelHorneado With {
+            .Posiciones = posiciones,
+            .PesosOrigen = fSkin.BoneWeights,
+            .HuesosOrigen = fSkin.BoneIndices,
+            .NombresDelOrigen = fBones.Select(Function(b) If(b?.Name?.String, "")).ToArray()
+        }
+        ' Los huesos propios de la skin del origen: su mundo en la escena del modelo A y su BoneData (el del `_faceBones`).
+        For k = 0 To fBones.Length - 1
+            If PaletaConTelaNoDefinida(state, clonedOrigShape, informe, f.NombresDelOrigen(k), modelo) Then Return Nothing
+            f.Mundos.Add(If(MundoDelModeloA(f.NombresDelOrigen(k), fBones(k), modelo, facebonesNif), New Transform_Class()))
+            f.BoneData.Add(fData(k))
+        Next
+
+        Dim remap = ExtraDataBinario(facebonesNif, facebonesShape, "CustomizationRemapData")
+        If remap IsNot Nothing Then
+            ' CK 0x142B7E460: 12 bytes por vertice. Con otro largo el CK solo avisa («Customization remap extra data size mismatch»,
+            ' CK 0x142B7E486..4AB) y sigue: lee r13 + 12 i para i < n (CK 0x142B7E9AA..B2). Mas largo: hornea con los primeros 12 n bytes.
+            ' Mas corto: lee fuera del bloque, memoria que el CK no define: no se hornea, con aviso (decision del usuario rev12-04, 14-dic).
+            If remap.Length <> 12 * vCount Then
+                informe.RemapDeLargoDistinto = True
+                Dim npcR = state.NpcFormID, shR = If(clonedOrigShape.Name?.String, ""), lR = remap.Length, eR = 12 * vCount
+                Logger.LogLazy(Function() $"[FACEGEN-CK] npc=0x{npcR:X8} shape='{shR}': Customization remap extra data size mismatch ({lR} bytes, {eR} expected)")
+                If remap.Length < 12 * vCount Then
+                    RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.RemapMasCortoQueLosVertices,
+                                        $"CustomizationRemapData has {remap.Length} bytes for {vCount} vertices; the CK would read past it")
+                    Return Nothing
+                End If
+            End If
+            ' CK 0x142B7E540: los huesos de CustomizationRemapNewBonesData se buscan por nombre en la escena del modelo A (CK 0x142B7E670..68D) y
+            ' se anexan a la skin del origen con el BoneData del registro (+0x90, CK 0x142B7E6DC..6ED -> CK 0x142B87150; CK 0x142B7E731..740 -> CK 0x142B864D0)
+            Dim nuevos = ExtraDataBinario(facebonesNif, facebonesShape, "CustomizationRemapNewBonesData")
+            If nuevos IsNot Nothing AndAlso nuevos.Length > 0 AndAlso nuevos.Length Mod LargoDelHuesoNuevo = 0 Then
+                For e = 0 To nuevos.Length \ LargoDelHuesoNuevo - 1
+                    Dim o = e * LargoDelHuesoNuevo
+                    Dim fin = Array.IndexOf(nuevos, CByte(0), o, &H80)
+                    Dim nombre = System.Text.Encoding.Latin1.GetString(nuevos, o, If(fin < 0, &H80, fin - o))
+                    If PaletaConTelaNoDefinida(state, clonedOrigShape, informe, nombre, modelo) Then Return Nothing
+                    Dim mundo = MundoDelModeloA(nombre, Nothing, modelo, facebonesNif)
+                    If mundo Is Nothing Then                                        ' CK 0x142B7E6F4..714: baking aborted
+                        RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.HuesoNuevoFueraDeLaEscena,
+                                            $"Bone '{nombre}' missing from '{If(facebonesShape.Name?.String, "")}' - baking aborted")
+                        Return Nothing
+                    End If
+                    f.Mundos.Add(mundo)
+                    f.BoneData.Add(NiTransformDeMemoria(nuevos, o + &H90))
+                Next
+                ' CK 0x140AA8C39..54: con la bandera, el constructor del arreglo con el mapa nulo (p4 = 0 del bake, CK 0x140AB42DE): la skin, sin arreglo
+                f.ConHuesosNuevos = True
+            End If
+            f.PesosDestino = New System.Half(4 * vCount - 1) {}
+            f.HuesosDestino = New Byte(4 * vCount - 1) {}
+            For i = 0 To vCount - 1
+                For s = 0 To 3
+                    f.PesosDestino(4 * i + s) = BitConverter.Int16BitsToHalf(BitConverter.ToInt16(remap, 12 * i + 2 * s))
+                    f.HuesosDestino(4 * i + s) = remap(12 * i + 8 + s)
+                Next
+            Next
+        Else
+            Dim detalleR As String = Nothing
+            Dim motivoR = RemapCreado(f, modelo, destNif, clonedOrigShape, facebonesNif, vCount, detalleR)
+            If motivoR <> MotivoSinHornear.Ninguno Then                             ' CK 0x140AA8C96..9D: sin remap, el exportador no hornea
+                RegistrarSinHornear(state, clonedOrigShape, informe, motivoR, detalleR)
+                Return Nothing
+            End If
+        End If
+
+        ' El arreglo de la skin del origen como lo deja el bake: el pase NNAM del modelo A le da a cada geometria con skin el mapa de peso
+        ' (CK 0x140AB414E -> CK 0x140A92310 -> CK 0x140AAFAB0 -> el constructor CK 0x140A92960, sobre los huesos propios de la skin; sin NNAM ni sculpt
+        ' para una head part, re_paso12.md §2.1) y el exportador lo vuelve a construir con el mapa nulo para las formas con huesos nuevos.
+        ' Sin CustomizationRemapData, CreateCustomizationRemap anexa huesos y no toca el arreglo: sus entradas quedan solo para los huesos
+        ' propios (el CK lee mas alla del arreglo para los anexados, 0x142B7719A..1AA: memoria no definida; la app no les da entrada).
+        f.Arreglo = If(f.ConHuesosNuevos, Nothing, ArregloDelPeso(state, f))
+        If f.Arreglo IsNot Nothing AndAlso f.Mundos.Count > f.Arreglo.Length Then
+            RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.ArregloMasCortoQueLaPaleta,
+                                $"the palette has {f.Mundos.Count} bones and the skin's scale array {f.Arreglo.Length} entries; the CK would read past the array (0x142B7719A..1AA)")
+            Return Nothing
+        End If
+        ' La traslacion de mundo de la geometria de origen en la escena del modelo A ([geo+0xA0], CK 0x142B821CA..D8).
+        f.Traslacion = Transform_Class.GetGlobalTransform(facebonesShape, facebonesNif).Translation
+        f.Paleta = PaletaDeLaForma(f, f.Arreglo)
+        Return f
+    End Function
+
+    ''' <summary><c>CreateCustomizationRemap</c> (CK <c>0x142B7EB90</c>), la rama del exportador sin <c>CustomizationRemapData</c>
+    ''' (<c>0x140AA8C69..CA8</c>): por hueso de la skin del destino, su indice en la paleta del origen por nombre — un hueso propio del
+    ''' origen (<c>0x142B7ED12..7B</c>), uno ya anexado (<c>0x142B7ED85..E08</c>), o el que se busca en la escena del modelo A
+    ''' (<c>0x142B7EF01..F16</c>) y se anexa con el BoneData del DESTINO (<c>0x142B7EF64..F176</c>); si no esta, el remap falla
+    ''' (<c>0x142B7F25F..27E</c>). El registro: los cuatro pesos half del destino (<c>0x142B7F255..259</c>) y sus cuatro indices traducidos
+    ''' (<c>0x142B7F2C0..31A</c>). False si falla.</summary>
+    Private Function RemapCreado(f As FormaDelHorneado, modelo As ModeloDeOrigen, destNif As Nifcontent_Class_Manolo, clonedOrigShape As INiShape,
+                                 facebonesNif As Nifcontent_Class_Manolo, vCount As Integer, ByRef detalle As String) As MotivoSinHornear
+        Dim dw As New NifRenderableShape(destNif, clonedOrigShape, 0)
+        Dim dBones = dw.ShapeBones.ToArray()
+        Dim dData = dw.ShapeBoneTransforms.ToArray()
+        Dim dSkin = ShapeGeometryFactory.[For](clonedOrigShape, destNif).GetSkinning()
+        If dBones.Length = 0 OrElse dBones.Length <> dData.Length OrElse dSkin.WeightsPerVertex <> 4 OrElse dSkin.VertexCount <> vCount Then
+            detalle = $"the plain skin has {dBones.Length} bone(s), {dData.Length} BoneData record(s), {dSkin.WeightsPerVertex} slot(s) for {dSkin.VertexCount} vertices"
+            Return MotivoSinHornear.SinAparear
+        End If
+        ' pre-S7 paso 12g (rev12-10): the CK counts the destination's bones in a byte too (CK 0x142B7F1C5..1D3: inc dl; movzx ebx, dl; cmp ebx,
+        ' the count): with 256 or more the counter wraps and the loop never leaves
+        If dBones.Length >= 256 Then
+            detalle = $"the plain skin has {dBones.Length} bones: CreateCustomizationRemap counts them in a byte (CK 0x142B7F1C5..1D3) and never ends"
+            Return MotivoSinHornear.ElCkNoTermina
+        End If
+        Dim anexados As New List(Of String)
+        Dim indice(dBones.Length - 1) As Integer
+        For i = 0 To dBones.Length - 1
+            Dim nombre = If(dBones(i)?.Name?.String, "")
+            ' the index as the CK counts it, in ONE BYTE (CkBakeVertex.IndiceDelRemapCreado, CK 0x142B7ED0A..F1AB; re_paso12.md §8.2)
+            Dim r = CkBakeVertex.IndiceDelRemapCreado(nombre, f.NombresDelOrigen, anexados)
+            Select Case r.Resultado
+                Case CkBakeVertex.ResultadoDelIndiceDelRemap.NoTermina
+                    detalle = $"bone '{nombre}': CreateCustomizationRemap's byte counter wraps without finding it (256 or more bones, CK 0x142B7ED6D..77 / 0x142B7EDF2..FC) and never ends"
+                    Return MotivoSinHornear.ElCkNoTermina
+                Case CkBakeVertex.ResultadoDelIndiceDelRemap.Nuevo
+                    detalle = DetalleDeTelaNoDefinida(nombre, modelo)            ' pre-S7 paso 12f
+                    If detalle IsNot Nothing Then Return MotivoSinHornear.TelaConMemoriaNoDefinida
+                    Dim mundo = MundoDelModeloA(nombre, Nothing, modelo, facebonesNif)
+                    If mundo Is Nothing Then
+                        detalle = $"Unable to find bone {nombre} in facebones nif. Chargen bake will fail"
+                        Return MotivoSinHornear.HuesoSinEncontrarEnFaceBones
+                    End If
+                    anexados.Add(nombre)                                         ' CK 0x142B7EF3F
+                    f.Mundos.Add(mundo)
+                    f.BoneData.Add(dData(i))
+                    If r.Indice = 255 Then                                       ' CK 0x142B7F186..1AB: only warns, and writes 255
+                        Dim nm = nombre
+                        Logger.LogLazy(Function() $"[FACEGEN-CK] CreateCustomizationRemap : failed to find matching bone in destination skin and failed adding to new list : {nm}")
+                    End If
+            End Select
+            indice(i) = r.Indice
+        Next
+        f.PesosDestino = New System.Half(4 * vCount - 1) {}
+        f.HuesosDestino = New Byte(4 * vCount - 1) {}
+        For s = 0 To 4 * vCount - 1
+            f.PesosDestino(s) = dSkin.BoneWeights(s)
+            Dim b = CInt(dSkin.BoneIndices(s))
+            If b >= indice.Length Then                                              ' CK 0x142B7F2C9..2E6: avisa y lee la tabla mas alla (rev12-04)
+                detalle = $"CreateCustomizationRemap : invalid index in destination buffer. (vertex {s \ 4}, slot {s Mod 4}: bone {b} of {indice.Length})"
+                Return MotivoSinHornear.IndiceFueraDeLaSkinDelDestino
+            End If
+            f.HuesosDestino(s) = CByte(indice(b))
+        Next
+        Return MotivoSinHornear.Ninguno
+    End Function
+
+    ''' <summary>El arreglo de escala de la skin del origen por la ley (<see cref="BoneScaleArray.Construir"/>, el constructor del CK
+    ''' <c>0x140A92960</c> = el del juego FO4 <c>0x140652550</c>) sobre sus huesos propios, con el mapa de peso del bake y sin NNAM ni sculpt.</summary>
+    Private Function ArregloDelPeso(state As BakeState, f As FormaDelHorneado) As BoneScaleArray.EntradaDeEscala()
+        Return BoneScaleArray.Construir(f.NombresDelOrigen, MapaDePesoDelHorneado(state.NpcData?.Record, state.Race, state.IsFemale), Nothing, Nothing)
+    End Function
+
+    ''' <summary>La paleta del bake de la forma con <paramref name="arreglo"/>: cuatro filas por hueso de la paleta
+    ''' (<see cref="CkBakeVertex.PaletaDelHorneado"/>); un hueso sin entrada del arreglo (sin arreglo, o un hueso anexado) va sin ella.</summary>
+    Private Function PaletaDeLaForma(f As FormaDelHorneado, arreglo As BoneScaleArray.EntradaDeEscala()) As Vector128(Of Single)()
+        Dim n = f.Mundos.Count
+        Dim p(4 * n - 1) As Vector128(Of Single)
+        For k = 0 To n - 1
+            Dim e As BoneScaleArray.EntradaDeEscala? = Nothing
+            If arreglo IsNot Nothing AndAlso k < arreglo.Length Then e = arreglo(k)
+            Array.Copy(CkBakeVertex.PaletaDelHorneado(f.Mundos(k), f.BoneData(k), e, f.Traslacion), 0, p, 4 * k, 4)
+        Next
+        Return p
+    End Function
+
+    ''' <summary>Los vertices horneados de la forma: <see cref="CkBakeVertex.VerticeDelHorneado"/> por vertice (CK <c>0x142B7E8E0..9F0</c>), la
+    ''' posicion de origen como los tres halves de su bufer, el registro del origen y la paleta, y el registro del destino con la MISMA
+    ''' paleta. Nothing si un registro nombra, en una ranura que pesa, un hueso fuera de la paleta (el CK leeria fuera de ella:
+    ''' <c>0x142B822E0</c> no acota).</summary>
+    Private Function VerticesDelHorneado(state As BakeState, forma As INiShape, f As FormaDelHorneado, ByRef informe As InformeDelHorneado) As List(Of System.Numerics.Vector3)
+        Dim n = f.Posiciones.Count
+        Dim nHuesos = f.Mundos.Count
+        For i = 0 To n - 1
+            For Each reg In {(f.PesosOrigen, f.HuesosOrigen, "source"), (f.PesosDestino, f.HuesosDestino, "remap")}
+                Dim k = CkBakeVertex.RanuraFueraDeLaPaleta(reg.Item1, reg.Item2, 4 * i, nHuesos)
+                If k >= 0 Then
+                    RegistrarSinHornear(state, forma, informe, MotivoSinHornear.IndiceFueraDeLaPaleta,
+                                        $"vertex {i}, {reg.Item3} record slot {k}: bone {reg.Item2(4 * i + k)} of a palette of {nHuesos}; the CK would read past it")
+                    Return Nothing
+                End If
+            Next
+        Next
+        Dim r As New List(Of System.Numerics.Vector3)(n)
+        For i = 0 To n - 1
+            Dim p = f.Posiciones(i)
+            r.Add(CkBakeVertex.VerticeDelHorneado(CType(p.X, System.Half), CType(p.Y, System.Half), CType(p.Z, System.Half),
+                                                  f.PesosOrigen, f.HuesosOrigen, 4 * i, f.Paleta,
+                                                  f.PesosDestino, f.HuesosDestino, 4 * i, f.Paleta))
+        Next
+        Return r
+    End Function
+
+    ''' <summary>El mundo de un hueso en la escena del modelo A del bake, por nombre: el esqueleto de cara (con la pose FMRS en su capa
+    ''' Morph), si no el de cuerpo, si no el nodo del propio NIF <c>_faceBones</c> (<paramref name="nodo"/>, o el primero con ese nombre).
+    ''' Es el GET por nombre de la escena del CK (<c>vt[0x180]</c>, <c>0x142B7E686</c> / <c>0x142B7EF0A</c>) y la resolucion de los huesos
+    ''' propios de la skin. Nothing si no esta.</summary>
+    Private Function MundoDelModeloA(nombre As String, nodo As NiNode, modelo As ModeloDeOrigen, facebonesNif As Nifcontent_Class_Manolo) As Transform_Class
+        If Not String.IsNullOrEmpty(nombre) Then
+            For Each sk In {modelo.FaceSkel, modelo.BodySkel}
+                If sk Is Nothing OrElse Not sk.HasSkeleton Then Continue For
+                Dim hb As HierarchiBone_class = Nothing
+                If sk.SkeletonDictionary.TryGetValue(nombre, hb) AndAlso hb IsNot Nothing Then Return hb.GetGlobalTransform
+            Next
+        End If
+        If nodo Is Nothing AndAlso Not String.IsNullOrEmpty(nombre) Then
+            nodo = facebonesNif.Blocks.OfType(Of NiNode)().FirstOrDefault(Function(b) String.Equals(b.Name?.String, nombre, StringComparison.OrdinalIgnoreCase))
+        End If
+        Return If(nodo Is Nothing, Nothing, Transform_Class.GetGlobalTransform(nodo, facebonesNif))
+    End Function
+
+    ''' <summary>pre-S7 paso 12f: the detail of a bone of the palette whose node in the scene of model A the CK does not define
+    ''' (<see cref="TelaNoDefinida"/>); Nothing when it is defined.</summary>
+    Private Function DetalleDeTelaNoDefinida(nombre As String, modelo As ModeloDeOrigen) As String
+        Dim m = TelaNoDefinida(nombre, modelo)
+        Return If(m Is Nothing, Nothing, $"bone '{nombre}' of the palette: {m}")
+    End Function
+
+    ''' <summary>pre-S7 paso 12f: True (and the shape registered as not baked, <see cref="MotivoSinHornear.TelaConMemoriaNoDefinida"/>) when the
+    ''' bone <paramref name="nombre"/> of the palette reads a node the cloth instancing leaves undefined.</summary>
+    Private Function PaletaConTelaNoDefinida(state As BakeState, forma As INiShape, ByRef informe As InformeDelHorneado, nombre As String, modelo As ModeloDeOrigen) As Boolean
+        Dim d = DetalleDeTelaNoDefinida(nombre, modelo)
+        If d Is Nothing Then Return False
+        RegistrarSinHornear(state, forma, informe, MotivoSinHornear.TelaConMemoriaNoDefinida, d)
+        Return True
+    End Function
+
+    ''' <summary>Un NiTransform de Fallout 4 como esta en memoria (las tres filas de 4 floats con su carril w, la traslacion y la escala; el
+    ''' formato del registro de <c>CustomizationRemapNewBonesData</c> en <c>+0x90</c>, que CK <c>0x142B87150</c> copia al BoneData). El carril w
+    ''' de las filas es relleno (0 en los 355 registros del corpus, re_paso12.md §3) y la app no lo lleva.</summary>
+    Private Function NiTransformDeMemoria(b As Byte(), o As Integer) As Transform_Class
+        Dim fl = Function(d As Integer) BitConverter.ToSingle(b, o + d)
+        Return New Transform_Class With {
+            .Rotation = New Structs.Matrix33 With {.M11 = fl(&H0), .M12 = fl(&H4), .M13 = fl(&H8),
+                                           .M21 = fl(&H10), .M22 = fl(&H14), .M23 = fl(&H18),
+                                           .M31 = fl(&H20), .M32 = fl(&H24), .M33 = fl(&H28)},
+            .Translation = New System.Numerics.Vector3(fl(&H30), fl(&H34), fl(&H38)),
+            .Scale = fl(&H3C)
+        }
+    End Function
+
+    ''' <summary>Una fila del diagnóstico de fidelidad (ver <see cref="CollectHeadFidelity"/>).</summary>
     Public Class HeadFidelityRow
         Public Property NpcFormID As UInteger
         Public Property ShapeName As String = ""
-        ''' <summary>El shape trae <c>CustomizationRemapNewBonesData</c> ⇒ el CK NO le hornea el
-        ''' body-weight en ninguna de las dos pasadas ⇒ es donde puede haber divergencia.</summary>
+        ''' <summary>La forma trae <c>CustomizationRemapNewBonesData</c> ⇒ el exportador del CK deja su skin SIN arreglo y el peso no se
+        ''' hornea ⇒ es donde puede haber divergencia.</summary>
         Public Property HasRemapFlag As Boolean
         Public Property VertexCount As Integer
         Public Property MaxD As Double
         Public Property Rms As Double
-        ''' <summary>Vértices con peso en UN solo hueso del rig plano. Si dominan, la corrección
-        ''' <c>B_k·S_k·inv(B_k)</c> es POR HUESO y no hace falta ningún canal per-vértice.</summary>
+        ''' <summary>Vértices con peso en UN solo hueso del registro del destino. Si dominan, la corrección es POR HUESO y no hace falta
+        ''' ningún canal per-vértice.</summary>
         Public Property SingleBoneVerts As Integer
         Public Property MultiBoneVerts As Integer
     End Class
 
-    ''' <summary>OFF por defecto. Lo enciende el CLI (<c>--headfidelity</c>). NO altera nada de lo que
-    ''' el bake escribe — sólo mide.</summary>
+    ''' <summary>OFF por defecto. Lo enciende el CLI (<c>--headfidelity</c>). NO altera nada de lo que el bake escribe — sólo mide.</summary>
     Public HeadFidelityEnabled As Boolean = False
     Private ReadOnly _headFidelityRows As New List(Of HeadFidelityRow)
     Private ReadOnly _headFidelityLock As New Object()
@@ -508,234 +968,51 @@ Public Module FaceGenBuildPipeline
         End SyncLock
     End Function
 
-    ''' <summary>ETAPA 1 del diagnostico de fidelidad del preview: mide por shape cuanto se aparta lo que MUESTRA
-    ''' EL PREVIEW de lo que MUESTRA EL JUEGO, sin abrir la app.
+    ''' <summary>Diagnostico de fidelidad (<c>--headfidelity</c>): por forma, cuanto se aparta lo que DIBUJA EL JUEGO (la forma plana horneada
+    ''' re-skineada con el peso vivo) de lo que el bake del CK dejo (la misma forma con la paleta con que se horneo):
     ''' <code>
-    '''   preview = v_world                                                      (el forward del bake)
-    '''   juego   = Mtot_plano(bind.bw_vivo) * inv(Mtot_plano(bind.bw_ck)) * v_world
+    '''   juego = SkinBlend(v_horneado, registro del destino, paleta con el arreglo del peso)
+    '''   bake  = SkinBlend(v_horneado, registro del destino, paleta del bake)
     ''' </code>
-    ''' El render produce por construccion el mismo v_world que el forward del bake, asi que la diferencia se
-    ''' calcula entera offline. Las dos paletas salen de <see cref="BuildBindResolver"/>: bw_ck es lo que el bake
-    ''' efectivamente invirtio y bw_vivo el mismo body-weight sin ese gate, que es lo que el motor aplica al
-    ''' esqueleto tenga o no la flag (la flag solo decide si el CK lo HORNEA).
-    ''' <para>AUTOCHEQUEO: en las shapes sin esa flag las dos paletas son identicas, asi que tiene que dar 0
-    ''' EXACTO; si da distinto, lo que esta mal es la medicion, no el bake.</para></summary>
-    Private Sub CollectHeadFidelity(state As BakeState, destNif As Nifcontent_Class_Manolo,
-                                     wr As WorldVertResult, vWorld As Vector3d(),
-                                     shapeBones As NiNode(), shapeLocalTs As Transform_Class(),
-                                     shapeGlobal As Matrix4d, skin As ShapeSkinningData, wpv As Integer,
-                                     precomputedBakeBind As Matrix4d(),
-                                     hasRemapFlag As Boolean, shapeName As String)
-        Dim nBones = shapeBones.Length
-        If nBones = 0 OrElse vWorld Is Nothing OrElse vWorld.Length = 0 Then Return
-
-        ' Paleta VIVA = la del bake pero con el body-weight SIN el gate de la flag.
-        Dim bwLiveSkel As SkeletonInstance = Nothing
-        Dim bwLivePose = BuildBakeBodyWeightPose(state, wr.BodySkel)
-        If bwLivePose IsNot Nothing Then
-            bwLiveSkel = LoadBodySkeleton(state)
-            If bwLiveSkel IsNot Nothing AndAlso bwLiveSkel.HasSkeleton Then
-                bwLiveSkel.ApplyBoneMorphPose(bwLivePose)
-            Else
-                bwLiveSkel = Nothing
-            End If
-        End If
-
-        Dim liveResolver = BuildBindResolver(wr.FaceSkel, wr.BodySkel, destNif, bwLiveSkel)
-        Dim precomputedLive(nBones - 1) As Matrix4d
-        For k = 0 To nBones - 1
-            Dim t As Transform_Class = Nothing
-            If liveResolver IsNot Nothing Then t = liveResolver(shapeBones(k))
-            If t Is Nothing Then t = Transform_Class.GetGlobalTransform(shapeBones(k), destNif)
-            If t Is Nothing Then t = New Transform_Class()
-            precomputedLive(k) = shapeGlobal * t.ComposeTransforms(shapeLocalTs(k)).ToMatrix4d()
+    ''' Las dos paletas salen de la misma sede (<see cref="PaletaDeLaForma"/>) y difieren SOLO en el arreglo: la del bake lleva el que deja el
+    ''' exportador (ninguno con <c>CustomizationRemapNewBonesData</c>, <c>0x140AA8C39..54</c>); la viva, el del pase de peso sin ese reseteo
+    ''' (el motor le da el peso a la cabeza tenga o no la bandera: la bandera solo decide si el CK lo HORNEA).
+    ''' <para>AUTOCHEQUEO: en las formas sin esa bandera las dos paletas son identicas, asi que tiene que dar 0 EXACTO; si da distinto, lo que
+    ''' esta mal es la medicion, no el bake.</para></summary>
+    Private Sub CollectHeadFidelity(state As BakeState, f As FormaDelHorneado, baked As List(Of System.Numerics.Vector3), shapeName As String)
+        Dim n = baked.Count
+        If n = 0 Then Return
+        Dim viva = If(f.ConHuesosNuevos, PaletaDeLaForma(f, ArregloDelPeso(state, f)), f.Paleta)
+        Dim ssq As Double = 0, mx As Double = 0, nUsed As Integer = 0, nSingle As Integer = 0, nMulti As Integer = 0
+        For i = 0 To n - 1
+            Dim nb = 0
+            For s = 0 To 3
+                If CSng(f.PesosDestino(4 * i + s)) > 0.0F Then nb += 1
+            Next
+            If nb <= 1 Then nSingle += 1 Else nMulti += 1
+            Dim v = Vector128.Create(baked(i).X, baked(i).Y, baked(i).Z, 1.0F)
+            Dim juego = CkBakeVertex.SkinBlend(v, f.PesosDestino, f.HuesosDestino, 4 * i, viva, False)
+            Dim bake = CkBakeVertex.SkinBlend(v, f.PesosDestino, f.HuesosDestino, 4 * i, f.Paleta, False)
+            Dim dx = CDbl(juego.GetElement(0)) - bake.GetElement(0), dy = CDbl(juego.GetElement(1)) - bake.GetElement(1), dz = CDbl(juego.GetElement(2)) - bake.GetElement(2)
+            Dim d = Math.Sqrt(dx * dx + dy * dy + dz * dz)
+            If Double.IsNaN(d) Then Continue For
+            ssq += d * d : nUsed += 1
+            If d > mx Then mx = d
         Next
-
-        Dim m = MeasureOldVsNewWorld(vWorld, shapeBones, skin, wpv, precomputedBakeBind, precomputedLive)
-
         Dim row As New HeadFidelityRow With {
             .NpcFormID = state.NpcFormID,
             .ShapeName = shapeName,
-            .HasRemapFlag = hasRemapFlag,
-            .VertexCount = vWorld.Length,
-            .MaxD = m.MaxD,
-            .Rms = m.Rms,
-            .SingleBoneVerts = m.NSingle,
-            .MultiBoneVerts = m.NMulti
+            .HasRemapFlag = f.ConHuesosNuevos,
+            .VertexCount = n,
+            .MaxD = mx,
+            .Rms = If(nUsed > 0, Math.Sqrt(ssq / nUsed), 0.0),
+            .SingleBoneVerts = nSingle,
+            .MultiBoneVerts = nMulti
         }
         SyncLock _headFidelityLock
             _headFidelityRows.Add(row)
         End SyncLock
     End Sub
-
-    ''' <summary>Divergencia de POSICIÓN EN PANTALLA (world-space) entre el camino VIEJO y el NUEVO, por
-    ''' vértice. <c>vWorld</c> = lo que dibuja el camino viejo (el <c>_faceBones</c> skineado en vivo);
-    ''' <c>vGame = M_live · inv(M_bind_ck) · vWorld</c> = lo que dibuja el nuevo (la malla plana horneada,
-    ''' re-skineada con la paleta viva). <c>d = |vGame − vWorld|</c> en unidades de juego.
-    ''' <para>Es la MISMA cuenta que valida el modo <c>--headfidelity</c> (control 8,5e-14). Extraída para
-    ''' que el batch offline (<see cref="CollectHeadFidelity"/>) y el log LIVE del toggle usen una sola
-    ''' implementación.</para></summary>
-    Private Function MeasureOldVsNewWorld(vWorld As Vector3d(), shapeBones As NiNode(),
-                                           skin As ShapeSkinningData, wpv As Integer,
-                                           precomputedBakeBind As Matrix4d(), precomputedLive As Matrix4d()) _
-                                           As (MaxD As Double, Rms As Double, WorstIdx As Integer,
-                                               WorstOld As Vector3d, WorstNew As Vector3d,
-                                               NSingle As Integer, NMulti As Integer, NUsed As Integer)
-        Dim nBones = shapeBones.Length
-        Dim ckW(EngineSkin.Slots - 1) As Single
-        ' Una paleta plana por cada una de las dos paletas, armadas una sola vez.
-        Dim flatPalBind = FastGeom.BuildFlatPaletteS(precomputedBakeBind)
-        Dim flatPalLive = FastGeom.BuildFlatPaletteS(precomputedLive)
-        Dim ssq As Double = 0, mx As Double = 0, worstIdx As Integer = -1
-        Dim worstOld As Vector3d = Nothing, worstNew As Vector3d = Nothing
-        Dim nSingle As Integer = 0, nMulti As Integer = 0, nUsed As Integer = 0
-        For i = 0 To vWorld.Length - 1
-            ' Cuántos huesos del rig PLANO pesan en este vértice (decide si la corrección es por-hueso).
-            Dim nb = 0
-            If skin.BoneWeights IsNot Nothing AndAlso i < skin.VertexCount Then
-                For j = 0 To wpv - 1
-                    If CSng(skin.BoneWeights(i * wpv + j)) > 0.0F Then nb += 1
-                Next
-            End If
-            If nb <= 1 Then nSingle += 1 Else nMulti += 1
-
-            Dim mBind = BlendMtot(precomputedBakeBind, skin, i, wpv, nBones, ckW, flatPalBind)
-            Dim mLive = BlendMtot(precomputedLive, skin, i, wpv, nBones, ckW, flatPalLive)
-            Try
-                Dim inv = Matrix4d.Invert(EngineSkin.ReanchorAffine(mBind))
-                Dim vLocal = Vector3d.TransformPosition(vWorld(i), inv)
-                Dim vGame = Vector3d.TransformPosition(vLocal, EngineSkin.ReanchorAffine(mLive))
-                Dim d = (vGame - vWorld(i)).Length
-                ssq += d * d
-                nUsed += 1
-                If d > mx Then
-                    mx = d : worstIdx = i : worstOld = vWorld(i) : worstNew = vGame
-                End If
-            Catch
-                ' Mtot singular — el bake ya lo contabiliza aparte; acá simplemente no aporta a la métrica.
-            End Try
-        Next
-        Return (mx, If(nUsed > 0, Math.Sqrt(ssq / nUsed), 0.0), worstIdx, worstOld, worstNew, nSingle, nMulti, nUsed)
-    End Function
-
-    ''' <summary>invBind por hueso para el lado <b>DESTINO</b> del bake (el inverso), con la paleta que usa el
-    ''' <b>MOTOR</b>: la del <c>_faceBones</c> para los huesos que ese rig declara y la del NIF plano para los que
-    ''' no.
-    ''' <para>El inverso de la app estaba MAL: reconstruia desde el skin del propio shape destino con la paleta
-    ''' del destino, que es literalmente la rama de FALLBACK de <c>ApplyCustomizationRemap</c>. Y 501 de 501
-    ''' shapes <c>_faceBones</c> vanilla traen CustomizationRemapData (0 de 501 planos la traen), asi que el motor
-    ''' NUNCA toma esa rama para una head part del juego.</para>
-    ''' <para>Alcanza con sustituir el invBind, sin parsear el remap: los pesos del remap son bit-identicos a los
-    ''' del shape plano (8660/8660 vertices en 6 pares vanilla) y lo unico que cambia son los indices, que apuntan
-    ''' a la paleta del source. Toda la diferencia colapsa al invBind por hueso, y el apareo del motor es por
-    ''' nombre igual que aca. El RE completo esta en 40-bake-leyes-fo4.</para>
-    ''' <para>Magnitud, que no es lo mismo que correctitud: mueve la salida max 2,97e-4 / rms 2,20e-5 sobre
-    ''' 607.376 vertices, y solo es discriminable donde los binds difieren (FemaleHeadHuman mejora un 24 % contra
-    ''' el CK). ⛔ Que la correccion sea chica no la hace opcional.</para>
-    ''' <para>⛔ Corolario para el RENDER: al DIBUJAR hay que seguir usando el invBind del NIF PLANO. Medido sobre
-    ''' 301 FaceGeom del BA2, el BoneData que el CK escribe a disco es el del plano en 8.186 entradas contra 0 del
-    ''' <c>_faceBones</c>. Esta sustitucion es SOLO del inverso del bake.</para>
-    ''' <para>Degrada, no rompe: sin NIF <c>_faceBones</c>, sin shape, o si un hueso del rig plano no aparece en
-    ''' el <c>_faceBones</c>, esa entrada se queda con el invBind del plano, que es exactamente lo que el motor
-    ''' anexa.</para></summary>
-    Private Function BuildEngineInverseBinds(shapeBones As NiNode(),
-                                              flatLocalTs As Transform_Class(),
-                                              facebonesNif As Nifcontent_Class_Manolo,
-                                              facebonesShape As INiShape) As Transform_Class()
-        Dim n = shapeBones.Length
-        Dim outT(n - 1) As Transform_Class
-        Array.Copy(flatLocalTs, outT, n)
-        If facebonesNif Is Nothing OrElse facebonesShape Is Nothing Then Return outT
-        Try
-            Dim fw As New NifRenderableShape(facebonesNif, facebonesShape, 0)
-            Dim fb = fw.ShapeBones
-            Dim ft = fw.ShapeBoneTransforms
-            If fb Is Nothing OrElse ft Is Nothing OrElse fb.Count <> ft.Count Then Return outT
-            Dim byName As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
-            For j = 0 To fb.Count - 1
-                Dim nm = If(fb(j)?.Name?.String, "")
-                If nm <> "" Then byName(nm) = ft(j)
-            Next
-            For k = 0 To n - 1
-                Dim nm = If(shapeBones(k)?.Name?.String, "")
-                If nm = "" Then Continue For
-                Dim t As Transform_Class = Nothing
-                If byName.TryGetValue(nm, t) AndAlso t IsNot Nothing Then outT(k) = t
-            Next
-        Catch ex As Exception
-            ' Cualquier fallo ⇒ se queda con el invBind del plano (comportamiento previo).
-        End Try
-        Return outT
-    End Function
-
-    ''' <summary>Mezcla per-vértice de la paleta del DESTINO: Σ w·M con la ley de pesos del MOTOR
-    ''' (<see cref="Fo4EngineSkin"/>) y los mismos fallbacks (fila sin skin, Σw=0) que
-    ''' venía haciendo el inverso del bake inline. UNA sola implementación: la consumen el inverso de
-    ''' <see cref="BakeShape"/> y el diagnóstico <see cref="CollectHeadFidelity"/>, así no pueden
-    ''' divergir. <paramref name="ckW"/> es un buffer reusable del caller (evita alocar por vértice).</summary>
-    ''' <param name="flatPal">Paleta plana de <paramref name="precomputed"/>, armada UNA vez por shape
-    ''' con <c>FastGeom.BuildFlatPalette</c>. Es lo que habilita el camino vectorial; con
-    ''' <c>Nothing</c> el blend cae al escalar y da exactamente lo mismo (lo garantiza el gate
-    ''' <c>skin-blend</c>, que compara los dos caminos BIT A BIT sobre esta misma función).</param>
-    Private Function BlendMtot(precomputed As Matrix4d(), skin As ShapeSkinningData,
-                                i As Integer, wpv As Integer, nBones As Integer,
-                                ckW As Single(), Optional flatPal As Single() = Nothing) As Matrix4d
-        ' EL CUERPO SE FUE A SkinningHelper.BlendBoneMatrices. Acá había una TERCERA copia escrita
-        ' a mano de la misma ley (la 4ta estaba en SkinBakeMath), y el precio no era sólo la
-        ' duplicación: el gate `skin-blend` de FaceGenBuilder afirma que "el bake usa esa misma ley,
-        ' asi que una divergencia ahi saldria a los vertices horneados" — y era FALSO, porque el bake
-        ' no llamaba a la función que el gate prueba. Compartían la LEY, no el CÓDIGO, que es
-        ' exactamente lo que esta misma release corrigió en BuildPosePalette y en
-        ' FillPerVertexSkinMatrix (y ahí, factorizar destapó una SEGUNDA divergencia que no se veía
-        ' mirando los dos cuerpos por separado).
-        ' De paso el bake pasa a usar el blend VECTORIAL: el SIMD de FastGeom entró por dentro de
-        ' BlendBoneMatrices y por eso nunca lo había tocado.
-        '
-        ' `ckW` ya no se usa: la normalización del motor vive adentro de BlendBoneMatrices, con su
-        ' propio scratch por hilo. Se conserva en la firma para no tocar a los llamadores.
-        '
-        ' Las TRES diferencias textuales que tenía esta copia, revisadas una por una antes de borrarla:
-        '   1. no exigía `available >= Slots` antes de TryComputeWeights ⇒ INERTE: TryComputeWeights ya
-        '      rechaza solo con `wpv <> Slots` y con `baseSlot + Slots > flatWgt.Length`.
-        '   2. recorría `wpv` sin acotar contra el largo del array; BlendBoneMatrices acota con
-        '      `available` ⇒ sólo se separan con un array corto, donde ésta reventaba.
-        '   3. con `nBones = 0` dejaba `Matrix4d.Zero` (manda TODO vértice al origen);
-        '      BlendBoneMatrices devuelve Identity, que es lo defendible.
-        ' Ninguna de las tres ocurre con entrada sana ⇒ se predijo CERO bytes, y se midió.
-        Dim flatIdx = skin.BoneIndices
-        Dim flatWgt = skin.BoneWeights
-        ' El guard por FILA (`i < skin.VertexCount`) es de acá: BlendBoneMatrices no conoce el índice
-        ' de vértice. Sin fila de skin se pasa Nothing, que es su camino de "sin skin" y devuelve
-        ' precomputed(0) — el mismo resultado que daba el fallback de Σw=0 de esta copia.
-        If flatIdx Is Nothing OrElse flatWgt Is Nothing OrElse i >= skin.VertexCount Then
-            Return SkinningHelper.BlendBoneMatrices(Nothing, Nothing, 0, wpv, precomputed, flatPal)
-        End If
-        Return SkinningHelper.BlendBoneMatrices(flatWgt, flatIdx, i * wpv, wpv, precomputed, flatPal)
-    End Function
-
-    ''' <summary>Walk the face skeleton hierarchy from <paramref name="boneName"/> upward
-    ''' until we hit a bone whose name is in <paramref name="palette"/>. Returns the matching
-    ''' bone name, or empty string if the walk reaches the root without finding one.</summary>
-    Public Function WalkParentToPaletteAncestor(boneName As String,
-                                                 faceSkel As SkeletonInstance,
-                                                 palette As HashSet(Of String)) As String
-        If faceSkel Is Nothing OrElse Not faceSkel.HasSkeleton Then Return ""
-        If palette Is Nothing OrElse palette.Count = 0 Then Return ""
-        If String.IsNullOrEmpty(boneName) Then Return ""
-        ' Direct hit: the bone itself is already in palette (typical for body bones in the FBNS shape).
-        If palette.Contains(boneName) Then Return boneName
-
-        Dim current = boneName
-        Dim guard = 0
-        While guard < 32  ' Sanity bound — vanilla face skeleton has depth <10.
-            guard += 1
-            Dim parent = faceSkel.GetParentNodeNameSkeleton(current)
-            If String.IsNullOrEmpty(parent) Then Return ""
-            If palette.Contains(parent) Then Return parent
-            current = parent
-        End While
-        Return ""
-    End Function
 
     ''' <summary>SYNC: RENDER == BAKE — lado BAKE. Aplica los morphs de vértice del `.tri` (chargen, y en
     ''' SSE también el de raza) al array de vértices del shape IN PLACE, usando el MISMO plan que arma el
@@ -743,7 +1020,7 @@ Public Module FaceGenBuildPipeline
     ''' un segundo camino de morph rompe WYSIWYG en silencio. Ver 00-reglas-dos-juegos-y-render-bake.md §1.
     ''' <para>Es <c>Friend</c> para que el bake de SSE —que no tiene rig <c>_faceBones</c> y por eso nunca
     ''' entra a <see cref="BakeShape"/>— pueda morphear el shape clonado directo. FO4 llega por
-    ''' <see cref="ComputeWorldVerticesForShape"/>. No-op si el HDPT no declara tri de chargen o si el plan
+    ''' <see cref="PrepararModeloDeOrigen"/>. No-op si el HDPT no declara tri de chargen o si el plan
     ''' no tiene canales que apliquen.</para></summary>
     Friend Sub ApplyChargenMorphsInPlace(nif As Nifcontent_Class_Manolo,
                                            shape As INiShape,
@@ -942,8 +1219,8 @@ Public Module FaceGenBuildPipeline
     ''' reusan para todas sus shapes. Antes cada shape volvía a pedirlos: con el bake de disco eso era
     ''' 2 lecturas × N shapes por NPC, y con el PREVIEW pasó a ser 2×N por cada tick de slider FMRS
     ''' (el provider re-hornea dentro de PipelineStep_Morphs). Sigue habiendo un <c>SkeletonInstance</c>
-    ''' NUEVO por shape a propósito: el bake les aplica poses distintas (el body-weight se saltea en las
-    ''' shapes con <c>CustomizationRemapNewBonesData</c>) e inyecta huesos de cloth por shape.</summary>
+    ''' NUEVO por shape a propósito: la escena del modelo A de cada forma se arma desde el archivo (pre-S7 paso 12e: con la tela del pelo del
+    ''' NPC, BakeState.TelaDelModeloA, creada en el esqueleto de cara por CrearLaTelaEnLaEscena).</summary>
     Private Function LoadFaceSkeleton(state As BakeState) As SkeletonInstance
         Dim bytes = state.FaceSkeletonBytes
         If bytes Is Nothing Then
@@ -974,40 +1251,6 @@ Public Module FaceGenBuildPipeline
         Dim skel As New SkeletonInstance()
         If Not skel.LoadFromKey(key) Then Return Nothing
         Return skel
-    End Function
-
-    Private Function BuildPoseResolver(faceSkel As SkeletonInstance,
-                                        bodySkel As SkeletonInstance,
-                                        shapeNif As Nifcontent_Class_Manolo) As Func(Of NiNode, Transform_Class)
-        Return Function(boneNode As NiNode) As Transform_Class
-                   If boneNode Is Nothing Then Return Nothing
-                   Dim boneName = If(boneNode.Name?.String, "")
-                   If boneName = "" Then Return Nothing
-
-                   ' 1) Face skel wins (FMRS bone-morph folded in via ApplyBoneMorphPose →
-                   ' GetGlobalTransform includes the MorphDeltaTransform layer).
-                   If faceSkel IsNot Nothing AndAlso faceSkel.HasSkeleton Then
-                       Dim hb As HierarchiBone_class = Nothing
-                       If faceSkel.SkeletonDictionary.TryGetValue(boneName, hb) AndAlso hb IsNot Nothing Then
-                           Return hb.GetGlobalTransform
-                       End If
-                   End If
-
-                   ' 2) Body skel fallback. GetGlobalTransform (NOT OriginalGetGlobalTransform) so the
-                   ' MorphDeltaTransform layer is included: the only morph applied to bodySkel here is
-                   ' the CK NNAM neck-fat scale on the literal "Neck" bone (see ComputeWorldVerticesForShape).
-                   ' Every other body bone has MorphDeltaTransform=Nothing, so GetGlobalTransform == bind
-                   ' for them — identical to the previous OriginalGetGlobalTransform for all non-Neck bones.
-                   If bodySkel IsNot Nothing AndAlso bodySkel.HasSkeleton Then
-                       Dim hb As HierarchiBone_class = Nothing
-                       If bodySkel.SkeletonDictionary.TryGetValue(boneName, hb) AndAlso hb IsNot Nothing Then
-                           Return hb.GetGlobalTransform
-                       End If
-                   End If
-
-                   ' 3) Last fallback: walk the bone's parent chain in the shape's own NIF.
-                   Return Transform_Class.GetGlobalTransform(boneNode, shapeNif)
-               End Function
     End Function
 
 End Module

@@ -255,7 +255,7 @@ Public NotInheritable Class SceneNifExporter
             If srcRenderable.RenderHide Then Continue For
             ' Bandera PROPIA del export, NO la casilla de render: los bytes del NIF no dependen de una
             ' preferencia del preview. Mismo filtro que Export, para medir y escribir lo mismo.
-            If Not incluirHelpers AndAlso srcRenderable.IsHelperShape Then Continue For
+            If Not incluirHelpers AndAlso HelperShapeGate.IsHelperOrMarker(srcRenderable) Then Continue For
             If Not mesh.OcclusionEvaluated Then Continue For
             Try
                 If mesh.MeshData.Meshgeometry.Vertices IsNot Nothing Then
@@ -424,7 +424,7 @@ Public NotInheritable Class SceneNifExporter
             Dim srcRenderable = mesh.MeshData.Shape
             If srcRenderable.RenderHide Then Continue For
             ' Ver MeasureBakedBounds: mismo filtro, para que el bbox que se ofrece describa lo que se escribe.
-            If Not opts.IncludeHelperShapes AndAlso srcRenderable.IsHelperShape Then Continue For
+            If Not opts.IncludeHelperShapes AndAlso HelperShapeGate.IsHelperOrMarker(srcRenderable) Then Continue For
             Dim srcINiShape = srcRenderable.NifShape
             Dim srcNif = srcRenderable.NifContent
             If srcINiShape Is Nothing OrElse srcNif Is Nothing Then Continue For

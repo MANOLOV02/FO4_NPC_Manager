@@ -756,7 +756,7 @@ Public Module PresetCategoryFilter
     ''' primera.</para></summary>
     Friend Sub PorCanal(cat As PresetCategory, isSse As Boolean, accion As AccionDeCanal)
         If accion Is Nothing Then Return
-        For Each nombre In CanalesDe(cat, isSse)
+        For Each nombre As String In CanalesDe(cat, isSse)
             Dim f = CampoDelPreset(nombre)
             accion(nombre, Function(p) f.GetValue(p), Sub(p, v) f.SetValue(p, v))
         Next

@@ -55,8 +55,19 @@ Partial Class MainForm
         LabelPreviewMode = New Label()
         ComboBoxPreviewMode = New ComboBox()
         ComboBoxGender = New ComboBox()
+        LabelListLevel = New Label()
+        NumericListLevel = New NumericUpDown()
         LabelOutfit = New Label()
         ComboBoxOutfit = New ComboBox()
+        PanelListas = New TableLayoutPanel()
+        PanelVariant = New TableLayoutPanel()
+        LabelVariantSlot = New Label()
+        ComboBoxVariantSlot = New ComboBox()
+        LabelVariant = New Label()
+        ComboBoxVariant = New ComboBox()
+        LabelOutfitVariant = New Label()
+        ComboBoxOutfitVariant = New ComboBox()
+        ToolTipVariant = New ToolTip(components)
         LabelMorphs = New Label()
         CheckBoxApplyBoneMorphs = New CheckBox()
         CheckBoxApplyVertexMorphs = New CheckBox()
@@ -135,10 +146,13 @@ Partial Class MainForm
         PanelRecordDetails.SuspendLayout()
         PanelPreviewLayout.SuspendLayout()
         PanelPreviewToolbar.SuspendLayout()
+        PanelListas.SuspendLayout()
+        PanelVariant.SuspendLayout()
         PanelActionsToolbar.SuspendLayout()
         PanelPreviewHost.SuspendLayout()
         PanelAnimBar.SuspendLayout()
         CType(NumericAnimFrameMs, ComponentModel.ISupportInitialize).BeginInit()
+        CType(NumericListLevel, ComponentModel.ISupportInitialize).BeginInit()
         StatusStrip1.SuspendLayout()
         SuspendLayout()
         ' 
@@ -501,8 +515,7 @@ Partial Class MainForm
         PanelPreviewToolbar.Controls.Add(CheckBoxRenderGore, 5, 3)
         PanelPreviewToolbar.Controls.Add(CheckBoxBodyTri, 4, 2)
         PanelPreviewToolbar.Controls.Add(LabelPreviewMode, 0, 0)
-        PanelPreviewToolbar.Controls.Add(ComboBoxPreviewMode, 1, 0)
-        PanelPreviewToolbar.Controls.Add(ComboBoxGender, 2, 0)
+        PanelPreviewToolbar.Controls.Add(PanelListas, 1, 0)
         PanelPreviewToolbar.Controls.Add(LabelOutfit, 0, 1)
         PanelPreviewToolbar.Controls.Add(ComboBoxOutfit, 1, 1)
         PanelPreviewToolbar.Controls.Add(LabelMorphs, 0, 2)
@@ -557,34 +570,53 @@ Partial Class MainForm
         ' 
         LabelPreviewMode.Anchor = AnchorStyles.Left
         LabelPreviewMode.AutoSize = True
-        LabelPreviewMode.Location = New Point(2, 10)
-        LabelPreviewMode.Margin = New Padding(2, 6, 4, 0)
+        LabelPreviewMode.Location = New Point(2, 8)
+        LabelPreviewMode.Margin = New Padding(2, 0, 4, 0)
         LabelPreviewMode.Name = "LabelPreviewMode"
         LabelPreviewMode.Size = New Size(51, 15)
         LabelPreviewMode.TabIndex = 0
         LabelPreviewMode.Text = "Preview:"
         ' 
+        ' LabelListLevel
+        ' 
+        LabelListLevel.Anchor = AnchorStyles.Left
+        LabelListLevel.AutoSize = True
+        LabelListLevel.Margin = New Padding(2, 0, 4, 0)
+        LabelListLevel.Name = "LabelListLevel"
+        LabelListLevel.TabIndex = 20
+        LabelListLevel.Text = "List level:"
+        ' 
+        ' NumericListLevel
+        ' 
+        NumericListLevel.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        NumericListLevel.Margin = New Padding(2, 2, 8, 2)
+        NumericListLevel.TextAlign = HorizontalAlignment.Right
+        NumericListLevel.Minimum = New Decimal(New Integer() {1, 0, 0, 0})
+        NumericListLevel.Maximum = New Decimal(New Integer() {65535, 0, 0, 0})
+        NumericListLevel.Value = New Decimal(New Integer() {1, 0, 0, 0})
+        NumericListLevel.Name = "NumericListLevel"
+        NumericListLevel.TabIndex = 21
+        ' 
         ' ComboBoxPreviewMode
         ' 
-        ComboBoxPreviewMode.Dock = DockStyle.Fill
+        ComboBoxPreviewMode.Anchor = AnchorStyles.Left
         ComboBoxPreviewMode.DropDownStyle = ComboBoxStyle.DropDownList
         ComboBoxPreviewMode.Items.AddRange(New Object() {"Full Character", "Only Face"})
-        ComboBoxPreviewMode.Location = New Point(72, 2)
+        ComboBoxPreviewMode.Location = New Point(2, 2)
         ComboBoxPreviewMode.Margin = New Padding(2, 2, 4, 2)
         ComboBoxPreviewMode.Name = "ComboBoxPreviewMode"
-        ComboBoxPreviewMode.Size = New Size(209, 23)
+        ComboBoxPreviewMode.Size = New Size(120, 23)
         ComboBoxPreviewMode.TabIndex = 1
         ' 
         ' ComboBoxGender
         ' 
-        PanelPreviewToolbar.SetColumnSpan(ComboBoxGender, 4)
-        ComboBoxGender.Dock = DockStyle.Fill
+        ComboBoxGender.Anchor = AnchorStyles.Left
         ComboBoxGender.DropDownStyle = ComboBoxStyle.DropDownList
         ComboBoxGender.Items.AddRange(New Object() {"Random", "Male", "Female"})
-        ComboBoxGender.Location = New Point(287, 2)
-        ComboBoxGender.Margin = New Padding(2, 2, 4, 2)
+        ComboBoxGender.Location = New Point(128, 2)
+        ComboBoxGender.Margin = New Padding(2, 2, 8, 2)
         ComboBoxGender.Name = "ComboBoxGender"
-        ComboBoxGender.Size = New Size(854, 23)
+        ComboBoxGender.Size = New Size(90, 23)
         ComboBoxGender.TabIndex = 2
         ' 
         ' LabelOutfit
@@ -597,6 +629,116 @@ Partial Class MainForm
         LabelOutfit.Size = New Size(41, 15)
         LabelOutfit.TabIndex = 4
         LabelOutfit.Text = "Outfit:"
+        ' 
+        ' PanelListas (pre-S7 paso 6e, rev6e-03; user decision of 5-dic, pre_s7\decisiones_usuario.md:100: «en la barra de la vista, junto al
+        ' re-sorteo»): row 0 from the preview combo to the random button (column 6), with no row of its own - the toolbar keeps its four rows
+        ' and the view its height. 12-dic (the user: «que se vea prolija»): the whole row is ONE panel, every control centred on the row's
+        ' middle (Anchor without Top/Bottom); the preview and gender columns AutoSize (their combos' own width; 19-dic, the user) and the
+        ' dropdowns of PanelVariant sharing the rest by what their longest entry needs (MainForm.MostrarEnLaBarra).
+        ' 
+        PanelPreviewToolbar.SetColumnSpan(PanelListas, 5)
+        PanelListas.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        PanelListas.AutoSize = True
+        PanelListas.AutoSizeMode = AutoSizeMode.GrowAndShrink
+        PanelListas.ColumnCount = 5
+        PanelListas.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelListas.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelListas.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelListas.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 74F))
+        PanelListas.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100F))
+        PanelListas.Controls.Add(ComboBoxPreviewMode, 0, 0)
+        PanelListas.Controls.Add(ComboBoxGender, 1, 0)
+        PanelListas.Controls.Add(LabelListLevel, 2, 0)
+        PanelListas.Controls.Add(NumericListLevel, 3, 0)
+        PanelListas.Controls.Add(PanelVariant, 4, 0)
+        PanelListas.Margin = New Padding(0)
+        PanelListas.Name = "PanelListas"
+        PanelListas.RowCount = 1
+        PanelListas.RowStyles.Add(New RowStyle())
+        PanelListas.TabIndex = 29
+        ' 
+        ' PanelVariant (pre-S7 paso 6e: «Slot» / «Variant» / «Outfit variant», propuesta §2.10.4; user decision P6e-1 of 11-dic). Each
+        ' dropdown with its label appears only with more than one entry (19-dic, the user); the combos' columns are sized by
+        ' MainForm.MostrarEnLaBarra (a hidden one takes no width)
+        ' 
+        PanelVariant.AutoSize = True
+        PanelVariant.AutoSizeMode = AutoSizeMode.GrowAndShrink
+        PanelVariant.ColumnCount = 6
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 0F))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 0F))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 0F))
+        PanelVariant.Controls.Add(LabelVariantSlot, 0, 0)
+        PanelVariant.Controls.Add(ComboBoxVariantSlot, 1, 0)
+        PanelVariant.Controls.Add(LabelVariant, 2, 0)
+        PanelVariant.Controls.Add(ComboBoxVariant, 3, 0)
+        PanelVariant.Controls.Add(LabelOutfitVariant, 4, 0)
+        PanelVariant.Controls.Add(ComboBoxOutfitVariant, 5, 0)
+        PanelVariant.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        PanelVariant.Margin = New Padding(0)
+        PanelVariant.Name = "PanelVariant"
+        PanelVariant.RowCount = 1
+        PanelVariant.RowStyles.Add(New RowStyle())
+        PanelVariant.TabIndex = 30
+        ' 
+        ' LabelVariantSlot
+        ' 
+        LabelVariantSlot.Anchor = AnchorStyles.Left
+        LabelVariantSlot.AutoSize = True
+        LabelVariantSlot.Margin = New Padding(2, 0, 4, 0)
+        LabelVariantSlot.Name = "LabelVariantSlot"
+        LabelVariantSlot.TabIndex = 31
+        LabelVariantSlot.Text = "Slot:"
+        LabelVariantSlot.Visible = False
+        ' 
+        ' ComboBoxVariantSlot
+        ' 
+        ComboBoxVariantSlot.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        ComboBoxVariantSlot.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxVariantSlot.Margin = New Padding(2, 2, 8, 2)
+        ComboBoxVariantSlot.Name = "ComboBoxVariantSlot"
+        ComboBoxVariantSlot.TabIndex = 32
+        ComboBoxVariantSlot.Visible = False
+        ' 
+        ' LabelVariant
+        ' 
+        LabelVariant.Anchor = AnchorStyles.Left
+        LabelVariant.AutoSize = True
+        LabelVariant.Margin = New Padding(2, 0, 4, 0)
+        LabelVariant.Name = "LabelVariant"
+        LabelVariant.TabIndex = 33
+        LabelVariant.Text = "Variant:"
+        LabelVariant.Visible = False
+        ' 
+        ' ComboBoxVariant
+        ' 
+        ComboBoxVariant.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        ComboBoxVariant.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxVariant.Margin = New Padding(2, 2, 8, 2)
+        ComboBoxVariant.Name = "ComboBoxVariant"
+        ComboBoxVariant.TabIndex = 34
+        ComboBoxVariant.Visible = False
+        ' 
+        ' LabelOutfitVariant
+        ' 
+        LabelOutfitVariant.Anchor = AnchorStyles.Left
+        LabelOutfitVariant.AutoSize = True
+        LabelOutfitVariant.Margin = New Padding(2, 0, 4, 0)
+        LabelOutfitVariant.Name = "LabelOutfitVariant"
+        LabelOutfitVariant.TabIndex = 35
+        LabelOutfitVariant.Text = "Outfit variant:"
+        LabelOutfitVariant.Visible = False
+        ' 
+        ' ComboBoxOutfitVariant
+        ' 
+        ComboBoxOutfitVariant.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        ComboBoxOutfitVariant.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxOutfitVariant.Margin = New Padding(2, 2, 4, 2)
+        ComboBoxOutfitVariant.Name = "ComboBoxOutfitVariant"
+        ComboBoxOutfitVariant.TabIndex = 36
+        ComboBoxOutfitVariant.Visible = False
         ' 
         ' ComboBoxOutfit
         ' 
@@ -1410,6 +1552,10 @@ Partial Class MainForm
         PanelRecordDetails.ResumeLayout(False)
         PanelPreviewLayout.ResumeLayout(False)
         PanelPreviewLayout.PerformLayout()
+        PanelVariant.ResumeLayout(False)
+        PanelVariant.PerformLayout()
+        PanelListas.ResumeLayout(False)
+        PanelListas.PerformLayout()
         PanelPreviewToolbar.ResumeLayout(False)
         PanelPreviewToolbar.PerformLayout()
         PanelActionsToolbar.ResumeLayout(False)
@@ -1418,6 +1564,7 @@ Partial Class MainForm
         PanelAnimBar.ResumeLayout(False)
         PanelAnimBar.PerformLayout()
         CType(NumericAnimFrameMs, ComponentModel.ISupportInitialize).EndInit()
+        CType(NumericListLevel, ComponentModel.ISupportInitialize).EndInit()
         StatusStrip1.ResumeLayout(False)
         StatusStrip1.PerformLayout()
         ResumeLayout(False)
@@ -1453,11 +1600,22 @@ Partial Class MainForm
     Friend WithEvents LabelRecordTitle As System.Windows.Forms.Label
     Friend WithEvents PanelPreviewToolbar As System.Windows.Forms.TableLayoutPanel
     Friend WithEvents LabelPreviewMode As System.Windows.Forms.Label
+    Friend WithEvents LabelListLevel As System.Windows.Forms.Label
+    Friend WithEvents NumericListLevel As System.Windows.Forms.NumericUpDown
     Friend WithEvents ComboBoxPreviewMode As System.Windows.Forms.ComboBox
     Friend WithEvents ComboBoxGender As System.Windows.Forms.ComboBox
     Friend WithEvents ButtonRandomNPC As System.Windows.Forms.Button
     Friend WithEvents LabelOutfit As System.Windows.Forms.Label
     Friend WithEvents ComboBoxOutfit As System.Windows.Forms.ComboBox
+    Friend WithEvents PanelListas As System.Windows.Forms.TableLayoutPanel
+    Friend WithEvents PanelVariant As System.Windows.Forms.TableLayoutPanel
+    Friend WithEvents LabelVariantSlot As System.Windows.Forms.Label
+    Friend WithEvents ComboBoxVariantSlot As System.Windows.Forms.ComboBox
+    Friend WithEvents LabelVariant As System.Windows.Forms.Label
+    Friend WithEvents ComboBoxVariant As System.Windows.Forms.ComboBox
+    Friend WithEvents LabelOutfitVariant As System.Windows.Forms.Label
+    Friend WithEvents ComboBoxOutfitVariant As System.Windows.Forms.ComboBox
+    Friend WithEvents ToolTipVariant As System.Windows.Forms.ToolTip
     Friend WithEvents ButtonReroll As System.Windows.Forms.Button
     Friend WithEvents LabelMorphs As System.Windows.Forms.Label
     Friend WithEvents LabelRenders As System.Windows.Forms.Label

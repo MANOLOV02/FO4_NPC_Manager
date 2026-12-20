@@ -399,6 +399,7 @@ Public Class NpcEditor_Form
     ''' <summary>El mismo OK que el boton. ⛔ Si la cadena no resuelve, OnOk muestra un MessageBox modal:
     ''' el gate tiene que elegir sujetos resolubles.</summary>
     Friend Sub AceptarParaArnes()
+        UniversoDeLaCarga.Tocado("NpcEditor_Form.AceptarParaArnes")
         OnOk(Nothing, EventArgs.Empty)
     End Sub
 #End If
@@ -415,7 +416,7 @@ Public Class NpcEditor_Form
     Private Sub LoadNpcIntoPanels(fallbackRaceFormID As UInteger)
         _loading = True
         Try
-            Dim lvlnPick As Func(Of UInteger, UInteger) = _mainForm.HojaDeListaPara(_npc.FormID)
+            Dim lvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger) = _mainForm.HojaDeListaPara(_npc.FormID)
             Dim firma = NpcTemplateHelpers.FirmaDeRecord(_mainForm.PluginManagerForEditor)
             Dim baseNpc = NpcTemplateMaterializer.ResolveEffectiveSourceForEditor(_npc, NPC_TemplateCategory.BaseData, _getParsedNpc, lvlnPick, firma)
             Dim traitsNpc = NpcTemplateMaterializer.ResolveEffectiveSourceForEditor(_npc, NPC_TemplateCategory.Traits, _getParsedNpc, lvlnPick, firma)
@@ -1308,7 +1309,7 @@ Public Class NpcEditor_Form
         Dim defaultOutfitChanged = GetFid(TextBoxDefaultOutfit) <> _snapDefaultOutfit
         Dim sleepOutfitChanged = GetFid(TextBoxSleepOutfit) <> _snapSleepOutfit
 
-        Dim lvlnPick As Func(Of UInteger, UInteger) = _mainForm.HojaDeListaPara(_npc.FormID)
+        Dim lvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger) = _mainForm.HojaDeListaPara(_npc.FormID)
         Dim firma = NpcTemplateHelpers.FirmaDeRecord(_mainForm.PluginManagerForEditor)
         Dim categoriesToOwn As New List(Of NPC_TemplateCategory)
         ' ⛔ La distancia lejana es del bucket Traits (SSE 0x1403C217A), no de Stats.

@@ -1057,6 +1057,12 @@ Friend Module BakeAllRunner
                             End SyncLock
                             logSync($"{head} — FAIL: {r.Summary}")
                         End If
+                        ' pre-S7 paso 6d (propuesta §2.10.4): the bake's notices go to its log, after the NPC's line
+                        If r IsNot Nothing Then
+                            For Each av In r.Avisos
+                                logSync($"{head}   {av}")
+                            Next
+                        End If
                     Catch ex As Exception
                         ' Red de seguridad: BuildCharGen ya tiene su propio Catch arriba, asi que aca solo
                         ' caeria un fallo del REPORTE (log/progress). El NPC igual conto al terminar.

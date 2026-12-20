@@ -58,8 +58,7 @@ Friend NotInheritable Class NpcManagerFormat
         ' antes de que la pasada lazy haya leido el .hkx.
         Dim ins = If(c.IsAdditive, "⊕ ", "") & If(c.HkxFlagsKnown AndAlso c.CropIgnorado, "⚠ ", "")
         Dim roles = If(c.Roles.Count > 0, $"  [{String.Join(",", c.Roles)}]", "")
-        Dim fp = If(c.Is1stPersonOnly, "  · 1st-person", "")
-        Return $"{ins}{nm}{c.VarianteSufijo}{roles}{fp}"
+        Return $"{ins}{nm}{c.VarianteSufijo}{roles}"
     End Function
 
     Public Shared Function GetTemplateCategoryLabel(category As NPC_TemplateCategory) As String

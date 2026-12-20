@@ -244,21 +244,17 @@ Public Class OutfitDraft
         End While
     End Sub
 
-    ''' <summary>Copia PROFUNDA de una realización: picks nuevos con su propia lista de keywords.
-    ''' <para>⛔ Medido, no supuesto: <c>OutfitResolver</c> MUTA los picks aguas abajo —
-    ''' <c>merged(...).ContextKeywords.Add(kw)</c> en <c>:78-80</c> y <c>:106-107</c>, y
-    ''' <c>pick.ContextKeywords.AddRange(...)</c> en <c>:250</c>—. Compartir el objeto entre el borrador
-    ''' y quien se lo pasó (la fila del selector, o el clon) hace que mutar uno mueva al otro, y ésa es
-    ''' exactamente la clase de carril compartido que esta tanda vino a cerrar. Copiar sólo la lista
-    ''' externa no alcanzaba: lo que se muta es la lista de keywords ADENTRO del pick.</para></summary>
+    ''' <summary>Copia PROFUNDA de una realización: picks nuevos, cada uno con su ARMO y su camino.
+    ''' <para>Un pick es mutable (sus campos se asignan), así que compartir el objeto entre el borrador y quien se lo pasó (la fila del
+    ''' selector, o el clon) haría que tocar uno moviera al otro: se copian los picks. El camino (<see cref="CaminoDeLvli"/>, con el
+    ''' contexto del selector) es inmutable y se comparte. pre-S7 paso 7d (rv-66): la lista de keywords sorteadas del pick se borró; la
+    ''' copia lleva ahora el CAMINO, que antes no copiaba (un pick clonado quedaba con el contexto nulo).</para></summary>
     Friend Shared Function ClonarPicks(picks As List(Of OutfitArmorPick)) As List(Of OutfitArmorPick)
         If picks Is Nothing Then Return Nothing
         Dim salida As New List(Of OutfitArmorPick)
         For Each pk In picks
             If pk Is Nothing Then Continue For
-            Dim c As New OutfitArmorPick With {.ArmoFormID = pk.ArmoFormID}
-            c.ContextKeywords.AddRange(pk.ContextKeywords)
-            salida.Add(c)
+            salida.Add(New OutfitArmorPick With {.ArmoFormID = pk.ArmoFormID, .Camino = pk.Camino})
         Next
         Return salida
     End Function

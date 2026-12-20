@@ -63,13 +63,8 @@ Friend NotInheritable Class NpcMaterialResolver
                         ' skee texture3 = texture-set slot 2. Route it EXACTLY as the engine-faithful reader
                         ' FO4UnifiedMaterial_Class.ReadBgsmTexturesFromTextureSet: for a skin material (Facegen /
                         ' SubsurfaceLighting / RimLighting, not Glowmap) slot 2 is the _sk subsurface on
-                        ' LightingTexture; otherwise it is the glow map. (We gate to skin shapes, so normally the
-                        ' subsurface.)
-                        If Not material.Glowmap AndAlso (material.SubsurfaceLighting OrElse material.RimLighting OrElse material.Facegen) Then
-                            material.LightingTexture = path
-                        Else
-                            material.GlowTexture = path
-                        End If
+                        ' LightingTexture; otherwise it is the glow map (one rule: SetSkyrimSlot2).
+                        material.SetSkyrimSlot2(path)
                     Case 7 : material.SmoothSpecTexture = path         ' skee texture4 = texture-set slot 7 (specular/backlight)
                     ' 3,4,5,6: GetTextureFromIndex returns nullptr for a FaceGenRGBTint skin → engine no-op; skip.
                 End Select
@@ -400,7 +395,14 @@ Friend NotInheritable Class NpcMaterialResolver
         ' non-matching: toma la primera, sin caso vanilla que lo discrimine.
         ' "no cubrió la región" ≠ "no trajo TXST": ver el bloque del selector más abajo. Un armature
         ' race-válido que cubre la región CIERRA la resolución aunque su TXST sea 0 — no se cae al pass 2.
-        For pass As Integer = 0 To 1
+        ' Skyrim SE: sólo la pasada 1. El armado de la piel (Skyrim SE 0x140218730) vacía las 42 ranuras, textura de piel incluida (Skyrim SE 0x1402178EF), y recorre las ARMA con la prueba de raza 0x14027CA80: si ninguna es
+        ' de la raza no pone ni modelo ni textura, y una prenda no tiene piel que heredar: la forma conserva la de su NIF (Dark Seducer, Golden Saint). La pasada 2 es de Fallout 4 (bake del CK).
+        Dim pasadas = If(Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim, 0, 1)
+#If DEBUG Then
+        ' NpcModelMaterialGate --skin-without-race directed mutant: the second pass in Skyrim too (the app before 19-dec)
+        If NpcGateMutant.Activo("skin-any-race") Then pasadas = 1
+#End If
+        For pass As Integer = 0 To pasadas
             Dim requireRaceMatch As Boolean = (pass = 0)
 
             ' S = los armatures que cubren la REGIÓN en esta pasada, EN ORDEN DE armo.ArmorAddons.
@@ -962,6 +964,13 @@ Friend NotInheritable Class NpcMaterialResolver
     Friend Shared Sub ApplyTextureSetToMaterial(material As FO4UnifiedMaterial_Class, textureSet As Canon.ITxst, Optional isHeadPartTextureSet As Boolean = False, Optional fo4FaceComposeInputsOnly As Boolean = False)
         If material Is Nothing OrElse textureSet Is Nothing Then Return
 
+        ' SKYRIM SE, LA PIEL DE UNA FORMA SkinTint: el juego suelta el juego de texturas entero y pone el de la piel (0x14021EED7..F10; una casilla vacía queda vacía, 0x14032D910), también sobre lo que
+        ' dejó la lista de texturas alternativas del modelo, que va antes (dis-03). Medido: ninguna piel instalada tiene vacía una casilla que su NIF trae (re\lista_19dic\piel_casillas_vacias.py).
+        If Not isHeadPartTextureSet AndAlso material.IsEngineSkinTint() AndAlso Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
+            material.ReplaceSkyrimTextureSet(AlternateTextureLaw.TextureSetPaths(textureSet))
+            Return
+        End If
+
         Dim logEnabled = Logger.Enabled
         ' Slot override gate (FO4): por defecto el TXST pisa TODOS los slots que resuelven. Única excepción
         ' diffuse-only: TXST de HEAD PART sin el flag DNAM 'Facegen Textures' (0x0002) — es un swatch per-part
@@ -1027,9 +1036,8 @@ Friend NotInheritable Class NpcMaterialResolver
         ' emisivo — espejo EXACTO de FO4UnifiedMaterial.ReadBgsmTexturesFromTextureSet (game-aware). FO4 sin cambios.
         If TxstSlotDecision(txstFid, "Glow", textureSet.Ranura(3), material.GlowTexture, gatedSlot:=True, diffuseOnly:=If(sseHeadPart, Not allowSk, If(fo4FaceComposeInputsOnly, True, diffuseOnly))) Then
             Dim isSseTxst As Boolean = (Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
-            If isSseTxst AndAlso Not material.Glowmap AndAlso (material.SubsurfaceLighting OrElse material.RimLighting OrElse material.Facegen OrElse material.SkinTint) Then
-                material.LightingTexture = textureSet.Ranura(3)
-                material.GlowTexture = ""
+            If isSseTxst Then
+                material.SetSkyrimSlot2(textureSet.Ranura(3))
             Else
                 material.GlowTexture = textureSet.Ranura(3)
             End If
@@ -1607,6 +1615,31 @@ Friend NotInheritable Class NpcMaterialResolver
         Return clonedRelPath
     End Function
 
+    ''' <summary>Skyrim SE: the alternate textures of the candidate's model over its shapes (AlternateTextureLaw), on the model as it was cloned and before the skin of its SkinTint geometries: the order
+    ''' of the engine (<c>0x140219A56</c>, then <c>0x14021EDF0</c>). NullTextureSet hides the geometry: its own hidden bit, in the copy in memory, so the checkbox "Render hidden shapes" and the
+    ''' scene's export treat it as any shape the game hides. A texture set that does not exist leaves the geometry as it is.</summary>
+    Private Sub ApplyAlternateTextures(candidate As MainForm.MeshCandidate, shapes As IEnumerable(Of IRenderableShape))
+        If candidate.AlternateTextures Is Nothing OrElse candidate.AlternateTextures.Count = 0 Then Return
+        For Each porNif In shapes.Where(Function(s) s?.NifContent IsNot Nothing AndAlso s.NifShape IsNot Nothing).GroupBy(Function(s) s.NifContent)
+            Dim orden = AlternateTextureLaw.GeometriesInOrder(porNif.Key)
+            For Each e In candidate.AlternateTextures
+                If e.Index >= orden.Count Then Continue For
+                Dim shape = porNif.FirstOrDefault(Function(s) ReferenceEquals(s.NifShape, orden(e.Index)))
+                If shape Is Nothing Then Continue For                                    ' a geometry the app does not draw (particles)
+                If e.TextureSetFormID = AlternateTextureLaw.NullTextureSet Then orden(e.Index).Flags_ui = orden(e.Index).Flags_ui Or 1UI : Continue For
+                Dim txst = _ctx.HeadParts.Txst(e.TextureSetFormID)
+                If txst Is Nothing OrElse TryCast(porNif.Key.GetShader(shape.NifShape), NiflySharp.Blocks.BSLightingShaderProperty) Is Nothing Then Continue For
+                MaterialResolver.EnsureShapeMaterialResolved(shape)
+                Dim rutas = AlternateTextureLaw.TextureSetPaths(txst)
+#If DEBUG Then
+                ' NpcModelMaterialGate --alternate-textures directed mutant: an empty slot of the texture set keeps the NIF's
+                If NpcGateMutant.Activo("alt-tex-keep-empty") Then ApplyTextureSetToMaterial(shape.ShapeMaterial.material, txst) : Continue For
+#End If
+                shape.ShapeMaterial?.material?.ReplaceSkyrimTextureSet(rutas)
+            Next
+        Next
+    End Sub
+
     Friend Sub ApplyShapeMaterialOverrides(candidate As MainForm.MeshCandidate, state As MainForm.NPCVisualState, shapes As IEnumerable(Of IRenderableShape))
         If shapes Is Nothing Then Return
 
@@ -1639,15 +1672,24 @@ Friend NotInheritable Class NpcMaterialResolver
 
         ' Material override pipeline order (matches engine application order, ola 0c pto 17: 0x140255EC0):
         '   1. ARMA-direct base swap (MaterialSwapFormID per gender on the ARMA record itself — semantically SET).
-        '   2. OBTS/OMOD resolution from the parent ARMO — DirectProperties of applied combinations, then Properties
-        '      of every IncludedOmod, in declaration order: swaps applied, ColorRemappingIndex into the instance's index.
+        '   2. OBTS/OMOD resolution from the parent ARMO in the ENGINE'S ORDER (pre-S7 paso 7c, rv-81:
+        '      OmodResolutionApplier.PropiedadesEnOrdenDelMotor - priorities NAM1, passes SET / MUL_ADD-REM / ADD, the combination and its
+        '      mothers then the included OMOD): swaps edit the instance's list, ColorRemappingIndex goes into the instance's index.
         '   3. ONE color remapping index per shape: instance > the matched substitution's CNAM > the ARMA's ColorRemapIndex.
-        ' (4) Texture/Skin/Hair palette overrides happen later in this method and read whatever
+        '   4. pre-S7 paso 7a (H-MSWP): the reference's pass - the ACTOR's instance (the NPC's Object Template combination, formType NPC_)
+        '      over the piece, with the same sequence and no model swap (ShapeMaterialOverrides.ApplyActorInstance).
+        ' (5) Texture/Skin/Hair palette overrides happen later in this method and read whatever
         ' material this pipeline left in place.
-        ' Steps 1-3 live in the library: ShapeMaterialOverrides.ApplyModelMaterial (with the candidate's OmodResolution).
-        ' FormType context of the OMOD properties comes from the candidate: humanoid path (CollectArmoCandidates) "ARMO",
-        ' NPC robot path (CollectRobotChunkCandidates) "NPC_".
+        ' Steps 1-3 live in the library: ShapeMaterialOverrides.ApplyModelMaterial (with the candidate's own OmodResolution, a worn ARMO's,
+        ' formType "ARMO"); step 4, ShapeMaterialOverrides.ApplyActorInstance (MeshCandidate.ActorInstance).
         If candidate IsNot Nothing Then
+            Dim pasadaDelActorAntes = False
+#If DEBUG Then
+            ' mutant ot-actor-swap-orden (pre-S7 paso 7a, NpcModelMaterialGate [ot-actor-swap]): the actor's pass BEFORE the piece's (the
+            ' defect: the ARMA's swap would beat the Object Template's on a material both touch)
+            pasadaDelActorAntes = NpcGateMutant.Activo("ot-actor-swap-orden")
+            If pasadaDelActorAntes Then ShapeMaterialOverrides.ApplyActorInstance(shapes, candidate.ActorInstance, _ctx.PluginManager)
+#End If
             If candidate.MaterialSwapFormID <> 0UI AndAlso Borradores.EsFormIdDeBorrador(candidate.MaterialSwapFormID) Then
                 ' Draft-MSWP handling: a material-swap authored as an in-memory MSWP draft (provisional 0xFF FormID)
                 ' has NO real record, so the lib's FormID overload (GetRecord+ParseMSWP) can't resolve it. Resolve it
@@ -1665,6 +1707,16 @@ Friend NotInheritable Class NpcMaterialResolver
                 ShapeMaterialOverrides.ApplyModelMaterial(candidate.MaterialSwapFormID, candidate.ColorRemapIndex,
                                                           shapes, _ctx.PluginManager, candidate.OmodResolution, candidate.OmodResolutionFormType)
             End If
+            ' pre-S7 paso 7a, H-MSWP (propuesta §2.10.13 «Qué cambia en la app» 4): the REFERENCE's pass - the actor's instance over its whole
+            ' 3D AFTER the piece's own (the biped 0x14035A49E, then TESObjectREFR::Load3D 0x14050BBC0 -> 0x140255EC0; hmswp_para_propuesta.md
+            ' §1.2-§1.3): per original material the last substitution wins, so the Object Template's swap beats the ARMA's
+            Dim conPasadaDelActor = Not pasadaDelActorAntes
+#If DEBUG Then
+            ' mutant ot-actor-swap-ausente (pre-S7 paso 16, the sweep over every race): no pass of the actor's Object Template, the app before paso 7a
+            If NpcGateMutant.Activo("ot-actor-swap-ausente") Then conPasadaDelActor = False
+#End If
+            If conPasadaDelActor Then ShapeMaterialOverrides.ApplyActorInstance(shapes, candidate.ActorInstance, _ctx.PluginManager)
+            ApplyAlternateTextures(candidate, shapes)
         End If
 
         Dim solidTintColor = ResolveHeadPartSolidTintColor(candidate)
@@ -1723,13 +1775,11 @@ Friend NotInheritable Class NpcMaterialResolver
                 Logger.LogLazy(Function() $"[SHAPEMAT-PRE-TEX] shape='{shapeNamePre}' shader={shP} isBGSM={isBgsmP} (inline NIF/BGSM source, pre-TXST) D='{dP}' N='{nP}' S='{sP}' spec='{specP}' W='{wP}' env='{envP}'")
             End If
 
-            ' ENGINE-FAITHFUL (Fallout4.exe, ver memoria 23-armor-arma-skin-txst): la piel de un
-            ' shape SkinTint SIEMPRE sale del skin del ACTOR (WNAM del NPC ?? RACE → skin ARMO → ARMA
-            ' NAM0 male/NAM1 female por sexo), NO del NAM0/1 del ARMA del propio outfit. Un outfit trae
-            ' partes SkinTint que reemplazan el naked body — esas reciben la piel del actor abajo
-            ' (actorBodySkinTxst), y la ropa (no-SkinTint) conserva su material. Por eso el NAM0/1 del
-            ' ARMA del outfit NO debe aplicarse como override a NINGÚN shape del outfit (hacerlo pintaba
-            ' la ropa y metía el male NAM0 sobre una female). HeadPart usa HDPT.TNAM/FTST (otro
+            ' ENGINE-FAITHFUL: la piel de un shape SkinTint sale de la RANURA donde cuelga su modelo: la del skin del ACTOR (WNAM del NPC
+            ' ?? RACE → skin ARMO → ARMA NAM0 male/NAM1 female), que el attach pone primero, salvo que una PRENDA haya escrito ahí la suya
+            ' (candidate.PielDeSuRanura). Un outfit trae partes SkinTint que reemplazan el naked body: reciben esa piel abajo
+            ' (actorBodySkinTxst); la ropa (no-SkinTint) conserva su material. Por eso el NAM0/1 del ARMA del outfit NO se aplica acá como
+            ' override del candidato entero (hacerlo pintaba la ropa y metía el male NAM0 sobre una female). HeadPart usa HDPT.TNAM/FTST (otro
             ' mecanismo → se mantiene). Skin (naked body) usa su ARMA, que ES el skin ARMO del WNAM.
             If candidate Is Nothing OrElse candidate.Kind <> MainForm.MeshCandidateKind.Outfit Then
                 ' Skin (naked body) candidate: the body-skin TXST (ARMA NAM0/NAM1) must ONLY replace
@@ -1853,7 +1903,10 @@ Friend NotInheritable Class NpcMaterialResolver
             ' BSDismember; 0 (FO4, o shape sin dismember) ⇒ SelectArmatureForShape cae en el primer cubridor
             ' de la región, que es exactamente el comportamiento histórico.
             Dim actorBodySkinTxst As Canon.ITxst = Nothing
-            If isOutfitCandidate Then
+            If isOutfitCandidate AndAlso candidate.PielDeSuRanura <> 0UI Then
+                ' a garment wrote its own skin texture in the slot its model hangs from: it is the one the engine reads there, whatever the shape's region (NpcMeshCollector.DuenosDeSlot.PielDePrenda)
+                actorBodySkinTxst = _ctx.HeadParts.Txst(candidate.PielDeSuRanura)
+            ElseIf isOutfitCandidate Then
                 Dim shapeSlotMask As UInteger = ShapeBipedSlotMask(shape)
                 If Not skinTxstByShapeMask.TryGetValue(shapeSlotMask, actorBodySkinTxst) Then
                     actorBodySkinTxst = ResolveActorSkinTextureSet(state, outfitSkinRegion, shapeSlotMask)

@@ -305,6 +305,7 @@ Public Class SkinTintPanel
     ''' se puede re-medir si el encuadre sigue siendo el de su pick (es una POSICION de pantalla); si la camara
     ''' se movio se conserva el color latcheado y se avisa.</summary>
     Private Sub OnSkinTintSampleSizeChanged(sender As Object, e As EventArgs) Handles SliderSkinTintSampleSize.ValueChanged
+        UniversoDeLaCarga.Tocado("SkinTintPanel.OnSkinTintSampleSizeChanged")
         If HostSuspendEvents OrElse _stBusy Then Return
         Dim snapped = SnapSkinTintSampleSize(SliderSkinTintSampleSize.Value)
         If Math.Abs(SliderSkinTintSampleSize.Value - snapped) > 0.001R Then
@@ -436,6 +437,7 @@ Public Class SkinTintPanel
     Private Sub OnSkinTintSliderChanged(sender As Object, e As EventArgs) _
         Handles SliderSkinTintR.ValueChanged, SliderSkinTintG.ValueChanged,
                 SliderSkinTintB.ValueChanged, SliderSkinTintIntensity.ValueChanged
+        UniversoDeLaCarga.Tocado("SkinTintPanel.OnSkinTintSliderChanged")
         If HostSuspendEvents OrElse _stBusy Then Return
         WriteSkinTintOffsetFromSliders()
         ApplySkinTintOffsetLive(EnsureSkinTintOffset(), deferredRepaint:=True)
@@ -445,6 +447,7 @@ Public Class SkinTintPanel
     Private Sub OnSkinTintSliderDragEnded(sender As Object, e As EventArgs) _
         Handles SliderSkinTintR.DragEnded, SliderSkinTintG.DragEnded,
                 SliderSkinTintB.DragEnded, SliderSkinTintIntensity.DragEnded
+        UniversoDeLaCarga.Tocado("SkinTintPanel.OnSkinTintSliderDragEnded")
         If HostSuspendEvents OrElse _stBusy Then Return
         ' Al soltar el slider (no en cada tick) se vuelve a leer el píxel de destino: el número que el usuario
         ' está persiguiendo tiene que ser el que ve, no el de hace tres arrastres.
@@ -453,6 +456,7 @@ Public Class SkinTintPanel
     End Sub
 
     Private Sub OnSkinTintResetClick(sender As Object, e As EventArgs) Handles ButtonSkinTintReset.Click
+        UniversoDeLaCarga.Tocado("SkinTintPanel.OnSkinTintResetClick")
         If _stBusy Then Return
         Dim off = EnsureSkinTintOffset()
         If off Is Nothing Then Return
@@ -706,6 +710,7 @@ Public Class SkinTintPanel
     ''' <para>Al final, red de seguridad: si el resultado es PEOR que el punto de partida se restaura el de
     ''' partida. El auto-calc nunca deja el ajuste peor de como estaba.</para></summary>
     Private Sub OnSkinTintAutoClick(sender As Object, e As EventArgs) Handles ButtonSkinTintAuto.Click
+        UniversoDeLaCarga.Tocado("SkinTintPanel.OnSkinTintAutoClick")
         If _stBusy Then Return
         If Not _stHasSource OrElse Not _stHasTarget Then
             LabelSkinTintGate.Text = "Pick a SOURCE pixel (face) and a TARGET pixel (body) first."

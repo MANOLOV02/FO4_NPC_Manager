@@ -16,19 +16,6 @@ Friend NotInheritable Class NameUtils
     Private Sub New()
     End Sub
 
-    ''' <summary>Quita el sufijo de instancia numérico tras el último "|" (p.ej. "C-X|2" → "C-X").
-    ''' Si no hay "|", o no hay dígitos tras el "|", o algún char tras el "|" no es dígito,
-    ''' devuelve s sin cambios.</summary>
-    Public Shared Function StripInstanceSuffix(s As String) As String
-        If String.IsNullOrEmpty(s) Then Return s
-        Dim pp = s.LastIndexOf("|"c)
-        If pp <= 0 OrElse pp >= s.Length - 1 Then Return s
-        For Each c In s.Substring(pp + 1)
-            If Not Char.IsDigit(c) Then Return s
-        Next
-        Return s.Substring(0, pp)
-    End Function
-
     ''' <summary>Quita el sufijo "_faceBones" (case-insensitive) del nombre del shape para hacer
     ''' match con el shape correspondiente en el NIF base. Preserva ":N" (subindex de BSSubIndexTriShape).
     ''' Ej: "BaseFemaleHeadRear_faceBones:0" → "BaseFemaleHeadRear:0".</summary>

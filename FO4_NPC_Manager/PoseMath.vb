@@ -11,90 +11,15 @@ Imports NiflySharp.Blocks
 Imports OpenTK.Mathematics
 
 ''' <summary>Pure stateless pose / skeleton math extracted from MainForm (no instance state, no UI).
-''' Real separate class (NOT a partial). Body-weight (MWGT x BSMS + MRSV + ARMA + NNAM neck), race
-''' height, and field-level pose merge. See 61-perf-mainform-split.</summary>
+''' Real separate class (NOT a partial). Field-level pose merge. (The body-weight map, MWGT x BSMS + MRSV, moved to the library in pre-S7
+''' paso 11, revisor ronda 11 rev11-01: FO4_Base_Library.BoneScaleArray.MapaDePeso, the engine's 0x140651AC0 with its region table.)
+''' See 61-perf-mainform-split.</summary>
 Friend NotInheritable Class PoseMath
     Private Sub New()
     End Sub
 
-    Private Enum BodyWeightClampModel
-        Off = 0
-        ClampWeightL1 = 1
-        ClampFinal = 2
-        ClampBoth = 3
-    End Enum
-
-    ''' <summary>Active body-weight clamp model, read per-bone in BuildBodyWeightPose. Set to Off: RE
-    ''' of Fallout4.exe's full body-weight apply chain (0x6E0B40→0x652420→0x651AC0→0x664B70, ver
-    ''' 22-morphs-re-clamps-y-regiones) found NOT A SINGLE minss/maxss — the engine does not clamp the
-    ''' scale to the RACE's RangeModifier; the "centrality" comes from the K term in Layer 1, not a
-    ''' clamp. The other models stay in the enum so this can be changed in the future by editing this
-    ''' one line — no re-plumbing. (The diagnostic ComboBox that exposed all four models was removed
-    ''' once the engine-faithful model was confirmed.)</summary>
-    Private Shared ReadOnly _bodyWeightClampModel As BodyWeightClampModel = BodyWeightClampModel.Off
-
-    ''' <summary>Bone→MRSV-region map, EXACT from CreationKit.exe (fn 0xA9B600 builds this hardcoded
-    ''' table into a global map at RVA 0x3BB8220; see memory 22-morphs-re-clamps-y-regiones). The 48 body
-    ''' "_skin" bones each carry a hardcoded region index 0..4 (0=Head, 1=Upper Torso, 2=Arms,
-    ''' 3=Lower Torso, 4=Legs), matching NPC_.MRSV[0..4]. Replaces the old name-substring heuristic,
-    ''' which mis-assigned Pelvis*/ButtFat* (engine→Legs, heuristic→Lower Torso) and Neck1 (engine→
-    ''' Head, heuristic→Upper Torso). NOT data-driven in the engine — purely hardcoded.</summary>
-    Private Shared ReadOnly _mrsvRegionByBone As New Dictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase) From {
-        {"Head_skin", 0}, {"Face_skin", 0}, {"Neck1_skin", 0},
-        {"Neck_skin", 1}, {"chest_skin", 1}, {"LBreast_skin", 1}, {"RBreast_skin", 1},
-        {"Chest_Rear_Skin", 1}, {"Chest_Upper_Skin", 1}, {"Neck_Low_skin", 1},
-        {"Spine2_skin", 1}, {"UpperBelly_skin", 1}, {"Spine2_Rear_skin", 1},
-        {"Spine1_skin", 3}, {"Belly_skin", 3}, {"Spine1_Rear_skin", 3},
-        {"LArm_ForeArm3_skin", 2}, {"LArm_ForeArm2_skin", 2}, {"LArm_ForeArm1_skin", 2},
-        {"LArm_UpperTwist2_skin", 2}, {"LArm_UpperFat_skin", 2}, {"LArm_UpperTwist1_skin", 2},
-        {"LArm_UpperArm_skin", 2}, {"LArm_CollarBone_skin", 2}, {"LArm_ShoulderFat_skin", 2},
-        {"RArm_ForeArm3_skin", 2}, {"RArm_ForeArm2_skin", 2}, {"RArm_ForeArm1_skin", 2},
-        {"RArm_UpperTwist2_skin", 2}, {"RArm_UpperFat_skin", 2}, {"RArm_UpperTwist1_skin", 2},
-        {"RArm_UpperArm_skin", 2}, {"RArm_CollarBone_skin", 2}, {"RArm_ShoulderFat_skin", 2},
-        {"LLeg_Calf_skin", 4}, {"LLeg_Calf_Low_skin", 4}, {"LLeg_Thigh_skin", 4},
-        {"LLeg_Thigh_Low_skin", 4}, {"LLeg_Thigh_Fat_skin", 4},
-        {"RLeg_Calf_skin", 4}, {"RLeg_Calf_Low_skin", 4}, {"RLeg_Thigh_skin", 4},
-        {"RLeg_Thigh_Low_skin", 4}, {"RLeg_Thigh_Fat_skin", 4},
-        {"Pelvis_skin", 4}, {"Pelvis_Rear_skin", 4}, {"RButtFat_skin", 4}, {"LButtFat_skin", 4}
-    }
-
-    ''' <summary>Map a skeleton bone to its MRSV region (0..4) using the EXACT engine table
-    ''' (CreationKit.exe fn 0xA9B600, see _mrsvRegionByBone). Direct lookup on the bone's own name;
-    ''' falls back to walking the parent chain (for non-vanilla skeletons whose morph bone isn't
-    ''' itself a mapped _skin node). Returns -1 if no ancestor is a mapped body-morph bone — the
-    ''' engine applies no MRSV scaling to such bones.</summary>
-    Private Shared Function ResolveMrsvRegion(bone As HierarchiBone_class) As Integer
-        Dim cur = bone
-        Dim depth = 0
-        While cur IsNot Nothing AndAlso depth < 20
-            Dim n = cur.BoneName
-            If n IsNot Nothing Then
-                Dim region As Integer
-                If _mrsvRegionByBone.TryGetValue(n, region) Then Return region
-            End If
-            cur = cur.Parent
-            depth += 1
-        End While
-        Return -1
-    End Function
-
-    ''' <summary>Produce a pose with a single Root.Scale delta carrying the race height factor.
-    ''' Empty / identity if raceHeight ≈ 1. The Scale propagates to every descendant bone via
-    ''' Transform_Class.ComposeTransforms (NIF convention T·R·S with scale inheritance).</summary>
-    Public Shared Function BuildRaceHeightPose(raceHeight As Single) As Poses_class
-        Dim pose As New Poses_class With {
-            .Name = "Race Height",
-            .Source = Poses_class.Pose_Source_Enum.WardrobeManager,
-            .Transforms = New Dictionary(Of String, PoseTransformData)(StringComparer.OrdinalIgnoreCase)
-        }
-        If Math.Abs(raceHeight - 1.0F) > 0.0001F Then
-            pose.Transforms("Root") = New PoseTransformData With {.Scale = raceHeight}
-        End If
-        Return pose
-    End Function
-
     ''' <summary>Field-level merge of multiple Poses_class into one. For each PoseTransformData field
-    ''' (X/Y/Z/Pitch/Roll/Yaw/Scale/ScaleX/ScaleY/ScaleZ), non-identity values from later sources
+    ''' (X/Y/Z/Pitch/Roll/Yaw/Scale/ScaleX/ScaleY/ScaleZ, and the engine's 3x3 Filas of pre-S7 FMRS), non-identity values from later sources
     ''' overwrite earlier ones. If two sources both have non-identity on the same field → log a
     ''' [POSE-MERGE-OVERLAP] warning and use last-wins. The 3 pose sources (race/BW/FMRS) write to
     ''' disjoint field sets by design, so overlap should never fire — it's a canary for future
@@ -113,6 +38,15 @@ Friend NotInheritable Class PoseMath
                 Dim existing As PoseTransformData = Nothing
                 If merged.Transforms.TryGetValue(bone, existing) Then
                     Dim conflicts As New List(Of String)
+                    ' pre-S7 FMRS: la 3x3 del motor (PoseTransformData.Filas, el hueso de cara) es el lineal entero de la capa; con otra fuente
+                    ' que escribe giro o escala por eje en el mismo hueso, la 3x3 manda (Transform_Class no lee esos campos con Filas): colision.
+                    Dim conGiroOEje = Function(t As PoseTransformData) t.Yaw <> 0 OrElse t.Pitch <> 0 OrElse t.Roll <> 0 OrElse t.ScaleX <> 1 OrElse t.ScaleY <> 1 OrElse t.ScaleZ <> 1
+                    If newPose.Filas.HasValue Then
+                        If existing.Filas.HasValue OrElse conGiroOEje(existing) Then conflicts.Add("Filas")
+                        existing.Filas = newPose.Filas
+                    ElseIf existing.Filas.HasValue AndAlso conGiroOEje(newPose) Then
+                        conflicts.Add("Filas")
+                    End If
                     If newPose.X <> 0 Then
                         If existing.X <> 0 Then conflicts.Add("X")
                         existing.X = newPose.X
@@ -160,268 +94,6 @@ Friend NotInheritable Class PoseMath
             Next
         Next
         Return merged
-    End Function
-
-    ''' <summary>Build a pose of non-uniform bone-scale deltas from NPC MWGT + RACE BSMS
-    ''' (weight scale layer) and NPC MRSV + RACE BSMS "Range" (region modifier layer).
-    ''' NNAM (neck-fat) NO vive aquí: es independiente del MWGT/BoneData, se emite aparte en
-    ''' <c>BuildMergedNpcPose</c> (gateado por Apply Body Weight) y su anti-propagación la hace
-    ''' <c>NpcMorphPoseResolver.ApplyNeckNnamCompensation</c>.
-    ''' Requires SkeletonDictionary populated (ResolveMrsvRegion walks bone.Parent chain).</summary>
-    Public Shared Function BuildBodyWeightPose(wt As Single, wm As Single, wf As Single,
-                                                 genderBlock As Canon.RaceFO4_BoneScaleData,
-                                                 mrsvValues As List(Of Single),
-                                                 armaDeltas As Dictionary(Of String, System.Numerics.Vector3),
-                                                 skeleton As SkeletonInstance,
-                                                 weightLayersEnabled As Boolean) As Poses_class
-        Const Eps As Single = 0.001F
-        Dim clampModel = _bodyWeightClampModel
-        Dim pose As New Poses_class With {
-                .Name = "MWGT Body Weight",
-                .Source = Poses_class.Pose_Source_Enum.WardrobeManager,
-                .Transforms = New Dictionary(Of String, PoseTransformData)
-            }
-        Dim affected As Integer = 0
-        Dim skippedNoSkel As Integer = 0
-        Dim skippedNegligibleScale As Integer = 0
-        Dim unmatched As New List(Of String)
-
-        ' Diagnostic buffer: per-bone rows for the [BW-CLAMP-DIAG] summary at the end. Captures
-        ' the Layer-1 raw weight scale (SyRaw/SzRaw), the Range Modifier bounds (Min/Max Y/Z),
-        ' the final emitted scale and the MRSV/ARMA contributions — enough for the log to show
-        ' whether the weight DELTA overshoots el clamp del modificador de rango, per bone.
-        Dim diag As New List(Of (Name As String, HasWS As Boolean, HasRange As Boolean, SyRaw As Single, SzRaw As Single, MinY As Single, MaxY As Single, MinZ As Single, MaxZ As Single, Region As Integer, Slider As Single, SyFinal As Single, SzFinal As Single, ArmaDY As Single, ArmaDZ As Single, RestY As Single, RestZ As Single))
-
-        ' Build the bone set as union(RACE.BoneData, ARMA.BoneScaleDeltas). ARMA may cover
-        ' bones that RACE doesn't list for this gender (outfit-specific bones) — we still
-        ' apply their delta on top of the identity RACE scale.
-        ' El record trae las DOS secciones por separado -escala por peso y modificador de rango- y
-        ' un hueso puede estar en una, en la otra o en las dos. Se indexan aparte y el conjunto de
-        ' huesos es la union de ambas, en el orden en que el record las declara.
-        Dim escalaPorHueso As New Dictionary(Of String, Canon.RaceFO4_BoneWeightScales)(StringComparer.OrdinalIgnoreCase)
-        Dim rangoPorHueso As New Dictionary(Of String, Canon.RaceFO4_BoneRangeModifiers)(StringComparer.OrdinalIgnoreCase)
-        Dim allBoneNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-        If genderBlock IsNot Nothing Then
-            For Each w In genderBlock.BoneWeightScales
-                escalaPorHueso(w.BoneWeightScaleSetName) = w
-                allBoneNames.Add(w.BoneWeightScaleSetName)
-            Next
-            For Each r In genderBlock.BoneRangeModifiers
-                rangoPorHueso(r.BoneRangeModifierName) = r
-                allBoneNames.Add(r.BoneRangeModifierName)
-            Next
-        End If
-        If armaDeltas IsNot Nothing Then
-            For Each kv In armaDeltas
-                allBoneNames.Add(kv.Key)
-            Next
-        End If
-        ' NNAM (neck-fat) NO se procesa acá — se emite aparte en BuildMergedNpcPose (gateado por
-        ' Apply Body Weight, independiente de MWGT/sculpt) y su anti-propagación la hace el post-pase
-        ' ApplyNeckNnamCompensation. "Neck" literal no tiene RACE.BoneData, así que no entra al loop.
-
-        ' --- Engine weight-triangle correction factor K (RE de Fallout4.exe, fn 0x651AC0/0x664B70) ---
-        ' El engine NO interpola linealmente: out_a = thin_a*wt + musc_a*wm + fat_a*wf - (mean_a-1)*K,
-        ' con mean_a = (thin_a+musc_a+fat_a)/3 y K = "centralidad" del punto de peso (wt,wm,wf) en el
-        ' triángulo equilátero Thin/Musc/Fat. Constantes √3/2, 1/√3, 2/√3 verificadas en el binario.
-        ' En (⅓,⅓,⅓) → K=1 ⇒ out=1.0 (identidad). Usa los MISMOS wt/wm/wf que la parte lineal de abajo.
-        ' Ver memoria 22-morphs-re-clamps-y-regiones. weightK se calcula 1× por NPC.
-        Dim wTriX As Single = wm * 0.5F + wf - 0.5F
-        Dim wTriY As Single = (wt + wf) * 0.866025F - 0.577350F
-        Dim weightK As Single = (0.866025F - CSng(Math.Sqrt(wTriX * wTriX + wTriY * wTriY))) * 1.154701F
-
-        For Each boneName In allBoneNames
-            Dim skelBone As HierarchiBone_class = Nothing
-            Dim restY As Single = 0.0F, restZ As Single = 0.0F
-            If skeleton.SkeletonDictionary.TryGetValue(boneName, skelBone) Then
-                If skelBone.OriginalLocaLTransform IsNot Nothing Then
-                    restY = skelBone.OriginalLocaLTransform.Translation.Y
-                    restZ = skelBone.OriginalLocaLTransform.Translation.Z
-                End If
-            Else
-                skippedNoSkel += 1
-                If unmatched.Count < 20 Then unmatched.Add(boneName)
-                Continue For
-            End If
-
-            ' ⛔ Acá vivía un bloque de diagnóstico del 2026-04-26 que decía "dump bind rotation" y no
-            ' volcaba nada: calculaba `isIdentity` sobre la rotación del bind y NO lo leía nadie —el
-            ' `Dim` moría dentro del propio `If`—, así que corría por cada hueso con delta de ARMA, en
-            ' cada armado de pose y también en Release. El análisis que sí sirve es el `RBIND-DUMP` de
-            ' `MainForm`, después de `PrepareSkeleton`, que además es más amplio.
-
-            ' Per-layer detailed logging (added 2026-04-26 for Fase 2 body-morph audit).
-            ' Captures snapshots after each layer + computes the three ARMA hypotheses in
-            ' parallel without recompiling, so the user can A/B them against in-game screenshots.
-            ' All logs use InvariantCulture so float decimals use '.' regardless of OS locale.
-            Dim escala As Canon.RaceFO4_BoneWeightScales = Nothing
-            escalaPorHueso.TryGetValue(boneName, escala)
-            Dim rango As Canon.RaceFO4_BoneRangeModifiers = Nothing
-            rangoPorHueso.TryGetValue(boneName, rango)
-
-            ' --- Layer 0: identity ---
-            Dim sx As Single = 1.0F, sy As Single = 1.0F, sz As Single = 1.0F
-
-            ' --- Layer 1: RACE.BSMS WeightScale (3 archetype interpolation) ---
-            ' RACE.BSMS WeightScale = 9 floats = 3 × Vec3 (Thin, Musc, Fat) × (X, Y, Z), all 9 read
-            ' by the canon view (<see cref="Canon.RaceFO4_BoneWeightScales"/>). Reading only Y/Z and
-            ' discarding X causes a systematic X-dominant residual vs CK FaceGen bake at shared neck
-            ' bones — keep all three axes.
-            If weightLayersEnabled AndAlso escala IsNot Nothing Then
-                sx = escala.ThinX * wt + escala.MuscularX * wm + escala.FatX * wf
-                sy = escala.ThinY * wt + escala.MuscularY * wm + escala.FatY * wf
-                sz = escala.ThinZ * wt + escala.MuscularZ * wm + escala.FatZ * wf
-                ' Corrección de centralidad del engine (RE 0x664850): tira hacia identidad por (mean-1)*K.
-                sx -= ((escala.ThinX + escala.MuscularX + escala.FatX) / 3.0F - 1.0F) * weightK
-                sy -= ((escala.ThinY + escala.MuscularY + escala.FatY) / 3.0F - 1.0F) * weightK
-                sz -= ((escala.ThinZ + escala.MuscularZ + escala.FatZ) / 3.0F - 1.0F) * weightK
-            End If
-            Dim sxR As Single = sx, syR As Single = sy, szR As Single = sz   ' snapshot post-RACE
-
-            ' --- Clamp model (diagnostic): clamp the WEIGHT delta to the Range Modifier [Min,Max]
-            ' BEFORE MRSV (Y/Z only — Range has no X). syR keeps the raw value for [BW-CLAMP-DIAG].
-            If (clampModel = BodyWeightClampModel.ClampWeightL1 OrElse clampModel = BodyWeightClampModel.ClampBoth) _
-               AndAlso rango IsNot Nothing Then
-                sy = Math.Min(Math.Max(sy, 1.0F + rango.RangeMinY), 1.0F + rango.RangeMaxY)
-                sz = Math.Min(Math.Max(sz, 1.0F + rango.RangeMinZ), 1.0F + rango.RangeMaxZ)
-            End If
-
-            ' --- Layer 2 (NNAM) REMOVIDA de acá: el neck-fat se emite aparte en BuildMergedNpcPose,
-            ' gateado por Apply Body Weight e independiente de MWGT/sculpt. ---
-
-            ' --- Layer 3: MRSV (Range Modifier) — interpretación H-MRSV-2 (canal interpolado) ---
-            ' BSMS RangeModifier spec has only Min/Max Y and Z (no X). MRSV does NOT contribute to X.
-            ' Hipótesis alternativa H-MRSV-1 (clamp puro) NO implementada — discriminar via
-            ' screenshot in-game con NPC que tenga MWGT con sy_raw > 1+MaxY (RACE pide más que MaxY).
-            Dim region As Integer = -1
-            Dim slider As Single = 0.0F
-            Dim mrsvApplied As Boolean = False
-            If weightLayersEnabled AndAlso rango IsNot Nothing AndAlso mrsvValues IsNot Nothing AndAlso mrsvValues.Count >= 5 Then
-                region = ResolveMrsvRegion(skelBone)
-                If region >= 0 AndAlso region < mrsvValues.Count Then
-                    slider = mrsvValues(region)
-                    If slider >= 0 Then
-                        sy += slider * rango.RangeMaxY
-                        sz += slider * rango.RangeMaxZ
-                    Else
-                        sy += (-slider) * rango.RangeMinY
-                        sz += (-slider) * rango.RangeMinZ
-                    End If
-                    mrsvApplied = True
-                End If
-            End If
-
-            ' --- Clamp model (diagnostic): clamp the TOTAL weight+MRSV delta to [Min,Max] (Y/Z)
-            ' AFTER MRSV, BEFORE ARMA. ARMA sculpt (Layer 4) then ADDS its delta to the clamped value.
-            If (clampModel = BodyWeightClampModel.ClampFinal OrElse clampModel = BodyWeightClampModel.ClampBoth) _
-               AndAlso rango IsNot Nothing Then
-                sy = Math.Min(Math.Max(sy, 1.0F + rango.RangeMinY), 1.0F + rango.RangeMaxY)
-                sz = Math.Min(Math.Max(sz, 1.0F + rango.RangeMinZ), 1.0F + rango.RangeMaxZ)
-            End If
-            Dim sxM As Single = sx, syM As Single = sy, szM As Single = sz   ' snapshot post-MRSV (= input a ARMA)
-
-            ' --- Layer 4: ARMA Bone Scale Delta — ADITIVO en Y/Z; X = 1.0 FIJO ---
-            ' Fórmula: sx = 1.0 ; sy = race_sy + delta_y ; sz = race_sz + delta_z.
-            ' FUENTE (Fallout4.exe, el build que usa la app): el constructor del bone-scale-array
-            ' [BSSkin::Instance+0x50] = FUN_140652550. Para cada entrada del mapa delta hace
-            '   addss xmm6,[rcx+0xc]   ← Y
-            '   addss xmm7,[rcx+0x10]  ← Z
-            '   movaps xmm8,xmm9       ← X = 1.0, constante
-            ' y NUNCA lee [rcx+8], que es donde vive el DeltaX. O sea: el motor NO CONSUME el
-            ' DeltaX del record. Y no hay un solo `mulss` en toda la función ⇒ Y/Z son aditivos,
-            ' confirmado, no multiplicativos.
-            ' CORRECCIÓN de la justificación anterior: se aplicaba DeltaX "porque la data de
-            ' Fallout4.esm lo trae deliberado en antebrazos (BoS underarmor X=+0.20; Raider
-            ' X=-0.19)". El dato EXISTE, pero que exista en el record no implica que se use: el
-            ' motor no lo lee. Autoría en el ESM ≠ consumo en el motor.
-            ' RESERVA (no probado desde el binario): el consumidor final del array +0x50 NO se
-            ' ubicó estáticamente, así que no está demostrado que este array sea el que alimenta el
-            ' render. Lo que SÍ está demostrado es cómo se CONSTRUYE. A/B en juego propuesto para
-            ' cerrarlo empíricamente: outfits 00134293 y 000AF0E1 (los que traen DeltaX no nulo).
-            Dim armaDX As Single = 0.0F, armaDY As Single = 0.0F, armaDZ As Single = 0.0F
-            If armaDeltas IsNot Nothing Then
-                Dim d As System.Numerics.Vector3
-                If armaDeltas.TryGetValue(boneName, d) Then
-                    armaDX = d.X
-                    armaDY = d.Y
-                    armaDZ = d.Z
-                    sx = 1.0F          ' movaps xmm8,xmm9 — X fijo cuando hay entrada de sculpt
-                    sy = syM + armaDY
-                    sz = szM + armaDZ
-                End If
-            End If
-            Dim sxA As Single = sx, syA As Single = sy, szA As Single = sz   ' snapshot post-ARMA (final)
-
-
-            If Math.Abs(sx - 1.0F) < Eps AndAlso Math.Abs(sy - 1.0F) < Eps AndAlso Math.Abs(sz - 1.0F) < Eps Then
-                skippedNegligibleScale += 1
-                Continue For
-            End If
-
-            ' El buffer es SÓLO para el resumen de abajo, que está entero bajo `Logger.Enabled`. Sin
-            ' esta guarda se armaba igual en Release —una tupla de 17 campos por hueso afectado, en
-            ' cada armado de pose— para tirarla: en Release `Logger.Enabled` es duro False para las
-            ' apps (`Logger.vb:35`, `value AndAlso _allowInRelease`, y sólo lo prenden el CLI y los
-            ' probes). El comentario del bloque ya decía que "todo el bloque" estaba guardado; el
-            ' llenado no lo estaba.
-            If Logger.Enabled Then diag.Add((boneName,
-                      escala IsNot Nothing,
-                      rango IsNot Nothing,
-                      syR, szR,
-                      If(rango Is Nothing, 0.0F, rango.RangeMinY),
-                      If(rango Is Nothing, 0.0F, rango.RangeMaxY),
-                      If(rango Is Nothing, 0.0F, rango.RangeMinZ),
-                      If(rango Is Nothing, 0.0F, rango.RangeMaxZ),
-                      region, slider, sy, sz, armaDY, armaDZ, restY, restZ))
-
-            pose.Transforms(boneName) = New PoseTransformData With {
-                    .ScaleX = sx,
-                    .ScaleY = sy,
-                    .ScaleZ = sz
-                }
-            affected += 1
-        Next
-
-        ' Body-weight summary + per-bone clamp diagnostic. Log-only: the String.Join, OrderBy and
-        ' per-row formatting are all dedicated to logging, so the whole block is guarded by
-        ' Logger.Enabled (logging convention). [BW-CLAMP-DIAG] shows, per affected bone, the
-        ' Layer-1 raw weight scale vs the Range Modifier bounds (<see cref="Canon.RaceFO4_BoneRangeModifiers"/>),
-        ' which act as a CLAMP on the weight DELTA: ifClampedWeight = 1 + clamp(raw-1,Min,Max),
-        ' and weightExcess = (raw-1) - clamp(...) = how far the raw weight delta overshoots the
-        ' Range. Positive weightExcess on Leg/Thigh/Calf bones is the suspected cause of legs
-        ' reading fatter than CK. mrsv/arma columns attribute any extra contribution; NOT a clamp.
-        If Logger.Enabled Then
-            Dim mrsvStr = If(mrsvValues Is Nothing OrElse mrsvValues.Count = 0,
-                                 "null/empty",
-                                 String.Join(",", mrsvValues.Select(Function(v) v.ToString("F3", CultureInfo.InvariantCulture))))
-            Dim mrsvStrLog = mrsvStr
-            Dim armaCountLog = If(armaDeltas Is Nothing, 0, armaDeltas.Count)
-            Dim affectedLog = affected
-            Dim skelLog = skippedNoSkel
-            Dim negLog = skippedNegligibleScale
-            Dim wtLog = wt, wmLog = wm, wfLog = wf
-            Logger.LogLazy(Function() $"[BW-CLAMP-DIAG] SUMMARY mwgt(t={wtLog.ToString("F3", CultureInfo.InvariantCulture)},m={wmLog.ToString("F3", CultureInfo.InvariantCulture)},f={wfLog.ToString("F3", CultureInfo.InvariantCulture)}) mrsv=[{mrsvStrLog}] armaBones={armaCountLog} affected={affectedLog} skippedNoSkel={skelLog} skippedNegligible={negLog}")
-            For Each r In diag.OrderBy(Function(x) x.Name)
-                Dim row = r
-                Logger.LogLazy(Function()
-                                   Dim inv = CultureInfo.InvariantCulture
-                                   Dim cY As Single = Math.Min(Math.Max(row.SyRaw - 1.0F, row.MinY), row.MaxY)
-                                   Dim cZ As Single = Math.Min(Math.Max(row.SzRaw - 1.0F, row.MinZ), row.MaxZ)
-                                   Return $"[BW-CLAMP-DIAG] bone='{row.Name}' WS={row.HasWS} Range={row.HasRange} " &
-                                          $"L1raw(sy={row.SyRaw.ToString("F4", inv)},sz={row.SzRaw.ToString("F4", inv)}) " &
-                                          $"range(Y=[{row.MinY.ToString("F4", inv)},{row.MaxY.ToString("F4", inv)}],Z=[{row.MinZ.ToString("F4", inv)},{row.MaxZ.ToString("F4", inv)}]) " &
-                                          $"ifClampedWeight(sy={(1.0F + cY).ToString("F4", inv)},sz={(1.0F + cZ).ToString("F4", inv)}) " &
-                                          $"weightExcess(y={((row.SyRaw - 1.0F) - cY).ToString("F4", inv)},z={((row.SzRaw - 1.0F) - cZ).ToString("F4", inv)}) " &
-                                          $"mrsv(region={row.Region},slider={row.Slider.ToString("F3", inv)}) " &
-                                          $"arma(dy={row.ArmaDY.ToString("F4", inv)},dz={row.ArmaDZ.ToString("F4", inv)}) " &
-                                          $"FINAL(sy={row.SyFinal.ToString("F4", inv)},sz={row.SzFinal.ToString("F4", inv)}) " &
-                                          $"rest(y={row.RestY.ToString("F2", inv)},z={row.RestZ.ToString("F2", inv)})"
-                               End Function)
-            Next
-        End If
-
-        If affected = 0 Then Return Nothing
-        Return pose
     End Function
 
 End Class

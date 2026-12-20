@@ -62,30 +62,10 @@ Friend Class NpcRenderHost
     ''' the render is using (no singleton dependency).</summary>
     Public Property LastSkeletonInstance As SkeletonInstance = Nothing
 
-    ''' <summary>Head skeleton built per NPC during the last render: SAME morph/FMRS pose as
-    ''' <see cref="LastSkeletonInstance"/> but WITHOUT the body-weight bone scaling (MWGT/MRSV/NNAM
-    ''' neck-fat). Head-part shapes (FaceGen head, hair, eyes, brows) are routed to this so the
-    ''' scaled "Neck" bone does not propagate down to Head/FaceBones and deform the head — matching
-    ''' the FaceGen bake, which excludes body weight from the head. Animation frames are applied to
-    ''' it too (same as the per-ARMA clones) so the head still follows played clips.</summary>
-    Public Property LastHeadSkeletonInstance As SkeletonInstance = Nothing
-
-    ''' <summary>Per-ARMA skeleton clones built during the last render. Indexed by
-    ''' ArmorAddonFormID. Persisted so the dropdown handler (RebuildAndApplyMergedPose) can
-    ''' reconstruct each clone's pose when the user changes armaModel without forcing a full
-    ''' re-render.</summary>
-    Public Property LastSkelByArma As New Dictionary(Of UInteger, SkeletonInstance)
-
-    ''' <summary>Per-ARMA sculpt deltas used when building each skeleton clone in
-    ''' <see cref="LastSkelByArma"/>. Indexed by ArmorAddonFormID. Used to re-derive the
-    ''' pose for each clone when armaModel changes.</summary>
-    Public Property LastSculptByArma As New Dictionary(Of UInteger, Dictionary(Of String, System.Numerics.Vector3))
-
     ''' <summary>Shape→SkeletonInstance map handed to MultiInstanceSkeletonResolver. The
     ''' resolver holds this by reference (IReadOnlyDictionary), so mutating entries here is
     ''' observed by the render pipeline on the next Pose dirty pass — without rebuilding the
-    ''' resolver. Used by RebuildAndApplyMergedPose to lazy-build per-ARMA skels when Sclpt
-    ''' is toggled ON post-render.</summary>
+    ''' resolver. (pre-S7 paso 11: no per-ARMA skeletons any more; the sculpt is each shape's scale array.)</summary>
     Public Property LastShapeToSkel As Dictionary(Of IRenderableShape, SkeletonInstance) = Nothing
 
     ''' <summary>Morph names available in the chargen TRI loaded for the face shape on the last
@@ -773,8 +753,10 @@ Friend Class NpcRenderHost
         If PreviewCtl IsNot Nothing Then PreviewCtl.RefreshRender()
     End Sub
 
-    ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE its meshes are built (MainForm.RenderCurrentStateAsync, ahead of
-    ''' PreviewControl.RenderShapes). Every decision the library fixes when it builds or extracts a mesh reads the assembly
+    ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE any worn law reads it (MainForm.BuildRenderPlan, as soon as
+    ''' the shapes exist). The plan's own reader is the whole models' mount (NpcMountingResolver.ApplyWholeMount -&gt; GameAttachLaw.MountWhole:
+    ''' written after the plan, every shape was still Loose there and no whole model was ever hung - a shield stayed at the actor's origin;
+    ''' synth roto r2, rev-synth-01; CierreEnLoteNpcGate [whole-hung]). Every decision the library fixes when it builds or extracts a mesh reads it too
     ''' (GameAttachLaw.IsActorPiece, user decision D-S5-19: ChainOriginOf, RootLoadOf, Fo4CullPathOf, RadiusCutsDrawnOf, OutsideAttachOf,
     ''' RestTraceOf, SkinningHelper.MountedSkin); written only after the load (ApplyRenderToggleVisibility, from RevealAllShapes) they were the loose
     ''' piece's for every NPC since F7f (CierreEnLoteNpcGate [npc-assembly-fixed]; the robobrain's left lightning gun cut by a stale skin root).
@@ -782,8 +764,8 @@ Friend Class NpcRenderHost
     Friend Sub EscribirEnsamblajeAntesDeCargar(rd As MainForm.PreviewResolutionResult)
         If rd Is Nothing OrElse rd.Shapes Is Nothing Then Return
 #If DEBUG Then
-        ' CierreEnLoteNpcGate --mode capture [npc-assembly-fixed] / [cp-npc-sphere] directed mutant: the assembly written only after the load (the
-        ' order before F7i).
+        ' CierreEnLoteNpcGate --mode capture [npc-assembly-fixed] / [cp-npc-sphere] and --mode bones [whole-hung] directed mutant: the assembly
+        ' written only after the load (the order before F7i; no whole model hung).
         If NpcGateMutant.Activo("assembly-after-extract") Then Return
 #End If
         Dim adj = ConstruirAdjuntos(rd)
@@ -897,8 +879,6 @@ Friend Class NpcRenderHost
         LastShapeToSkel = Nothing
         CurrentBaseState = Nothing
 
-        If LastSkelByArma IsNot Nothing Then LastSkelByArma.Clear()
-        If LastSculptByArma IsNot Nothing Then LastSculptByArma.Clear()
         If PristineDiffusePixels IsNot Nothing Then PristineDiffusePixels.Clear()
 
         ' HACER CURRENT EL CONTEXTO PROPIO ANTES DE BORRAR UN SOLO HANDLE GL.

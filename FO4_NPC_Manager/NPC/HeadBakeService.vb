@@ -121,7 +121,7 @@ Public Class HeadBakeService
     ''' FO4 lee de <c>NpcData</c> EXACTAMENTE: <c>RaceFormID</c>, <c>IsFemale</c>, <c>MorphValues</c>,
     ''' <c>FaceMorphs</c>, <c>FacialMorphIntensity</c>, <c>BodyMorphRegionValues</c>,
     ''' <c>Weight{Thin,Muscular,Fat}</c> (grep sobre <c>BuildBakeState</c> + <c>FaceBonePoseBuilder</c> +
-    ''' <c>NpcMorphResolver.BuildFaceMorphPlan</c> + <c>BuildBakeBodyWeightPose</c>). Los campos
+    ''' <c>NpcMorphResolver.BuildFaceMorphPlan</c> + <c>MapaDePesoDelHorneado</c>). Los campos
     ''' <c>Nam/NamaRaw/SseCustomMorphs/SseSculpt*</c> son SSE-only y el head-bake es FO4-only ⇒ no entran.
     ''' Todos los demás están abajo. Si alguna vez el bake lee un campo nuevo de <c>NpcData</c>, HAY que
     ''' agregarlo acá o su slider queda muerto en el preview.</para></summary>
@@ -139,9 +139,10 @@ Public Class HeadBakeService
             ' FMIN (FacialMorphIntensity): multiplicador lineal de la pose FMRS — lo lee el bake en
             ' FaceBonePoseBuilder. Va en la firma o el slider de FMIN quedaría muerto en el head-bake.
             sb.Append("|fmin=").Append(Fmt(npcData.Record.IntensidadDeMorfoFacial()))
-            ' MWGT + MRSV (body-weight)
-            sb.Append("|w=").Append(FmtN(npcData.Record.PesoDelCuerpo(0))).Append(",").
-               Append(FmtN(npcData.Record.PesoDelCuerpo(1))).Append(",").Append(FmtN(npcData.Record.PesoDelCuerpo(2)))
+            ' MWGT + MRSV (body-weight), como lo lee el bake (pre-S7 paso 12: PesoQueLeeElCk, crudo como la carga del Creation Kit de Fallout 4
+            ' CK 0x140A90CB7..CD3; sin MWGT, el 1/3 de su constructor CK 0x140A8EE43..6B)
+            sb.Append("|w=").Append(FmtN(npcData.Record.PesoQueLeeElCk(0))).Append(",").
+               Append(FmtN(npcData.Record.PesoQueLeeElCk(1))).Append(",").Append(FmtN(npcData.Record.PesoQueLeeElCk(2)))
             sb.Append("|mrsv=")
             For Each v In npcData.Record.ValoresDeRegionCorporal() : sb.Append(Fmt(v)).Append(",") : Next
             ' Morphs de chargen (sliders) — orden estable por key.
@@ -284,7 +285,7 @@ Public Class HeadBakeService
         Try
             Return FaceGenBuildPipeline.ComputeBakedVertices(
                 st, e.FlatNif, e.FlatShape, e.FbnsNif, e.FbnsShape,
-                If(applyChargen, e.ChargenTriPath, ""), srcNif:=e.FlatNif, srcShape:=e.FlatShape,
+                If(applyChargen, e.ChargenTriPath, ""),
                 raceMorphTriPath:=e.RaceMorphTriPath)
         Catch ex As Exception
             Return Nothing

@@ -501,6 +501,7 @@ Module Program
                 Dim invn = System.Globalization.CultureInfo.InvariantCulture
                 Using nw = New IO.StreamWriter(nodesc, False)
                     nw.WriteLine("node,tx,ty,tz,m11,m12,m13,m21,m22,m23,m31,m32,m33,scale")
+                    Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
                     For Each blk In nif.Blocks
                         Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
                         If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -512,6 +513,7 @@ Module Program
                                      $"{rr.M11.ToString("R", invn)},{rr.M12.ToString("R", invn)},{rr.M13.ToString("R", invn)},{rr.M21.ToString("R", invn)},{rr.M22.ToString("R", invn)},{rr.M23.ToString("R", invn)}," &
                                      $"{rr.M31.ToString("R", invn)},{rr.M32.ToString("R", invn)},{rr.M33.ToString("R", invn)},{gt.Scale.ToString("R", invn)}")
                     Next
+                    End Using
                 End Using
             Catch : End Try
             Dim skinc = outc & ".skin.csv"
@@ -542,12 +544,14 @@ Module Program
                         Dim rs As New NifRenderableShape(nif, shp, 0)
                         Dim bns = rs.ShapeBones.ToArray()
                         Dim bts = rs.ShapeBoneTransforms.ToArray()
+                        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
                         For bi = 0 To bns.Length - 1
                             Dim bnm = If(bns(bi)?.Name?.String, $"#{bi}")
                             If bi < bts.Length AndAlso bts(bi) IsNot Nothing Then bw.WriteLine($"{If(shp.Name?.String, "")},{bnm},bind,{fmtT(bts(bi))}")
                             Dim gw = Transform_Class.GetGlobalTransform(bns(bi), nif)
                             If gw IsNot Nothing Then bw.WriteLine($"{If(shp.Name?.String, "")},{bnm},nodeworld,{fmtT(gw)}")
                         Next
+                        End Using
                     Catch : End Try
                     Dim nm = If(shp.Name?.String, "")
                     Dim g = ShapeGeometryFactory.[For](shp, nif)
@@ -1816,64 +1820,6 @@ Module Program
                     Dim bi = CInt(sk.BoneIndices(fi))
                     If bi < 0 OrElse bi >= nB Then Continue For
                     Dim p = ApplyT(rs.ShapeBoneTransforms(bi), verts(i))
-                    accX += w * p.X : accY += w * p.Y : accZ += w * p.Z : wsum += w
-                Next
-                If wsum > 0.0001F Then
-                    lst.Add(New System.Numerics.Vector3(accX / wsum, accY / wsum, accZ / wsum))
-                Else
-                    lst.Add(verts(i))
-                End If
-            Next
-            res(nm) = lst
-        Next
-        Return res
-    End Function
-
-    Private Function SkinnedPositions(nif As Nifcontent_Class_Manolo) As Dictionary(Of String, List(Of System.Numerics.Vector3))
-        Dim res As New Dictionary(Of String, List(Of System.Numerics.Vector3))(StringComparer.OrdinalIgnoreCase)
-        For blkIdx = 0 To nif.Blocks.Count - 1
-            Dim shp = TryCast(nif.Blocks(blkIdx), NiflySharp.INiShape)
-            If shp Is Nothing Then Continue For
-            Dim rs As NifRenderableShape
-            Try
-                rs = New NifRenderableShape(nif, shp, blkIdx)
-            Catch
-                Continue For
-            End Try
-            Dim geo = rs.Geometry
-            If geo Is Nothing Then Continue For
-            Dim verts = geo.GetVertexPositions()
-            If verts Is Nothing OrElse verts.Count = 0 Then Continue For
-            Dim nm = If(shp.Name?.String, "")
-            Dim nB = Math.Min(rs.ShapeBones.Count, rs.ShapeBoneTransforms.Count)
-            If nB = 0 Then
-                ' sin skin: transform global del shape
-                Dim gt = Transform_Class.GetGlobalTransform(shp, nif)
-                Dim lst0 As New List(Of System.Numerics.Vector3)(verts.Count)
-                For Each v In verts : lst0.Add(ApplyT(gt, v)) : Next
-                res(nm) = lst0
-                Continue For
-            End If
-            ' composite por hueso: boneWorld ∘ skinToBone
-            Dim M(nB - 1) As Transform_Class
-            For k = 0 To nB - 1
-                Dim bnNode = TryCast(rs.ShapeBones(k), NiflySharp.Blocks.NiNode)
-                Dim bw = If(bnNode IsNot Nothing, Transform_Class.GetGlobalTransform(bnNode, nif), New Transform_Class())
-                M(k) = bw.ComposeTransforms(rs.ShapeBoneTransforms(k))
-            Next
-            Dim sk = geo.GetSkinning()
-            Dim wpv = sk.WeightsPerVertex
-            Dim lst As New List(Of System.Numerics.Vector3)(verts.Count)
-            For i = 0 To verts.Count - 1
-                Dim accX As Single = 0, accY As Single = 0, accZ As Single = 0, wsum As Single = 0
-                For j = 0 To wpv - 1
-                    Dim fi = i * wpv + j
-                    If fi >= sk.BoneWeights.Length Then Exit For
-                    Dim w = CSng(sk.BoneWeights(fi))
-                    If w = 0.0F Then Continue For
-                    Dim bi = CInt(sk.BoneIndices(fi))
-                    If bi < 0 OrElse bi >= nB Then Continue For
-                    Dim p = ApplyT(M(bi), verts(i))
                     accX += w * p.X : accY += w * p.Y : accZ += w * p.Z : wsum += w
                 Next
                 If wsum > 0.0001F Then
@@ -5105,6 +5051,25 @@ persist:
         Next
     End Sub
 
+    ''' <summary>pre-S7 paso 14c (orden del coordinador del 16-dic, punto 3: censar la lista cerrada, no la del diseño): la pose de MODELO de
+    ''' un hkaSkeleton como la compone el motor, por la sede única <see cref="HkaSkeletonUtils.PoseDeModelo"/>
+    ''' (<c>hkaSkeletonUtils::transformLocalPoseToModelPose</c>, CK <c>0x141E6FEF0</c> -&gt; <c>0x141E70430</c>; FO4 = CK, paso 12), sobre
+    ''' <paramref name="locales"/> (12 floats por hueso: T, R, S; las del rig de referencia si es Nothing), cada hueso como Transform_Class
+    ''' (<see cref="HkxTransformConventionHelper.ToTransform"/>). Nothing donde el CK no la define (un padre que no está antes que el hueso,
+    ''' o uno cuya cadena pasa por él): el diagnóstico lo saltea en vez de inventarle un mundo. Reemplaza las cadenas de los diagnósticos
+    ''' que componían la pose de modelo con <c>ComposeTransforms</c> (la aritmética de la app).</summary>
+    Private Function PoseDeModeloHkx(skel As Havok.Canon.Objects.HkObj_HkaSkeleton, Optional locales As IList(Of Single()) = Nothing) As Transform_Class()
+        Dim n = skel.Bones.Count
+        Dim pi = skel.ParentIndices
+        Dim padres = Enumerable.Range(0, n).Select(Function(i) If(i < pi.Count, pi(i), -1)).ToList()
+        Dim modelo = HkaSkeletonUtils.PoseDeModelo(padres, If(locales, skel.ReferencePose))
+        Dim r(n - 1) As Transform_Class
+        For i = 0 To n - 1
+            r(i) = If(i < modelo.Count AndAlso modelo(i) IsNot Nothing, HkxTransformConventionHelper.ToTransform(modelo(i)), Nothing)
+        Next
+        Return r
+    End Function
+
     ''' <summary>Dump del hkaSkeleton de ANIMACIÓN de un .hkx: para cada hueso que matchea el substr,
     ''' imprime índice, parent, LOCAL (referencePose) y WORLD compuesto. Para verificar si el OriginalLocaL
     ''' del esqueleto vivo coincide con el rig canónico (la animación se autorea contra ESTE local).</summary>
@@ -5115,17 +5080,17 @@ persist:
         Dim skel = g.EsqueletoDeAnimacion()
         If skel Is Nothing Then Console.WriteLine("[hkxbone] no animation hkaSkeleton") : Return
         Console.WriteLine($"[hkxbone] '{hkxPath}' skel='{skel.Name}' bones={skel.Bones.Count} | filter='{boneSubstr}'")
-        Dim world(skel.Bones.Count - 1) As Transform_Class
+        Dim world = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         For i = 0 To skel.Bones.Count - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            world(i) = If(p < 0 OrElse p >= i, loc, world(p).ComposeTransforms(loc))
             Dim nm = If(skel.Bones(i).Name, "")
             If boneSubstr <> "" AndAlso nm.IndexOf(boneSubstr, StringComparison.OrdinalIgnoreCase) < 0 Then Continue For
             Dim pn = If(p >= 0 AndAlso p < skel.Bones.Count, If(skel.Bones(p).Name, "?"), "<root>")
-            Dim lT = loc.Translation, wT = world(i).Translation
+            Dim lT = loc.Translation
+            Dim wTxt = If(world(i) Is Nothing, "undefined (the CK leaves it undefined: a parent not before the bone)", $"({world(i).Translation.X:F3},{world(i).Translation.Y:F3},{world(i).Translation.Z:F3})")
             Dim lr = loc.Rotation
-            Console.WriteLine($"   [{i,3}] '{nm}' parent='{pn}'  LOCAL.T=({lT.X:F3},{lT.Y:F3},{lT.Z:F3}) R11/22/33=({lr.M11:F3},{lr.M22:F3},{lr.M33:F3})  WORLD.T=({wT.X:F3},{wT.Y:F3},{wT.Z:F3})")
+            Console.WriteLine($"   [{i,3}] '{nm}' parent='{pn}'  LOCAL.T=({lT.X:F3},{lT.Y:F3},{lT.Z:F3}) R11/22/33=({lr.M11:F3},{lr.M22:F3},{lr.M33:F3})  WORLD.T={wTxt}")
         Next
     End Sub
 
@@ -5143,7 +5108,7 @@ persist:
         Public HasFaceGeom As Boolean           ' FaceGeom horneado presente en el árbol
         Public HasFmrs As Boolean               ' FMRS con al menos un valor != 0
         Public HasChargen As Boolean            ' MSDK/MSDV
-        Public HasWeight As Boolean             ' MWGT efectivo (mismo gate que BuildBakeBodyWeightPose)
+        Public HasWeight As Boolean             ' el bake hornea peso: algun hueso del mapa de la sede (FaceGenBuildPipeline.MapaDePesoDelHorneado) que la paleta aplica
         ''' <summary>Entra NUEVO al head-bake por este cambio.</summary>
         Public ReadOnly Property IsNew As Boolean
             Get
@@ -5197,7 +5162,7 @@ persist:
             ' Fuente de apariencia = terminal de la cadena "Use Traits". El FaceGeom y la raza salen de la FUENTE.
             ' ⛔ RONDA 14 (rev-39): NO es "la misma regla que NpcStateResolver.ResolveTraitsStateFromNPC". Las dos caminan la
             ' cadena por la misma sede (`ResolverCadena`), pero ante una lista nivelada ELIGEN HOJA DISTINTO: el render ANCLA
-            ' la hoja (la del NPC en pantalla, `HojaQueReproduce`, decision 10b) y la CLI, sin pantalla, toma `leaves(0)` via
+            ' la hoja (la del NPC en pantalla: la de su ranura o del mapa del estado publicado, `NpcStateResolver.HojaDeLaResolucion`, §3r) y la CLI, sin pantalla, la de la ley sin pantalla via
             ' `NpcTemplateHelpers.FuenteSinPantalla`. Para una cadena sin LVLN dan el mismo terminal.
             ' ⛔ Por la sede unica de cadena (`NpcTemplateMaterializer.ResolverCadena`, punto 11). Aca habia otro
             ' caminante que ante un puntero no-NPC_ volvia al ultimo eslabon leido y no conocia la ley de Fallout 4
@@ -5213,7 +5178,8 @@ persist:
 
             Dim raceEid = ""
             Dim raceRec = pm.GetRecord(src.Record.Race)
-            If raceRec IsNot Nothing Then raceEid = If(Canon.CanonRecords.Race(raceRec, pm)?.EditorID, "")
+            Dim raza = If(raceRec Is Nothing, Nothing, Canon.CanonRecords.Race(raceRec, pm))
+            If raza IsNot Nothing Then raceEid = If(raza.EditorID, "")
 
             ' FaceGeom horneado: MISMA convención de nombre que usaba HasFaceGenAssets (local FormID ESL-aware).
             Dim geomKey = ""
@@ -5222,7 +5188,10 @@ persist:
                 geomKey = $"meshes\actors\character\facegendata\facegeom\{plug}\{PluginManager.ToFaceGenLocalFormID(src.FormID):X8}.nif".ToLowerInvariant()
             End If
 
-            Dim wt = src.Record.PesoDelCuerpo(0) : Dim wm = src.Record.PesoDelCuerpo(1) : Dim wf = src.Record.PesoDelCuerpo(2)
+            ' pre-S7 paso 11 (revisor ronda 11, rev11-01): la columna del peso por la sede del bake (la compuerta de la paleta por hueso, no la
+            ' «suma MWGT < 0,001» que no esta en el exe). Paso 12: la sede da el mapa sin filtrar (la compuerta es de la paleta, CK
+            ' 0x142B771EA..F1); la columna pregunta por ella hueso por hueso (BoneScaleArray.LaPaletaAplicaLaEscala).
+            Dim pesoHorneado = FO4_NPC_Manager.FaceGenBuildPipeline.MapaDePesoDelHorneado(src.Record, raza, src.Record.ConfigurationFlagsFemale)
             rows.Add(New FggRow With {
                 .Fid = npc.FormID,
                 .SrcFid = src.FormID,
@@ -5234,7 +5203,7 @@ persist:
                 .HasFaceGeom = (geomKey <> "" AndAlso FilesDictionary_class.Dictionary.ContainsKey(geomKey)),
                 .HasFmrs = MorfosDeRegionDe(src.Record).Any(Function(fm) ValoresDeMorfo(fm).Any(Function(x) Math.Abs(x) > 0.0001F)),
                 .HasChargen = (src.Record.MorfosDeCara().Count > 0),
-                .HasWeight = (wt.HasValue AndAlso wm.HasValue AndAlso wf.HasValue AndAlso (wt.Value + wm.Value + wf.Value) >= 0.001F)
+                .HasWeight = (pesoHorneado IsNot Nothing AndAlso pesoHorneado.Values.Any(Function(v) BoneScaleArray.LaPaletaAplicaLaEscala(v.X)))
             })
         Next
 
@@ -5323,11 +5292,12 @@ persist:
             ' que es la regla declarada en la sede.
             Dim sinPresets = New Dictionary(Of UInteger, FO4_NPC_Manager.LooksmenuLoader.LooksmenuPreset)()
             Dim datosCli = FO4_NPC_Manager.NpcRecordOverlay.ResolveOverlaidNpcData(r.SrcFid, pm, New FO4_NPC_Manager.LecturaDeCadena With {.PluginManager = pm}, sinPresets)
+            Dim resHp2 = FO4_NPC_Manager.ResolucionDeHeadParts.SinBorradores(pm)
             Dim st = FO4_NPC_Manager.FaceGenBuildPipeline.BuildBakeState(r.SrcFid, pm, sinPresets, regions,
-                                                                        Nothing, datosCli)
+                                                                        Nothing, datosCli,
+                                                                        FO4_NPC_Manager.HeadPartResolver.BakeShapeChain(r.RaceFid, r.IsFemale, datosCli.Record.PartesDeCabeza(), resHp2))
             If st Is Nothing Then bakeFail += 1 : Continue For
 
-            Dim resHp2 = FO4_NPC_Manager.ResolucionDeHeadParts.SinBorradores(pm)
             Dim merged = FO4_NPC_Manager.HeadPartResolver.MergeHeadPartsWithRaceDefaults(r.RaceFid, r.IsFemale, st.NpcData.Record.PartesDeCabeza(), resHp2)
             Dim sw = System.Diagnostics.Stopwatch.StartNew()
             Dim msAdded As Double = 0
@@ -5390,7 +5360,7 @@ persist:
                     Try
                         baked = FO4_NPC_Manager.FaceGenBuildPipeline.ComputeBakedVertices(
                             st, flatNif, flatShape, fbnsNif, fbnsShape,
-                            hd.ArchivoDeDeformacion(2UI), srcNif:=flatNif, srcShape:=flatShape,
+                            hd.ArchivoDeDeformacion(2UI),
                             raceMorphTriPath:=hd.ArchivoDeDeformacion(0UI))
                         If verbose AndAlso baked Is Nothing Then Console.WriteLine($"         shape '{nm}': ComputeBakedVertices returned Nothing")
                     Catch ex As Exception
@@ -5528,7 +5498,7 @@ persist:
             If race Is Nothing Then Continue For
             If race.MaleBehaviorGraphModelFileName = "" AndAlso race.FemaleBehaviorGraphModelFileName = "" Then Continue For
             If edidFilter <> "" AndAlso race.EditorID.IndexOf(edidFilter, StringComparison.OrdinalIgnoreCase) < 0 Then Continue For
-            Dim rb = RaceBehaviorResolver.ResolveRaceBehavior(race.FormID, pm)
+            Dim rb = RaceBehaviorResolver.Resolver(race.FormID, False, False, Array.Empty(Of UInteger)(), pm)
             If rb Is Nothing Then Continue For
             Dim clips = BehaviorClipEnumerator.EnumerateClips(rb, loader)
             Console.WriteLine($"===== {race.EditorID} [0x{race.FormID:X8}] | subgraphs={rb.Subgraphs.Count} | clips(dedup-variante)={clips.Count} =====")
@@ -5582,12 +5552,12 @@ persist:
             Next
 
             ' (c) Perspective de los subgraphs aplicados (SRAF): 0=3rd 1=1st -1=none.
-            Dim persp = rb.Subgraphs.GroupBy(Function(s) CInt(s.FlagsPerspective)).OrderBy(Function(g) g.Key).
+            Dim persp = rb.Subgraphs.Select(Function(e) e.Dato).GroupBy(Function(s) CInt(s.FlagsPerspective)).OrderBy(Function(g) g.Key).
                           Select(Function(g) $"{If(g.Key = 0, "3rd", If(g.Key = 1, "1st", "none"))}={g.Count()}")
             Console.WriteLine($"  (c) Perspective(subgraphs SRAF): {String.Join(" ; ", persp)}")
 
             ' (d) STKD (target keywords) distintos sobre los subgraphs.
-            Dim stkd = rb.Subgraphs.SelectMany(Function(s) s.TargetKeywords.Select(Function(k) k.Keyword)).Distinct().ToList()
+            Dim stkd = rb.Subgraphs.Select(Function(e) e.Dato).SelectMany(Function(s) s.TargetKeywords.Select(Function(k) k.Keyword)).Distinct().ToList()
             Console.WriteLine($"  (d) STKD target-keywords distinct: {stkd.Count}" &
                               If(stkd.Count = 0, "", " → [" & String.Join(", ", stkd.Take(30).Select(Function(k) EdidOf(pm, k))) & "]"))
 
@@ -5708,10 +5678,7 @@ persist:
             ' el mecanismo ESTRUCTURAL real de los gestos PoseA/Turn. ¿Cubre los huérfanos sin heurística de carpeta?
             Dim kwSetI As New HashSet(Of UInteger)(rb.ActorKeywords)
             Dim saptDirListI As New List(Of String)
-            For Each sg In rb.Subgraphs
-                Dim fidI = sg.ActorKeywords.Select(Function(k) k.Keyword).
-                           FirstOrDefault(Function(k) RaceBehaviorResolver.IsRaceIdentityKeyword(k) AndAlso Not kwSetI.Contains(k))
-                If fidI <> 0UI Then Continue For
+            For Each sg In rb.Subgraphs.Select(Function(e) e.Dato)
                 For Each sp In sg.AnimationPaths
                     If Not String.IsNullOrWhiteSpace(sp.Path) Then saptDirListI.Add(CanonHkx(sp.Path.Replace("/"c, "\"c).TrimEnd("\"c)))
                 Next
@@ -5767,10 +5734,7 @@ persist:
             ' de OTRA raza) → para robots de carpeta compartida, su SAPT queda DENTRO de su subcarpeta (no trae Protectron).
             Dim kwSet As New HashSet(Of UInteger)(rb.ActorKeywords)
             Dim saptDirs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-            For Each sg In rb.Subgraphs
-                Dim foreignId = sg.ActorKeywords.Select(Function(k) k.Keyword).
-                                FirstOrDefault(Function(k) RaceBehaviorResolver.IsRaceIdentityKeyword(k) AndAlso Not kwSet.Contains(k))
-                If foreignId <> 0UI Then Continue For
+            For Each sg In rb.Subgraphs.Select(Function(e) e.Dato)
                 For Each sp In sg.AnimationPaths
                     If String.IsNullOrWhiteSpace(sp.Path) Then Continue For
                     saptDirs.Add(CanonHkx(sp.Path.Replace("/"c, "\"c).TrimEnd("\"c)))
@@ -5810,12 +5774,13 @@ persist:
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Console.WriteLine($"[nifdump] {path}")
         Console.WriteLine("  ── NODES ──")
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
             Dim nm = If(nn.Name.String, "")
             If nm = "" Then Continue For
-            Dim par = TryCast(nif.GetParentNode(nn), NiflySharp.Blocks.NiNode)
+            Dim par = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, nn)   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
             Dim pn = If(par?.Name?.String, "<root>")
             Dim w = Transform_Class.GetGlobalTransform(nn, nif)
             Dim lw = If(par Is Nothing, w, Transform_Class.GetGlobalTransform(par, nif).Inverse().ComposeTransforms(w))
@@ -5828,6 +5793,7 @@ persist:
             Dim nasTxt = If(nas = "", "", $"  ***NoAnimSync=[{nas}]***")
             Console.WriteLine($"   '{nm}' parent='{pn}'  flags=0x{fl:X6}{nasTxt}  local.T=({lw.Translation.X:F3},{lw.Translation.Y:F3},{lw.Translation.Z:F3})  world.T=({w.Translation.X:F3},{w.Translation.Y:F3},{w.Translation.Z:F3})")
         Next
+        End Using
         Console.WriteLine("  ── BSConnectPoint::Parents (sockets it PUBLISHES, local to the parent bone) ──")
         For Each cp In BSConnectPointReader.ReadParents(nif)
             Console.WriteLine($"   '{cp.Name}' parentBone='{cp.ParentBoneName}'  T=({cp.Translation.X:F3},{cp.Translation.Y:F3},{cp.Translation.Z:F3})  R=({cp.Rotation.X:F3},{cp.Rotation.Y:F3},{cp.Rotation.Z:F3},{cp.Rotation.W:F3}) scale={cp.Scale:F3}")
@@ -7722,17 +7688,19 @@ persist:
         Console.WriteLine($"[sclpbatch] {nCases} case(s) processed.")
     End Sub
 
-    ''' <summary>FK helper memoizado: world(nm) = world(parent) ∘ localFn(nm) (raíz = localFn(nm)).</summary>
+    ''' <summary>FK helper memoizado: world(nm) = world(parent) ∘ localFn(nm) (raíz = localFn(nm)). pre-S7 paso 14c: el producto es el
+    ''' operator* del juego del NIF (<paramref name="sse"/> = NifSceneVisibility.TracedEngine, Transform_Class.ComposeDelMotor), el que compone
+    ''' el motor de arriba hacia abajo; antes, ComposeTransforms de la app.</summary>
     Private Function FkWorld(nm As String, cache As Dictionary(Of String, Transform_Class),
                              parentOf As Dictionary(Of String, String),
-                             localFn As Func(Of String, Transform_Class)) As Transform_Class
+                             localFn As Func(Of String, Transform_Class), sse As Boolean?) As Transform_Class
         Dim cached As Transform_Class = Nothing
         If cache.TryGetValue(nm, cached) Then Return cached
         Dim p As String = ""
         parentOf.TryGetValue(nm, p)
         Dim w As Transform_Class
         If Not String.IsNullOrEmpty(p) AndAlso parentOf.ContainsKey(p) Then
-            w = FkWorld(p, cache, parentOf, localFn).ComposeTransforms(localFn(nm))
+            w = FkWorld(p, cache, parentOf, localFn, sse).ComposeDelMotor(localFn(nm), sse)
         Else
             w = localFn(nm)   ' raíz del chunk (relativa al origen del NIF)
         End If
@@ -7834,6 +7802,7 @@ persist:
         Dim parentOf As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim flagsOf As New Dictionary(Of String, UInteger)(StringComparer.OrdinalIgnoreCase)
         Dim order As New List(Of String)
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -7841,11 +7810,12 @@ persist:
             If String.IsNullOrEmpty(nm) OrElse bindLocal.ContainsKey(nm) Then Continue For
             bindLocal(nm) = New Transform_Class(nn)
             bindWorld(nm) = Transform_Class.GetGlobalTransform(nn, nif)
-            Dim par = TryCast(nif.GetParentNode(nn), NiflySharp.Blocks.NiNode)
+            Dim par = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, nn)   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
             parentOf(nm) = If(par?.Name?.String, "")
             flagsOf(nm) = nn.Flags_ui
             order.Add(nm)
         Next
+        End Using
 
         ' ── RIG (refPose) + CLIP (binding track→bone) ──
         Dim rb = LoadAnimCand(rigPath)
@@ -7884,7 +7854,7 @@ persist:
             ' translation 0..3, rotation 4..7, scale 8..11. Se leen por indice, sin objeto intermedio.
             ' ⛔ EL SELECTOR POR COMPONENTE ES `HkxPoseImportSession.LocalDelFrame`, NO UNA COPIA.
             ' Los siete bits de la mascara y los huecos del `hkQsTransform` viven en un solo lugar.
-            clipLocal(nm) = HkxPoseImportSession.LocalDelFrame(ht, mskT, refp)
+            clipLocal(nm) = HkxPoseImportSession.LocalDelFrame(ht, mskT)
             maskOf(nm) = (((mskT And HkxPoseImportSession.BitDeTrack.TX) <> 0),
                           ((mskT And HkxPoseImportSession.BitDeTrack.TY) <> 0),
                           ((mskT And HkxPoseImportSession.BitDeTrack.TZ) <> 0),
@@ -7929,7 +7899,7 @@ persist:
         Dim cBind As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim maxBindErr As Single = 0
         For Each nm In order
-            Dim w = FkWorld(nm, cBind, parentOf, Function(x) bindLocal(x))
+            Dim w = FkWorld(nm, cBind, parentOf, Function(x) bindLocal(x), NifSceneVisibility.TracedEngine(nif))
             maxBindErr = Math.Max(maxBindErr, (w.Translation - bindWorld(nm).Translation).Length())
         Next
         Console.WriteLine($"[animsync] control FK vs GetGlobalTransform: maxErr={maxBindErr:F4} (should be ~0)")
@@ -7981,8 +7951,8 @@ persist:
                 Console.WriteLine($"   [ADD-ORDER {nm}] rest=({rest.X:F1},{rest.Y:F1},{rest.Z:F1})  [S o add]=({effSA.Translation.X:F1},{effSA.Translation.Y:F1},{effSA.Translation.Z:F1}) d={(effSA.Translation - rest).Length():F1}  |  [add o S]=({effAS.Translation.X:F1},{effAS.Translation.Y:F1},{effAS.Translation.Z:F1}) d={(effAS.Translation - rest).Length():F1}   <== VIVO: {vivo}")
             End If
             Dim dInj = (ignoredLocal(nm).Translation - bindLocal(nm).Translation).Length()   ' local que la app inyecta vs estructural
-            Dim wH = FkWorld(nm, cHon, parentOf, honoredLocal)
-            Dim wI = FkWorld(nm, cIgn, parentOf, ignoredLocal)
+            Dim wH = FkWorld(nm, cHon, parentOf, honoredLocal, NifSceneVisibility.TracedEngine(nif))
+            Dim wI = FkWorld(nm, cIgn, parentOf, ignoredLocal, NifSceneVisibility.TracedEngine(nif))
             Dim tear = (wI.Translation - wH.Translation).Length()
             If tear > maxTear Then maxTear = tear : maxTearBone = nm
             Dim lenHon = honoredLocal(nm).Translation.Length()
@@ -8072,6 +8042,7 @@ persist:
                     End If
                 Next
             Next
+            Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
             For Each blk In nif.Blocks
                 Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
                 If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -8079,6 +8050,7 @@ persist:
                 If String.IsNullOrEmpty(nm) OrElse nodeW.ContainsKey(nm) Then Continue For
                 nodeW(nm) = Transform_Class.GetGlobalTransform(nn, nif)
             Next
+            End Using
             Dim shortName = cp.Substring(cp.LastIndexOf("\"c) + 1)
             chunkData.Add((shortName, skinW, nodeW))
             Console.WriteLine($"[clipbase] chunk '{shortName}': skinBinds={skinW.Count} nodes={nodeW.Count}")
@@ -8109,7 +8081,7 @@ persist:
             ' translation 0..3, rotation 4..7, scale 8..11. Se leen por indice, sin objeto intermedio.
             ' ⛔ EL SELECTOR POR COMPONENTE ES `HkxPoseImportSession.LocalDelFrame`, NO UNA COPIA.
             ' Los siete bits de la mascara y los huecos del `hkQsTransform` viven en un solo lugar.
-            Dim clip0 = HkxPoseImportSession.LocalDelFrame(ht, mskT, refp)
+            Dim clip0 = HkxPoseImportSession.LocalDelFrame(ht, mskT)
             Dim mask = $"T:{If(((mskT And HkxPoseImportSession.BitDeTrack.TX) <> 0), "x", "-")}{If(((mskT And HkxPoseImportSession.BitDeTrack.TY) <> 0), "y", "-")}{If(((mskT And HkxPoseImportSession.BitDeTrack.TZ) <> 0), "z", "-")} R:{If(((mskT And HkxPoseImportSession.BitDeTrack.Rotacion) <> 0), "a", "-")} S:{If(((mskT And HkxPoseImportSession.BitDeTrack.SX) <> 0) OrElse ((mskT And HkxPoseImportSession.BitDeTrack.SY) <> 0) OrElse ((mskT And HkxPoseImportSession.BitDeTrack.SZ) <> 0), "a", "-")}"
 
             Dim rigL = rigLocal(bi)
@@ -8186,29 +8158,30 @@ persist:
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Dim cWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim cDepth As New Dictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase)
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
             Dim nm = nn.Name.String
             If String.IsNullOrEmpty(nm) OrElse cWorld.ContainsKey(nm) Then Continue For
             cWorld(nm) = Transform_Class.GetGlobalTransform(nn, nif)
-            Dim d = 0 : Dim cur = TryCast(nif.GetParentNode(nn), NiflySharp.Blocks.NiNode)
-            While cur IsNot Nothing AndAlso d < 200 : d += 1 : cur = TryCast(nif.GetParentNode(cur), NiflySharp.Blocks.NiNode) : End While
+            Dim d = 0 : Dim cur = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, nn)   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
+            While cur IsNot Nothing AndAlso d < 200 : d += 1 : cur = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, cur) : End While   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
             cDepth(nm) = d
         Next
+        End Using
         ' CreateABot HKX: bone → world.
         Dim sg = HkxObjectGraphParser_Class.BuildGraph(HkxPackfileParser_Class.Parse(hbx))
         Dim skel = sg.EsqueletoDeAnimacion()
         If skel Is Nothing Then Console.WriteLine("[chunkcompare] CreateABot without anim skeleton") : Return
         Dim nB = skel.Bones.Count
-        Dim hWorld(nB - 1) As Transform_Class
+        Dim hWorld = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         Dim hByName As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         For i = 0 To nB - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            hWorld(i) = If(p < 0 OrElse p >= i, loc, hWorld(p).ComposeTransforms(loc))
             Dim nm = skel.Bones(i).Name
-            If Not String.IsNullOrEmpty(nm) AndAlso Not hByName.ContainsKey(nm) Then hByName(nm) = hWorld(i)
+            If Not String.IsNullOrEmpty(nm) AndAlso Not hByName.ContainsKey(nm) AndAlso hWorld(i) IsNot Nothing Then hByName(nm) = hWorld(i)
         Next
         ' Bones compartidos + ancla = el más root-most en el chunk.
         Dim sharedBones = cWorld.Keys.Where(Function(k) hByName.ContainsKey(k)).OrderBy(Function(k) cDepth(k)).ToList()
@@ -8403,7 +8376,7 @@ persist:
             Dim race As Canon.IRace = Nothing
             Try : race = Canon.CanonRecords.Race(rec, pm) : Catch : Continue For : End Try
             If race Is Nothing Then Continue For
-            Dim rb = RaceBehaviorResolver.ResolveRaceBehavior(race.FormID, pm)
+            Dim rb = RaceBehaviorResolver.Resolver(race.FormID, False, False, Array.Empty(Of UInteger)(), pm)
             If rb Is Nothing OrElse (rb.MaleProject = "" AndAlso rb.FemaleProject = "") Then Continue For
             nRaces += 1
             AddRefC(referenced, rb.MaleProject) : AddRefC(referenced, rb.FemaleProject)
@@ -8411,7 +8384,7 @@ persist:
             For Each proj In {rb.MaleProject, rb.FemaleProject}.Where(Function(p) p <> "").Distinct(StringComparer.OrdinalIgnoreCase)
                 CollectProjectRefs(proj, referenced)
             Next
-            For Each sg In rb.Subgraphs
+            For Each sg In rb.Subgraphs.Select(Function(e) e.Dato)
                 CollectBehaviorRefs(sg.DataBehaviourGraph, referenced, behVisited, 0)
             Next
             Try
@@ -8593,7 +8566,7 @@ persist:
             If race Is Nothing Then Continue For
             If race.MaleBehaviorGraphModelFileName = "" AndAlso race.FemaleBehaviorGraphModelFileName = "" Then Continue For
             If edidFilter <> "" AndAlso race.EditorID.IndexOf(edidFilter, StringComparison.OrdinalIgnoreCase) < 0 Then Continue For
-            Dim rb = RaceBehaviorResolver.ResolveRaceBehavior(race.FormID, pm)
+            Dim rb = RaceBehaviorResolver.Resolver(race.FormID, False, False, Array.Empty(Of UInteger)(), pm)
             If rb Is Nothing Then Continue For
             Dim thisKw As New HashSet(Of UInteger)(race.Keywords.Select(Function(k) k.Keyword))
             Dim ownId = thisKw.Where(Function(k) isIdentity(k)).Select(Function(k) kwEdid.GetValueOrDefault(k, $"0x{k:X8}"))
@@ -8602,7 +8575,7 @@ persist:
             Dim byAxis As New Dictionary(Of String, List(Of Canon.RaceFO4_SubgraphData))(StringComparer.OrdinalIgnoreCase)
             Dim excluded As New List(Of (sd As Canon.RaceFO4_SubgraphData, needs As String))
             Dim nOld = 0, nNew = 0, nRec = 0
-            For Each sd In rb.Subgraphs
+            For Each sd In rb.Subgraphs.Select(Function(e) e.Dato)
                 ' Regla VIEJA (heurística): aplica si SAKD vacío o ∩ KWDA ≠ ∅.
                 Dim sdKw = sd.ActorKeywords.Select(Function(k) k.Keyword).ToList()
                 Dim oldApply = sdKw.Count = 0 OrElse sdKw.Any(Function(k) thisKw.Contains(k))
@@ -8689,7 +8662,7 @@ persist:
             If race Is Nothing Then Continue For
             If race.MaleBehaviorGraphModelFileName = "" AndAlso race.FemaleBehaviorGraphModelFileName = "" Then Continue For
             If edidFilter <> "" AndAlso race.EditorID.IndexOf(edidFilter, StringComparison.OrdinalIgnoreCase) < 0 Then Continue For
-            Dim rb = RaceBehaviorResolver.ResolveRaceBehavior(race.FormID, pm)
+            Dim rb = RaceBehaviorResolver.Resolver(race.FormID, False, False, Array.Empty(Of UInteger)(), pm)
             If rb Is Nothing OrElse String.IsNullOrWhiteSpace(rb.Project) Then Continue For
             Dim thisKw As New HashSet(Of UInteger)(race.Keywords.Select(Function(k) k.Keyword))
             Dim actorRoot = DirNameC(rb.Project)
@@ -8722,7 +8695,7 @@ persist:
                 End Sub
 
             ' (1) ROOT behavior (project→character→behaviorFilename), SAPT nativo = actorRoot\Animations.
-            Dim rootBeh = ResolveRootBehaviorFile(rb.Project, loader)
+            Dim rootBeh = BehaviorClipEnumerator.ResolveRootBehaviorFile(rb, loader)
             If rootBeh <> "" Then
                 Dim anims As New List(Of String)
                 CollectClipAnims(rootBeh, loader, graphCache, New HashSet(Of String)(StringComparer.OrdinalIgnoreCase), anims, 0)
@@ -8731,11 +8704,8 @@ persist:
                 Next
             End If
 
-            ' (2) Subgraphs APLICADOS (type-driven: excluir solo identidad ajena).
-            For Each sd In rb.Subgraphs
-                Dim foreignId = sd.ActorKeywords.Select(Function(k) k.Keyword).
-                                FirstOrDefault(Function(k) owner.Contains(k) AndAlso Not thisKw.Contains(k))
-                If foreignId <> 0UI Then Continue For  ' identidad de OTRA raza → no aplica
+            ' (2) Subgraphs alcanzables (pre-S7 paso 5, 5.3: rb.Subgraphs ya trae la elección de la ley, CubetasDeSubgrafos).
+            For Each sd In rb.Subgraphs.Select(Function(e) e.Dato)
                 Dim anims As New List(Of String)
                 CollectClipAnims(NormHkx(sd.DataBehaviourGraph), loader, graphCache, New HashSet(Of String)(StringComparer.OrdinalIgnoreCase), anims, 0)
                 Dim sapt = sd.AnimationPaths.Select(Function(x) x.Path).ToList()
@@ -8759,29 +8729,6 @@ persist:
         Console.WriteLine($"[clipresolve-TOTAL] attempts={gTot} resolved={gRes} ({gp:F1}%) | full={gFull} strip={gStrip}")
         Console.WriteLine($"[clipresolve-TOTAL] ambig(fallback cross-entry, benign)={gAmbig} | weColl(full≠strip SAME path = own tiebreak)={gWeColl}")
     End Sub
-
-    ' project → CharacterFilenames → character → behaviorFilename (root behavior del actor). "" si no resuelve.
-    Private Function ResolveRootBehaviorFile(proj As String, loader As Func(Of String, Byte())) As String
-        Dim actorRoot = DirNameC(proj)
-        Dim pb = LoadAnimCand(proj) : If pb Is Nothing Then Return ""
-        Try
-            Dim g = HkxObjectGraphParser_Class.BuildGraph(HkxPackfileParser_Class.Parse(pb))
-            For Each o In g.GetObjectsByClassName(Havok.Canon.Objects.HkObj_HkbProjectStringData.NombreDeClase)
-                Dim psd = Havok.Canon.Objects.HkObj_HkbProjectStringData.Read(g, o) : If psd Is Nothing Then Continue For
-                For Each cf In psd.CharacterFilenames
-                    Dim cb = LoadAnimCand(CombineC(actorRoot, cf)) : If cb Is Nothing Then cb = LoadAnimCand(cf)
-                    If cb Is Nothing Then Continue For
-                    Dim gc = HkxObjectGraphParser_Class.BuildGraph(HkxPackfileParser_Class.Parse(cb))
-                    For Each co In gc.GetObjectsByClassName(Havok.Canon.Objects.HkObj_HkbCharacterStringData.NombreDeClase)
-                        Dim csd = Havok.Canon.Objects.HkObj_HkbCharacterStringData.Read(gc, co)
-                        If csd IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(csd.BehaviorFilename) Then Return NormHkx(CombineC(actorRoot, csd.BehaviorFilename))
-                    Next
-                Next
-            Next
-        Catch
-        End Try
-        Return ""
-    End Function
 
     ' Recolecta los animationName de los hkbClipGenerator de un behavior + sus hkbBehaviorReferenceGenerator (recursivo).
     Private Sub CollectClipAnims(behFile As String, loader As Func(Of String, Byte()), graphCache As Dictionary(Of String, HkxObjectGraph_Class),
@@ -8885,14 +8832,14 @@ persist:
             If edidFilter <> "" AndAlso race.EditorID.IndexOf(edidFilter, StringComparison.OrdinalIgnoreCase) < 0 Then Continue For
             If race.MaleBehaviorGraphModelFileName = "" AndAlso race.FemaleBehaviorGraphModelFileName = "" Then Continue For  ' solo razas con behavior
 
-            Dim rb = RaceBehaviorResolver.ResolveRaceBehavior(race.FormID, pm)
+            Dim rb = RaceBehaviorResolver.Resolver(race.FormID, False, False, Array.Empty(Of UInteger)(), pm)
             If rb Is Nothing Then Continue For
             shown += 1
             Console.WriteLine($"=== {race.EditorID} [0x{race.FormID:X8}] ===")
             Console.WriteLine($"  project  M='{rb.MaleProject}'  F='{rb.FemaleProject}'")
             Console.WriteLine($"  skeleton M='{rb.MaleSkeleton}'  F='{rb.FemaleSkeleton}'")
-            Console.WriteLine($"  subgraphs={rb.Subgraphs.Count}  source={rb.SubgraphSource}")
-            Dim byGraph = rb.Subgraphs.GroupBy(Function(s) s.DataBehaviourGraph, StringComparer.OrdinalIgnoreCase).
+            Console.WriteLine($"  subgraphs={rb.Subgraphs.Count}  declarantes={String.Join(",", rb.Subgraphs.Select(Function(e) e.Declarante.ToString("X8")).Distinct())}")
+            Dim byGraph = rb.Subgraphs.Select(Function(e) e.Dato).GroupBy(Function(s) s.DataBehaviourGraph, StringComparer.OrdinalIgnoreCase).
                              OrderByDescending(Function(g) g.Count()).ToList()
             For Each g In byGraph.Take(8)
                 Dim roles = String.Join(",", g.Select(Function(s) RoleName(CInt(s.FlagsRole))).Distinct())
@@ -8908,7 +8855,7 @@ persist:
                 Dim subgraphTemplateRace = If(raceFo4Rec Is Nothing, 0UI, raceFo4Rec.SubgraphTemplateRace)
                 Console.WriteLine($"  [RACE-RECORD] {race.EditorID}: Keywords=[{raceKw}] | OWN={ownSubgraphCount} SRAC=0x{subgraphTemplateRace:X8}")
                 Dim kwSet = New HashSet(Of UInteger)(race.Keywords.Select(Function(k) k.Keyword))
-                For Each sd In rb.Subgraphs
+                For Each sd In rb.Subgraphs.Select(Function(e) e.Dato)
                     Dim sakd = String.Join("+", sd.ActorKeywords.Select(Function(k) EdidOf(pm, k.Keyword)))
                     Dim apply = sd.ActorKeywords.Count = 0 OrElse sd.ActorKeywords.Any(Function(k) kwSet.Contains(k.Keyword))
                     Console.WriteLine($"     {If(apply, "✓APPLIES", "·skip  ")} SGNM='{System.IO.Path.GetFileName(sd.DataBehaviourGraph)}' SAKD=[{sakd}] SAPT: {String.Join(" ; ", sd.AnimationPaths.Select(Function(x) x.Path))}")
@@ -8941,9 +8888,9 @@ persist:
             If vLow > 0 Then gBadRaces.Add($"{race.EditorID}(low={vLow})")
             If vMiss > 0 Then gMissRaces.Add($"{race.EditorID}(miss={vMiss})")
 
-            ' Confirmar (todas las razas): en cada skeleton.hkx usado, ¿el de animación es siempre 'Root'?
-            For Each sp In clips.Select(Function(c) c.SourceSkeletonPath).Concat({havokSkel}).
-                              Where(Function(p) Not String.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase)
+            ' Confirmar (todas las razas): en el skeleton.hkx usado (pre-S7 paso 5: el rig del personaje, el único de la sesión), ¿el de
+            ' animación es siempre 'Root'?
+            For Each sp In {havokSkel}.Where(Function(p) Not String.IsNullOrWhiteSpace(p))
                 If gSkelSeen.Add(sp) Then
                     Dim r = CheckSkeletonFile(sp)
                     If r.Item2 Then gSkelAnom.Add($"{sp} → [{r.Item1}]")
@@ -9065,26 +9012,28 @@ persist:
         Console.WriteLine($"     [SKEL-PICK] {allSk.Count} hkaSkeleton in file: {String.Join(" | ", allSk.Select(Function(s) $"name='{s.Name}' root='{rootOf(s)}' bones={s.Bones.Count}"))}")
         If skel Is Nothing Then Console.WriteLine("  [NIF-vs-HKX] HKX without animation skeleton") : Return
         Dim nB = skel.Bones.Count
-        Dim hWorld(nB - 1) As Transform_Class, hParent(nB - 1) As String
+        Dim hWorld = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
+        Dim hParent(nB - 1) As String
         For i = 0 To nB - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            hWorld(i) = If(p < 0 OrElse p >= i, loc, hWorld(p).ComposeTransforms(loc))
             hParent(i) = If(p < 0 OrElse p >= nB, "(root)", skel.Bones(p).Name)
         Next
         ' NIF: nodo → (parent name, world transform).
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Dim nParent As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim nWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
             Dim nm = nn.Name.String
             If String.IsNullOrEmpty(nm) OrElse nWorld.ContainsKey(nm) Then Continue For
-            Dim par = TryCast(nif.GetParentNode(nn), NiflySharp.Blocks.NiNode)
+            Dim par = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, nn)   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
             nParent(nm) = If(par?.Name?.String, "(root)")
             nWorld(nm) = Transform_Class.GetGlobalTransform(nn, nif)
         Next
+        End Using
         ' Comparar por nombre: parentazgo + transform.
         Dim both = 0, pMis = 0, tMis = 0
         Dim pMisList As New List(Of String), tMisList As New List(Of String)
@@ -9099,6 +9048,7 @@ persist:
                 pMis += 1 : pMisList.Add($"{nm}: HKX↑'{hParent(i)}' vs NIF↑'{nParent(nm)}'")
             End If
             ' transform
+            If hWorld(i) Is Nothing Then Continue For                          ' pre-S7 paso 14c: model pose undefined by the CK
             Dim hr = hWorld(i).Rotation, nr = nWorld(nm).Rotation
             Dim dT = (hWorld(i).Translation - nWorld(nm).Translation).Length()
             Dim dR = Math.Abs(hr.M11 - nr.M11) + Math.Abs(hr.M12 - nr.M12) + Math.Abs(hr.M13 - nr.M13) +
@@ -9152,31 +9102,32 @@ persist:
         Dim skel = sg.EsqueletoDeAnimacion()
         If skel Is Nothing Then Console.WriteLine("  [COMPOSE] HKX without animation skeleton") : Return
         Dim nBn = skel.Bones.Count
-        Dim hWorld(nBn - 1) As Transform_Class
+        Dim hWorld = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         Dim aSet As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
         Dim aWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         For i = 0 To nBn - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            hWorld(i) = If(p < 0 OrElse p >= i, loc, hWorld(p).ComposeTransforms(loc))
             Dim bn = skel.Bones(i).Name
-            If Not String.IsNullOrEmpty(bn) AndAlso aSet.Add(bn) Then aWorld(bn) = hWorld(i)
+            If Not String.IsNullOrEmpty(bn) AndAlso hWorld(i) IsNot Nothing AndAlso aSet.Add(bn) Then aWorld(bn) = hWorld(i)
         Next
         ' NIF: parent + local + world por nodo.
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Dim nLocal As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim nParentName As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim nWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
             Dim nm = nn.Name.String
             If String.IsNullOrEmpty(nm) OrElse nWorld.ContainsKey(nm) Then Continue For
-            Dim par = TryCast(nif.GetParentNode(nn), NiflySharp.Blocks.NiNode)
+            Dim par = FO4_Base_Library.NifLinkLaw.EngineParentNode(nif, nn)   ' pre-S7 paso 14c (rv-36 A): the engine's parent (NifLinkLaw, the scope's Link)
             nParentName(nm) = If(par?.Name?.String, "(root)")
             nLocal(nm) = New Transform_Class(nn)
             nWorld(nm) = Transform_Class.GetGlobalTransform(nn, nif)
         Next
+        End Using
         ' Compose world: A-bone → world HKX (ancla); B-node → composed(parent) ∘ local NIF (recursivo, memo).
         Dim composed As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim Build As Func(Of String, Transform_Class) = Nothing
@@ -9191,7 +9142,7 @@ persist:
                             r = nLocal(nm)                      ' raíz / padre no resoluble → local como world
                         Else
                             composed(nm) = nLocal(nm)           ' guard anti-ciclo
-                            r = Build(pn).ComposeTransforms(nLocal(nm))
+                            r = Build(pn).ComposeDelMotor(nLocal(nm), NifSceneVisibility.TracedEngine(nif))   ' pre-S7 paso 14c: el operator* del juego del NIF
                         End If
                     Else
                         r = New Transform_Class()
@@ -9325,15 +9276,14 @@ persist:
         ' que el Nothing es alcanzable con archivos que antes pasaban.
         If skel Is Nothing OrElse skel.Bones Is Nothing Then Console.WriteLine("  hkx sin esqueleto de animacion usable") : Return
         Dim nBb = skel.Bones.Count
-        Dim bw(nBb - 1) As Transform_Class
+        Dim bw = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         For i = 0 To nBb - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            bw(i) = If(p < 0 OrElse p >= i, loc, bw(p).ComposeTransforms(loc))
         Next
         Dim hkxWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         For i = 0 To nBb - 1
-            If Not String.IsNullOrEmpty(skel.Bones(i).Name) Then hkxWorld(skel.Bones(i).Name) = bw(i)
+            If Not String.IsNullOrEmpty(skel.Bones(i).Name) AndAlso bw(i) IsNot Nothing Then hkxWorld(skel.Bones(i).Name) = bw(i)
         Next
 
         ' Comparar O·Mount (live ensamblado) vs E (CreateABot).
@@ -9369,26 +9319,27 @@ persist:
         Dim skel = sg.EsqueletoDeAnimacion()
         If skel Is Nothing Then Console.WriteLine("  no animation skeleton in the HKX") : Return
         Dim nB = skel.Bones.Count
-        Dim bw(nB - 1) As Transform_Class
+        Dim bw = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         For i = 0 To nB - 1
             Dim loc = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i))
             Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            bw(i) = If(p < 0 OrElse p >= i, loc, bw(p).ComposeTransforms(loc))
         Next
         Dim hkxWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         For i = 0 To nB - 1
-            If Not String.IsNullOrEmpty(skel.Bones(i).Name) Then hkxWorld(skel.Bones(i).Name) = bw(i)
+            If Not String.IsNullOrEmpty(skel.Bones(i).Name) AndAlso bw(i) IsNot Nothing Then hkxWorld(skel.Bones(i).Name) = bw(i)
         Next
 
         ' NIF: world transform por NiNode (nombre).
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nifBytesC)
         Dim nifWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
+        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
             Dim nm = nn.Name.String
             If Not String.IsNullOrEmpty(nm) AndAlso Not nifWorld.ContainsKey(nm) Then nifWorld(nm) = Transform_Class.GetGlobalTransform(nn, nif)
         Next
+        End Using
 
         ' Comparar world bind por nombre.
         Dim matched = 0, mism = 0, onlyHkx = 0, shown = 0
@@ -9576,14 +9527,8 @@ persist:
         If anim Is Nothing OrElse anim.Binding Is Nothing Then Console.WriteLine("  no binding") : Return
         Dim idxArr = anim.Binding.TransformTrackToBoneIndices
         Dim nB = skel.Bones.Count
-        ' bind local + bind world
-        Dim bindLocal(nB - 1) As Transform_Class
-        For i = 0 To nB - 1 : bindLocal(i) = HkxTransformConventionHelper.ToTransform(skel.ReferencePose(i)) : Next
-        Dim bindWorld(nB - 1) As Transform_Class
-        For i = 0 To nB - 1
-            Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-            bindWorld(i) = If(p < 0 OrElse p >= i, bindLocal(i), bindWorld(p).ComposeTransforms(bindLocal(i)))
-        Next
+        ' bind world
+        Dim bindWorld = PoseDeModeloHkx(skel) ' pre-S7 paso 14c: la pose de modelo del motor (HkaSkeletonUtils.PoseDeModelo)
         ' track por bone idx
         Dim trackOfBone As New Dictionary(Of Integer, Integer)
         For t = 0 To Math.Min(anim.Animacion.NumberOfTransformTracks, idxArr.Count) - 1 : trackOfBone(idxArr(t)) = t : Next
@@ -9596,30 +9541,22 @@ persist:
         Console.WriteLine("  --- bindWorld CreateABot (E) — compare R with log [BONE-WORLD] originalGlobal (L·M) ---")
         For Each bn In {"Neck", "HeadNod"}
             Dim bi2 = skel.Bones.FindIndex(Function(b) String.Equals(b.Name, bn, StringComparison.OrdinalIgnoreCase))
-            If bi2 < 0 Then Continue For
+            If bi2 < 0 OrElse bindWorld(bi2) Is Nothing Then Continue For
             Dim e = bindWorld(bi2) : Dim er = e.Rotation : Dim et = e.Translation
             Console.WriteLine($"      {bn,-8} E.world R=[{er.M11:F3},{er.M12:F3},{er.M13:F3}|{er.M21:F3},{er.M22:F3},{er.M23:F3}|{er.M31:F3},{er.M32:F3},{er.M33:F3}] T=({et.X:F2},{et.Y:F2},{et.Z:F2})")
         Next
         For Each frame In {0, nf \ 2, nf - 1}.Distinct()
             ' frame local (clip si animado, bind si no) + frame world
-            Dim frLocal(nB - 1) As Transform_Class
+            Dim frQs As New List(Of Single())(nB)
             For i = 0 To nB - 1
-                If trackOfBone.ContainsKey(i) Then
-                    Dim ht = anim.GetTransform(frame, trackOfBone(i))
-                    frLocal(i) = If(ht IsNot Nothing, HkxTransformConventionHelper.ToTransform(ht), bindLocal(i))
-                Else
-                    frLocal(i) = bindLocal(i)
-                End If
+                Dim ht As Single() = If(trackOfBone.ContainsKey(i), anim.GetTransform(frame, trackOfBone(i)), Nothing)
+                frQs.Add(If(ht, skel.ReferencePose(i)))
             Next
-            Dim frWorld(nB - 1) As Transform_Class
-            For i = 0 To nB - 1
-                Dim p = If(i < skel.ParentIndices.Count, CInt(skel.ParentIndices(i)), -1)
-                frWorld(i) = If(p < 0 OrElse p >= i, frLocal(i), frWorld(p).ComposeTransforms(frLocal(i)))
-            Next
+            Dim frWorld = PoseDeModeloHkx(skel, frQs)                                   ' pre-S7 paso 14c: la pose de modelo del motor del cuadro
             Console.WriteLine($"  --- frame {frame} ---")
             For Each bn In bonesOfInterest
                 Dim bi = skel.Bones.FindIndex(Function(b) String.Equals(b.Name, bn, StringComparison.OrdinalIgnoreCase))
-                If bi < 0 Then Continue For
+                If bi < 0 OrElse frWorld(bi) Is Nothing OrElse bindWorld(bi) Is Nothing Then Continue For
                 Dim motion = frWorld(bi).ComposeTransforms(bindWorld(bi).Inverse())  ' world: frame × inv(bind)
                 Dim tr = CDbl(motion.Rotation.M11) + CDbl(motion.Rotation.M22) + CDbl(motion.Rotation.M33)
                 Dim th = Math.Acos(Math.Max(-1.0, Math.Min(1.0, (tr - 1.0) / 2.0))) * 180.0 / Math.PI
@@ -10144,11 +10081,12 @@ persist:
         End If
     End Sub
 
-    ''' <summary>Diagnóstico de la costura cuello/cabeza con body-weight. Mide si la separación
-    ''' viene del NNAM (escala del hueso "Neck" que el body-skel aplica y el head-skel NO, por
-    ''' suppressNeckNnam) o de las hojas _skin. Para cada vértice del nape pegado a "Neck", computa
-    ''' el desplazamiento EXACTO que el NNAM mete (= la separación) con el MISMO compose del render
-    ''' (boneWorld ∘ shapeBind). Validación: bindWorld de un seam vert debe ≈ su pos autoreada.</summary>
+    ''' <summary>Diagnóstico de la costura cuello/cabeza. pre-S7 paso 11 (F1-H4 unidad 10): mide con la ley del motor de hoy - la NNAM del
+    ''' pase de peso (FO4_Base_Library.BoneScaleArray.NnamDelActor, re\paso11\nnam_ley.md) en la entrada Neck del arreglo de escala de cada
+    ''' skin que la recibe, leida por la paleta del motor (SkinningHelper.PaletaDelMotor, 0x14182E190), que ningun hijo hereda. La cabeza
+    ''' (head parts) nunca la recibe (0x140661870 la pasa nula); el cuerpo, como proxy de la ropa y de la piel que la reciben, si. Para cada
+    ''' vertice de la costura da el desplazamiento que mete la NNAM: paleta con el arreglo menos paleta sin el. Antes medía la pose de
+    ''' "Neck" en la capa Morph (que se propagaba a los hijos) con FMIN &lt;= 0 -&gt; 1: ya no existe.</summary>
     Private Sub NeckSeamDiag(pm As PluginManager, espName As String, edid As String)
         Dim npcFormID = ResolveEdid(pm, espName, edid)
         If npcFormID = 0UI Then Console.WriteLine($"[neckseam] {edid}: not resolved in {espName}") : Return
@@ -10181,26 +10119,26 @@ persist:
                 nnamY = raceFo4Neck.MaleNeckFatAdjustmentsScaleY
             End If
         End If
-        Dim wt = ResolveW(npcData.Record.PesoDelCuerpo(0), raceDefaultThin)
-        Dim wm = ResolveW(npcData.Record.PesoDelCuerpo(1), raceDefaultMuscular)
-        Dim wf = ResolveW(npcData.Record.PesoDelCuerpo(2), raceDefaultFat)
+        Dim wt = ResolveW(npcData.Record.PesoQueLeeElMotor(0), raceDefaultThin)
+        Dim wm = ResolveW(npcData.Record.PesoQueLeeElMotor(1), raceDefaultMuscular)
+        Dim wf = ResolveW(npcData.Record.PesoQueLeeElMotor(2), raceDefaultFat)
         Console.WriteLine($"MWGT thin={wt:F3} musc={wm:F3} fat={wf:F3}  (npc raw: t={FmtN(npcData.Record.PesoDelCuerpo(0))} m={FmtN(npcData.Record.PesoDelCuerpo(1))} f={FmtN(npcData.Record.PesoDelCuerpo(2))})")
         Console.WriteLine($"RACE NNAM (gender): X={nnamX:F4} Y={nnamY:F4}")
 
-        Dim fmin = If(npcData.Record.IntensidadDeMorfoFacial() <= 0.0F, 1.0F, npcData.Record.IntensidadDeMorfoFacial())
+        Dim fmin = npcData.Record.IntensidadDeMorfoFacial()
         Dim neckRegionId As Long = -1
         Dim block2 As Single = 0.0F
+        Dim frSexo As FacialBoneRegionsFile = Nothing
         Dim genderKey = If(female, "Female", "Male")
         Dim frPath = $"meshes\actors\character\characterassets\{race.EditorID}FacialBoneRegions{genderKey}.txt".ToLowerInvariant()
         Dim frLoc As FilesDictionary_class.File_Location = Nothing
         If FilesDictionary_class.Dictionary.TryGetValue(frPath, frLoc) Then
             Try
-                Dim fr = FacialBoneRegionsFile.ParseFromBytes(frLoc.GetBytes)
-                Dim neck = fr.Regions.FirstOrDefault(Function(kv) kv.Value.IsNeckRegion)
-                If neck.Value IsNot Nothing Then
-                    neckRegionId = neck.Key
-                    Dim fm = MorfosDeRegionDe(npcData.Record).FirstOrDefault(Function(f) f.FaceMorphIndex = neck.Key)
-                    If fm IsNot Nothing Then block2 = fm.ValuesPositionZ
+                frSexo = FacialBoneRegionsFile.ParseFromBytes(frLoc.GetBytes)
+                If frSexo IsNot Nothing AndAlso frSexo.NeckRegionId.HasValue Then
+                    neckRegionId = frSexo.NeckRegionId.Value
+                    Dim fm = MorfosDeRegionDe(npcData.Record).LastOrDefault(Function(f) f.FaceMorphIndex = frSexo.NeckRegionId.Value)
+                    block2 = If(fm IsNot Nothing, fm.ValuesPositionZ, frSexo.Regions(frSexo.NeckRegionId.Value).DefaultPosition.Z)
                 End If
             Catch ex As Exception
                 Console.WriteLine($"  [FacialBoneRegions parse failed: {ex.Message}]")
@@ -10208,21 +10146,15 @@ persist:
         Else
             Console.WriteLine($"  [FacialBoneRegions not found: {frPath}]")
         End If
-        Dim neckScaleY As Single = 1.0F, neckScaleZ As Single = 1.0F
-        If block2 > 0.0F Then
-            neckScaleY = 1.0F + nnamX * fmin * block2
-            neckScaleZ = 1.0F + nnamY * fmin * block2
-        End If
-        Console.WriteLine($"FMIN={fmin:F3}  IsNeckRegion id={neckRegionId}  block2(FMRS posZ)={block2:F4}")
-        Console.WriteLine($"==> NNAM neckScale: Y={neckScaleY:F4} Z={neckScaleZ:F4}  {If(block2 > 0.0F AndAlso (nnamX <> 0 OrElse nnamY <> 0), "NNAM ACTIVE", "NNAM no-op")}")
+        Dim nnam = BoneScaleArray.NnamDelActor(TryCast(npcData.Record, Canon.NpcFO4), raceFo4Neck, female, frSexo)
+        Console.WriteLine($"FMIN={fmin:R} (as stored)  neck region of the sex id={neckRegionId}  posZ={block2:R}")
+        Console.WriteLine($"==> NNAM of the weight pass: {If(nnam.HasValue, $"({nnam.Value.X:R},{nnam.Value.Y:R},{nnam.Value.Z:R}) -> Neck entry s1 += {nnam.Value.Y:R}, s2 += {nnam.Value.Z:R}, s0 = 1", "off (NNAM (0,0,0) or posZ <= 0)")}")
 
         Dim mrsv = npcData.Record.ValoresDeRegionCorporal()
         Console.WriteLine($"MRSV=[{If(mrsv Is Nothing, "null", String.Join(",", mrsv.Select(Function(x) x.ToString("F3"))))}]")
 
         Dim skelBind As New SkeletonInstance()
-        Dim skelNnam As New SkeletonInstance()
-        If Not skelBind.LoadFromKey("meshes\actors\character\characterassets\skeleton.nif") OrElse
-           Not skelNnam.LoadFromKey("meshes\actors\character\characterassets\skeleton.nif") Then
+        If Not skelBind.LoadFromKey("meshes\actors\character\characterassets\skeleton.nif") Then
             Console.WriteLine("[neckseam] skeleton.nif does not load -> no seam math.") : Return
         End If
         Dim neckBone As HierarchiBone_class = Nothing
@@ -10231,47 +10163,10 @@ persist:
             Dim kids = String.Join(", ", neckBone.Childrens.Select(Function(c) c.BoneName))
             Console.WriteLine($"skel: Neck parent='{parentName}' worldT=({neckBone.GetGlobalTransform.Translation.X:F2},{neckBone.GetGlobalTransform.Translation.Y:F2},{neckBone.GetGlobalTransform.Translation.Z:F2})  children=[{kids}]")
         End If
-        ' Pose NNAM-only sobre el literal "Neck" en skelNnam; skelBind queda sin morph. La diferencia
-        ' de GLOBALS entre ambos en CUALQUIER bone = el efecto del NNAM incl. PROPAGACIÓN a descendientes.
-        Dim pose As New Poses_class With {.Name = "nnam", .Source = Poses_class.Pose_Source_Enum.WardrobeManager, .Transforms = New Dictionary(Of String, PoseTransformData)(StringComparer.OrdinalIgnoreCase)}
-        pose.Transforms("Neck") = New PoseTransformData With {.ScaleX = 1.0F, .ScaleY = neckScaleY, .ScaleZ = neckScaleZ}
-        skelNnam.ApplyBoneMorphPose(pose)
-        Console.WriteLine("-- NNAM propagation: |Δorigin| of each bone between skelBind and skelNnam (>0 = NNAM moves it) --")
-        For Each bn In {"Neck", "Neck1", "Neck1_skin", "Neck_skin", "Neck_Low_skin", "Chest_skin", "Chest", "Head", "HEAD", "Spine2", "Spine2_skin"}
-            Dim bbb As HierarchiBone_class = Nothing, nnn As HierarchiBone_class = Nothing
-            If skelBind.SkeletonDictionary.TryGetValue(bn, bbb) AndAlso skelNnam.SkeletonDictionary.TryGetValue(bn, nnn) Then
-                Dim tb = bbb.GetGlobalTransform.Translation, tn = nnn.GetGlobalTransform.Translation
-                Dim dx = tn.X - tb.X, dy = tn.Y - tb.Y, dz = tn.Z - tb.Z
-                Console.WriteLine($"   '{bn}': |Δorigin|={Math.Sqrt(dx * dx + dy * dy + dz * dz):F4}  Δ=({dx:F3},{dy:F3},{dz:F3})")
-            End If
-        Next
-        ' Locales de los hijos DIRECTOS de "Neck": si rotIdentity=True, la compensación S^-1 conjugada
-        ' (L_C^-1·S^-1·L_C) es una escala+traslación LIMPIA (representable); si hay rotación, da shear.
-        If neckBone IsNot Nothing Then
-            Console.WriteLine("-- direct children of 'Neck' (to evaluate per-pose compensation): --")
-            For Each ch In neckBone.Childrens
-                Dim lt = ch.OriginalLocaLTransform
-                If lt Is Nothing Then Continue For
-                Dim r = lt.Rotation
-                Dim isIdent = Math.Abs(r.M11 - 1) < 0.001F AndAlso Math.Abs(r.M22 - 1) < 0.001F AndAlso Math.Abs(r.M33 - 1) < 0.001F AndAlso
-                              Math.Abs(r.M12) < 0.001F AndAlso Math.Abs(r.M13) < 0.001F AndAlso Math.Abs(r.M21) < 0.001F AndAlso
-                              Math.Abs(r.M23) < 0.001F AndAlso Math.Abs(r.M31) < 0.001F AndAlso Math.Abs(r.M32) < 0.001F
-                Console.WriteLine($"   child '{ch.BoneName}': localT=({lt.Translation.X:F3},{lt.Translation.Y:F3},{lt.Translation.Z:F3}) rotIdentity={isIdent}")
-                Console.WriteLine($"      R=[{r.M11:F4},{r.M12:F4},{r.M13:F4} / {r.M21:F4},{r.M22:F4},{r.M23:F4} / {r.M31:F4},{r.M32:F4},{r.M33:F4}]")
-                ' recursar un nivel: el hijo real (HEAD/Neck_skin) bajo el _Offset
-                For Each gch In ch.Childrens
-                    Dim glt = gch.OriginalLocaLTransform
-                    If glt Is Nothing Then Continue For
-                    Dim gr = glt.Rotation
-                    Dim gIdent = Math.Abs(gr.M11 - 1) < 0.001F AndAlso Math.Abs(gr.M22 - 1) < 0.001F AndAlso Math.Abs(gr.M33 - 1) < 0.001F AndAlso
-                                 Math.Abs(gr.M12) < 0.001F AndAlso Math.Abs(gr.M13) < 0.001F AndAlso Math.Abs(gr.M21) < 0.001F AndAlso
-                                 Math.Abs(gr.M23) < 0.001F AndAlso Math.Abs(gr.M31) < 0.001F AndAlso Math.Abs(gr.M32) < 0.001F
-                    Console.WriteLine($"        grandchild '{gch.BoneName}': localT=({glt.Translation.X:F3},{glt.Translation.Y:F3},{glt.Translation.Z:F3}) rotIdentity={gIdent}")
-                Next
-            Next
-        End If
+        ' pre-S7 paso 11: the NNAM is an entry of each receiving skin's scale array, read by the palette: no bone of the skeleton moves and no
+        ' child inherits it (the old pose of "Neck", its propagation and the per-child compensation are gone).
 
-        Console.WriteLine("-- HEAD PARTS: nape verts (bottom-Z) + weighting bones + NNAM gap per vert attached to 'Neck' (world X/Y/Z) --")
+        Console.WriteLine("-- HEAD PARTS: nape verts (bottom-Z) + weighting bones + NNAM gap (the head never receives it: 0x140661870) --")
         If npcData.Record.PartesDeCabeza().Count > 0 Then
             For Each hpId In npcData.Record.PartesDeCabeza()
                 Dim rec = pm.GetRecord(hpId)
@@ -10284,18 +10179,18 @@ persist:
                 If nifBytes Is Nothing OrElse nifBytes.Length = 0 Then Continue For
                 Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nifBytes)
                 Console.WriteLine($"  HDPT '{rec.EditorID}' mesh='{hdpt.ModelFileName}'")
-                AnalyzeShapeSeam(nif, skelBind, skelNnam, False)
+                AnalyzeShapeSeam(nif, skelBind, Nothing, False)
             Next
         End If
 
         ' --- BODY side (vanilla female body como proxy del cuello del body/outfit): verts del cuello (top-Z) ---
-        Console.WriteLine("-- BODY (femalebody.nif): neck verts (top-Z) + bones + NNAM gap per vert attached to 'Neck' --")
+        Console.WriteLine("-- BODY (femalebody.nif, proxy of a receiving skin): neck verts (top-Z) + bones + NNAM gap per vert --")
         For Each bodyKey In {"meshes\actors\character\characterassets\femalebody.nif", "meshes\actors\character\characterassets\femalebody_0.nif", "meshes\actors\character\characterassets\femalebody_1.nif"}
             Dim bb = FilesDictionary_class.GetBytes(bodyKey)
             If bb Is Nothing OrElse bb.Length = 0 Then Continue For
             Dim bnif As New Nifcontent_Class_Manolo() : bnif.Load_Manolo(bb)
             Console.WriteLine($"  BODY mesh='{bodyKey}'")
-            AnalyzeShapeSeam(bnif, skelBind, skelNnam, True)
+            AnalyzeShapeSeam(bnif, skelBind, nnam, True)
             Exit For
         Next
 
@@ -10313,10 +10208,10 @@ persist:
         Return If(v.HasValue, v.Value.ToString("F3"), "null")
     End Function
 
-    ''' <summary>Por shape: verts de la costura (nape=bottom-Z para head, cuello=top-Z para body),
-    ''' bones a los que pesan, y el gap NNAM por vert = posición skinned en skelNnam menos skelBind,
-    ''' sumando TODOS los bones (captura la PROPAGACIÓN del scale de "Neck" a sus descendientes _skin).</summary>
-    Private Sub AnalyzeShapeSeam(nif As Nifcontent_Class_Manolo, skelBind As SkeletonInstance, skelNnam As SkeletonInstance, useTop As Boolean)
+    ''' <summary>Por shape: verts de la costura (nape=bottom-Z para head, cuello=top-Z para body), bones a los que pesan, y el gap NNAM por
+    ''' vert = la posicion con la paleta del motor CON el arreglo de la skin (la NNAM en la entrada Neck; <paramref name="nnam"/> Nothing = la
+    ''' skin no la recibe) menos SIN el (pre-S7 paso 11: SkinningHelper.PaletaDelMotor, BoneScaleArray.Construir con un mapa de peso vacio).</summary>
+    Private Sub AnalyzeShapeSeam(nif As Nifcontent_Class_Manolo, skelBind As SkeletonInstance, nnam As System.Numerics.Vector3?, useTop As Boolean)
         For blkIdx = 0 To nif.Blocks.Count - 1
             Dim shp = TryCast(nif.Blocks(blkIdx), NiflySharp.INiShape)
             If shp Is Nothing Then Continue For
@@ -10336,6 +10231,8 @@ persist:
             ' Precompute per-palette skin matrices (bind + nnam) summing the SAME shape-bind localT
             ' over the bind vs NNAM-posed skeleton globals. Diff != 0 sólo en bones que el NNAM mueve.
             Dim nB = rs.ShapeBones.Count
+            Dim arreglo = BoneScaleArray.Construir(rs.ShapeBones.Select(Function(b) b?.Name?.String).ToList(),
+                                                   New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase), nnam, Nothing)
             Dim matBind(Math.Max(0, nB - 1)) As OpenTK.Mathematics.Matrix4d
             Dim matNnam(Math.Max(0, nB - 1)) As OpenTK.Mathematics.Matrix4d
             Dim hasBone(Math.Max(0, nB - 1)) As Boolean
@@ -10345,10 +10242,10 @@ persist:
                 Dim nm = If(bn?.Name?.String, "")
                 boneNm(k) = nm
                 Dim localT As Transform_Class = If(k < rs.ShapeBoneTransforms.Count, rs.ShapeBoneTransforms(k), Nothing)
-                Dim bb As HierarchiBone_class = Nothing, nnb As HierarchiBone_class = Nothing
-                If localT IsNot Nothing AndAlso skelBind.SkeletonDictionary.TryGetValue(nm, bb) AndAlso skelNnam.SkeletonDictionary.TryGetValue(nm, nnb) Then
-                    matBind(k) = bb.GetGlobalTransform.ComposeTransforms(localT).ToMatrix4d()
-                    matNnam(k) = nnb.GetGlobalTransform.ComposeTransforms(localT).ToMatrix4d()
+                Dim bb As HierarchiBone_class = Nothing
+                If localT IsNot Nothing AndAlso skelBind.SkeletonDictionary.TryGetValue(nm, bb) Then
+                    matBind(k) = SkinningHelper.PaletaDelMotor(Nothing, k, bb.GetGlobalTransform, localT, Config_App.Game_Enum.Fallout4)
+                    matNnam(k) = SkinningHelper.PaletaDelMotor(arreglo, k, bb.GetGlobalTransform, localT, Config_App.Game_Enum.Fallout4)
                     hasBone(k) = True
                 End If
             Next
@@ -10426,7 +10323,7 @@ persist:
             If seamCount = 0 Then Continue For
             Dim topBones = boneWeightAcc.OrderByDescending(Function(kv) kv.Value).Take(6).Select(Function(kv) $"{kv.Key}={kv.Value:F1}")
             Console.WriteLine($"    shape '{rs.ShapeName}': seamVerts={seamCount} (top={useTop}) bones: {String.Join(", ", topBones)}")
-            Console.WriteLine($"      NNAM gap @seam (propagation incl.): vertsWithGap={nWithGap}/{seamCount} avg=({gapAccX / seamCount:F3},{gapAccY / seamCount:F3},{gapAccZ / seamCount:F3}) max|gap|={maxGap:F3}")
+            Console.WriteLine($"      NNAM gap @seam (scale array, no propagation): vertsWithGap={nWithGap}/{seamCount} avg=({gapAccX / seamCount:F3},{gapAccY / seamCount:F3},{gapAccZ / seamCount:F3}) max|gap|={maxGap:F3}")
         Next
     End Sub
 

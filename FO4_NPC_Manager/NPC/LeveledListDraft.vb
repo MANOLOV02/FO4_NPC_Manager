@@ -54,8 +54,6 @@ Public Class LeveledListDraft
                                           .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
 
-    ''' <summary>Una edición de una lista que ya existe. Se trabaja sobre una COPIA: cancelar el
-    ''' editor tiene que dejar el original como estaba.</summary>
     ''' <summary>Un borrador NUEVO con el CONTENIDO de otro record — «New from template…».
     ''' <para>⛔ Existe porque LVLI era la ÚNICA de las ocho clases con este gesto escrito INLINE en su
     ''' formulario, y en esta misma ola se creó <c>MswpDraft.Clon</c> con el argumento de que era la
@@ -76,15 +74,62 @@ Public Class LeveledListDraft
         Return d
     End Function
 
+    ''' <summary>Una edición de una lista que ya existe. Se trabaja sobre una COPIA: cancelar el
+    ''' editor tiene que dejar el original como estaba.
+    ''' <para>Decisión del usuario del 11-dic (pre_s7\decisiones_usuario.md:157, «Guardar como la lee el juego»): una LVLO que no
+    ''' trae 12 bytes entra al borrador como la lee el juego (<see cref="LeveledListLaw.BufferDelLectorDeLvlo"/>: el búfer de 12 bytes
+    ''' del lector, re\rev6_53 y rev6-57), así que se guarda en 12 bytes y su FormID (el parcial de una LVLO de 5-7 bytes, completado
+    ''' con ceros como lo completa el lector) es una referencia del árbol: se normaliza con los masters del archivo de origen (lo que
+    ''' hace el juego, 0x1403136E0) y el guardado la remapea a los del plugin destino (WbWriter.EsReferencia /
+    ''' ParaCadaReferencia, WbWriter.vb:272-289). Antes la copia del árbol conservaba la LVLO corta byte a byte, con el FormID
+    ''' parcial en «Undescribed bytes», fuera del remapeo, y una LVLO de 0-1 bytes hacía perder el arreglo entero a la vista.</para></summary>
     Public Shared Function Edicion(rec As PluginRecord, plugins As PluginManager) As LeveledListDraft
         Borradores.ExigirPluginsNormalizados(plugins)
         If rec Is Nothing Then Return Nothing
-        Dim abierto = Canon.CanonRecords.Lvli(rec, plugins)
+        Dim abierto = Canon.CanonRecords.Lvli(ComoLaLeeElJuego(rec), plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
         Borradores.ExigirRecord(copia, "LVLI", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
         Return New LeveledListDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                           .IsOverride = True, .IsNew = False}
+    End Function
+
+    ''' <summary>El record con cada LVLO que no trae 12 bytes reemplazada por los 12 que deja el lector del juego
+    ''' (<see cref="LeveledListLaw.BufferDelLectorDeLvlo"/>); el resto, tal cual y en su orden. Si todas traen 12, el mismo record.</summary>
+    Private Shared Function ComoLaLeeElJuego(rec As PluginRecord) As PluginRecord
+        If Not rec.Subrecords.Any(Function(s) s.Signature = "LVLO" AndAlso (s.Data Is Nothing OrElse s.Data.Length <> 12)) Then Return rec
+        Return rec.ConSubrecords(rec.Subrecords.Select(
+            Function(s) If(s.Signature = "LVLO", New SubrecordData With {.Signature = "LVLO", .Data = LeveledListLaw.BufferDelLectorDeLvlo(s.Data)}, s)))
+    End Function
+
+    '==============================================================================================
+    ' Entradas
+    '==============================================================================================
+
+    ''' <summary>Decisión del usuario del 11-dic (pre_s7\decisiones_usuario.md:156, «No deja agregarla»): el juego guarda la cuenta de
+    ''' entradas de una lista en UN byte (re\rev6_53\re.md §2: el alta FO4 0x1403173A0 / SSE 0x1401E8A60 hace
+    ''' <c>inc byte [lista+0x29]</c>, FO4 0x1403175E5 / SSE 0x1401E8CB7; la entrada 256 la lleva a 0 y la lista queda sin entradas), así que una
+    ''' lista admite 255.</summary>
+    Public Const MaximoDeEntradas As Integer = 255
+
+    ''' <summary>El aviso del editor cuando la lista ya tiene <see cref="MaximoDeEntradas"/> (la UI va en inglés).</summary>
+    Public Function AvisoDeListaLlena() As String
+        Return $"'{Record?.EditorID}' already has {MaximoDeEntradas} entries: the game does not support more than {MaximoDeEntradas} entries per leveled list (its entry count is one byte)."
+    End Function
+
+    ''' <summary>La lista admite una entrada más (<see cref="MaximoDeEntradas"/>).</summary>
+    Public Function PuedeAgregarEntrada() As Boolean
+#If DEBUG Then
+        If NpcGateMutant.Activo("editor-sin-tope") Then Return Record IsNot Nothing
+#End If
+        Return Record IsNot Nothing AndAlso Record.LeveledListEntries.Count < MaximoDeEntradas
+    End Function
+
+    ''' <summary>LA ÚNICA puerta por la que el editor agrega una entrada: una vacía al final, o Nothing si la lista ya tiene
+    ''' <see cref="MaximoDeEntradas"/> (quien llama muestra <see cref="AvisoDeListaLlena"/>).</summary>
+    Public Function AgregarEntrada() As Canon.ILvli_LeveledListEntries
+        If Not PuedeAgregarEntrada() Then Return Nothing
+        Return Record.AgregarLeveledListEntries()
     End Function
 
     '==============================================================================================
