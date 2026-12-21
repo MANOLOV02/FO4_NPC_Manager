@@ -67,6 +67,8 @@ Partial Class MainForm
         ComboBoxVariant = New ComboBox()
         LabelOutfitVariant = New Label()
         ComboBoxOutfitVariant = New ComboBox()
+        LabelPowerArmor = New Label()
+        ComboBoxPowerArmor = New ComboBox()
         ToolTipVariant = New ToolTip(components)
         LabelMorphs = New Label()
         CheckBoxApplyBoneMorphs = New CheckBox()
@@ -663,7 +665,9 @@ Partial Class MainForm
         ' 
         PanelVariant.AutoSize = True
         PanelVariant.AutoSizeMode = AutoSizeMode.GrowAndShrink
-        PanelVariant.ColumnCount = 6
+        PanelVariant.ColumnCount = 8
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+        PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 0F))
         PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
         PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 0F))
         PanelVariant.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -676,6 +680,8 @@ Partial Class MainForm
         PanelVariant.Controls.Add(ComboBoxVariant, 3, 0)
         PanelVariant.Controls.Add(LabelOutfitVariant, 4, 0)
         PanelVariant.Controls.Add(ComboBoxOutfitVariant, 5, 0)
+        PanelVariant.Controls.Add(LabelPowerArmor, 6, 0)
+        PanelVariant.Controls.Add(ComboBoxPowerArmor, 7, 0)
         PanelVariant.Anchor = AnchorStyles.Left Or AnchorStyles.Right
         PanelVariant.Margin = New Padding(0)
         PanelVariant.Name = "PanelVariant"
@@ -739,6 +745,26 @@ Partial Class MainForm
         ComboBoxOutfitVariant.Name = "ComboBoxOutfitVariant"
         ComboBoxOutfitVariant.TabIndex = 36
         ComboBoxOutfitVariant.Visible = False
+        ' 
+        ' LabelPowerArmor (servoarmadura, propuesta_servoarmadura.md §9: the stand chosen by hand from the stands with plates; shown, like
+        ' the other dropdowns of the bar, only with more than one entry)
+        ' 
+        LabelPowerArmor.Anchor = AnchorStyles.Left
+        LabelPowerArmor.AutoSize = True
+        LabelPowerArmor.Margin = New Padding(2, 0, 4, 0)
+        LabelPowerArmor.Name = "LabelPowerArmor"
+        LabelPowerArmor.TabIndex = 37
+        LabelPowerArmor.Text = "Power armor:"
+        LabelPowerArmor.Visible = False
+        ' 
+        ' ComboBoxPowerArmor
+        ' 
+        ComboBoxPowerArmor.Anchor = AnchorStyles.Left Or AnchorStyles.Right
+        ComboBoxPowerArmor.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxPowerArmor.Margin = New Padding(2, 2, 4, 2)
+        ComboBoxPowerArmor.Name = "ComboBoxPowerArmor"
+        ComboBoxPowerArmor.TabIndex = 38
+        ComboBoxPowerArmor.Visible = False
         ' 
         ' ComboBoxOutfit
         ' 
@@ -1615,6 +1641,8 @@ Partial Class MainForm
     Friend WithEvents ComboBoxVariant As System.Windows.Forms.ComboBox
     Friend WithEvents LabelOutfitVariant As System.Windows.Forms.Label
     Friend WithEvents ComboBoxOutfitVariant As System.Windows.Forms.ComboBox
+    Friend WithEvents LabelPowerArmor As System.Windows.Forms.Label
+    Friend WithEvents ComboBoxPowerArmor As System.Windows.Forms.ComboBox
     Friend WithEvents ToolTipVariant As System.Windows.Forms.ToolTip
     Friend WithEvents ButtonReroll As System.Windows.Forms.Button
     Friend WithEvents LabelMorphs As System.Windows.Forms.Label

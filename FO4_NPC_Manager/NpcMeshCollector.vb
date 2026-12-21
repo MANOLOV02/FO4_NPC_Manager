@@ -20,8 +20,6 @@ Friend NotInheritable Class NpcMeshCollector
     Private ReadOnly _ctx As NpcRenderContext
     Private ReadOnly _materialResolver As NpcMaterialResolver
     Private ReadOnly _stateResolver As NpcStateResolver
-    Private ReadOnly _armoIsPowerArmor As Func(Of UInteger, Boolean)
-    Private ReadOnly _raceIsPowerArmor As Func(Of UInteger, Boolean)
 
     ''' <summary>Caché por malla de <see cref="CandidateTagsEnCanal"/>, con la clave de mallas ya
     ''' normalizada. ⛔ Guarda los tags CRUDOS de la malla —propiedad del archivo, estable entre NPC— y NO
@@ -35,15 +33,18 @@ Friend NotInheritable Class NpcMeshCollector
     Private ReadOnly _candidatePartitionSlotMaskCache As New Dictionary(Of String, UInteger)(StringComparer.OrdinalIgnoreCase)
 
     Public Sub New(ctx As NpcRenderContext, materialResolver As NpcMaterialResolver,
-                   stateResolver As NpcStateResolver,
-                   armoIsPowerArmor As Func(Of UInteger, Boolean),
-                   raceIsPowerArmor As Func(Of UInteger, Boolean))
+                   stateResolver As NpcStateResolver)
         _ctx = ctx
         _materialResolver = materialResolver
         _stateResolver = stateResolver
-        _armoIsPowerArmor = armoIsPowerArmor
-        _raceIsPowerArmor = raceIsPowerArmor
     End Sub
+
+    ''' <summary>Servoarmadura (§11.1): whether an ARMO is a power armor piece (PowerArmorArmorKeyword_DO's keyword, LeyDeServoarmadura), for its
+    ''' display category: every such piece obeys the «Armor» box, whatever its slot.</summary>
+    Private Function EsDeServoarmadura(armo As Canon.IArmo) As Boolean
+        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return False
+        Return LeyDeServoarmadura.EsDeServoarmadura(armo, LeyDeServoarmadura.Objetos(_ctx.PluginManager).KeywordDeArmadura)
+    End Function
 
     ''' <summary>EL discriminador de FaceGen, engine-faithful: <c>RACE.DATA</c> bit 0x2 "FaceGen Head".
     ''' Con el bit claro, ninguno de los dos motores construye cabeza. Ver 40-bake-leyes-fo4.md.
@@ -204,7 +205,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' mask from the currently-rendered subset (a render toggle hiding an item drops its slots).
         Return SelectWinningCandidates(candidates, faceCullMask, hairMask, facialHairMask,
                                        RaceUtil.RaceHairFirstBit(raceData),
-                                       RaceUtil.RaceHairSecondBit(raceData), tablaDelAttach)
+                                       RaceUtil.RaceHairSecondBit(raceData), tablaDelAttach, adentro:=state IsNot Nothing AndAlso state.RazaQueSeVe <> 0UI)
     End Function
 
     ''' <summary>pre-S7 paso 7e (rev7e-01): SeleccionDeLaVista for the gates, without a render (EstadoAbGate --ranura and --hermanas-attach): the
@@ -227,7 +228,10 @@ Friend NotInheritable Class NpcMeshCollector
         '   • HeadParts + robot chunks — Full + OnlyFace; OnlyOutfit drops them.
         ' OnlyFaceCollect: editor host / MainForm "Only Face" ComboBox. OnlyOutfitCollect: the Edit Outfit
         ' picker's "selected piece only". Both funnel here via MainForm.PreviewVariantDefinition — no parallel paths.
-        If Not onlyFaceCollect AndAlso Not onlyOutfitCollect AndAlso state.SkinFormID <> 0UI Then
+        ' servoarmadura §2, Varham (a rule of the app the user approved, sv-10): inside the power armor, a base race whose own skin is a power armor
+        ' piece does not put that skin (it is a frame already, and the worn frame is drawn); only that case, today Varham's PowerArmorRace
+        Dim pielQueEsMarco = state.RazaQueSeVe <> 0UI AndAlso state.SkinFormID <> 0UI AndAlso EsDeServoarmadura(_ctx.GetParsedArmoEfectivo(state.SkinFormID))
+        If Not onlyFaceCollect AndAlso Not onlyOutfitCollect AndAlso state.SkinFormID <> 0UI AndAlso Not pielQueEsMarco Then
             CollectArmoCandidates(state.SkinFormID, state, MainForm.MeshCandidateKind.Skin, candidates, order, warnings, raceFilterBypassArmaFormID)
         End If
 
@@ -350,13 +354,14 @@ Friend NotInheritable Class NpcMeshCollector
 
         Dim useFaceGen As Boolean = RaceBuildsFaceGenHead(state)
 
-        ' Power-armor gate: an ArmorTypePower piece only fits an actor whose race is a power-armor race
-        ' (in a frame). Drop the whole ARMO otherwise — PA armatures list HumanRace too, so the per-ARMA
-        ' race check would render it on humans mounted wrong (see helper block above).
-        If _armoIsPowerArmor(armoFormID) AndAlso Not _raceIsPowerArmor(state.RaceFormID) Then
-            Logger.LogLazy(Function() $"[PA-GATE] dropped ARMO=0x{armoFormID:X8} (ArmorTypePower) — race=0x{state.RaceFormID:X8} is not a power-armor race")
-            Return
-        End If
+        ' Servoarmadura §11.4: no power armor gate here any more (the game hangs the plates an outfit brings to a human; inside, the pieces come
+        ' from LeyDeServoarmadura through VestirParaRender)
+        Dim esServo = EsDeServoarmadura(armo)
+#If DEBUG Then
+        ' mutant pa-rechazo (CierreEnLoteNpcGate --pa sueltas, [pa-placas-sueltas]): the rejection of before (§11.4) - a power armor piece is not
+        ' worn outside the power armor
+        If esServo AndAlso state.RazaQueSeVe = 0UI AndAlso NpcGateMutant.Activo("pa-rechazo") Then Return
+#End If
         ' NO early-out on ARMO.RaceFormID: vanilla convention is each ARMA declares its own
         ' race compatibility via RNAM + AdditionalRaces (MODL entries). An ARMO with
         ' RNAM=HumanRace is commonly worn by Ghouls/Synths if the sub-ARMAs list those as
@@ -437,7 +442,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' candidates of its ARMA below - that shared resolution is how pre-S7 paso 4 finds the worn ARMA whose 3D they hang on
         ' (NpcMountingResolver.ColgarPorElArbolDelActor; FO4 0x14035F550 -> 0x140247F90). The ARMO's BOD2 makes a piece count as headwear
         ' for the toggle; the NPC_ path has no item and passes 0.
-        CollectOmodChunkCandidates(omodResolution, armo.SlotMaskDe(), "ARMO", candidates, order, actorInstance)
+        CollectOmodChunkCandidates(omodResolution, armo.SlotMaskDe(), "ARMO", candidates, order, actorInstance, esServo, armoFormID)
 
         Dim addonOrder As List(Of UInteger)
         Dim armoFp As EquipResolver.ArmoFootprint
@@ -605,6 +610,8 @@ Friend NotInheritable Class NpcMeshCollector
                 .SlotMask = effSlotMask Or (armoSlotDe And headOcclGate),
                 .ArmaOwnSlotMask = effSlotMask,
                 .ArmoOwnSlotMask = armoSlotDe,
+                .EsDeServoarmadura = esServo,
+                .ArmoQueLoTrae = armoFormID,
                 .ArmaTieneSwapDePielMasculina = swapDePiel,
                 .Priority = ArmoAddonLaw.PrioridadDeRanura(arma, state.IsFemale),
                 .PielQueEscribe = PielQueEscribe(arma, state.IsFemale, kind),
@@ -757,7 +764,7 @@ Friend NotInheritable Class NpcMeshCollector
             For i = 1 To hasta
                 Dim a = instancias(i)
                 Dim juego As New List(Of MainForm.MeshCandidate)
-                CollectOmodChunkCandidates(a.OmodResolution, a.ArmoOwnSlotMask, "ARMO", juego, order, a.ActorInstance)
+                CollectOmodChunkCandidates(a.OmodResolution, a.ArmoOwnSlotMask, "ARMO", juego, order, a.ActorInstance, a.EsDeServoarmadura, a.ArmoQueLoTrae)
                 For Each p In juego
                     p.PasadaDeArmaFormID = a.ArmorAddonFormID
                     destino.Add(p)
@@ -952,7 +959,9 @@ Friend NotInheritable Class NpcMeshCollector
                                            formType As String,
                                            candidates As List(Of MainForm.MeshCandidate),
                                            ByRef order As Integer,
-                                           actorInstance As ObjectTemplateResolver.CombinationResolution)
+                                           actorInstance As ObjectTemplateResolver.CombinationResolution,
+                                           Optional delDeServoarmadura As Boolean = False,
+                                           Optional armoQueLoTrae As UInteger = 0UI)
         Dim propia = If(String.Equals(formType, "NPC_", StringComparison.Ordinal), Nothing, resolution)
         For i = 0 To resolution.IncludedOmods.Count - 1
             Dim omod = resolution.IncludedOmods(i)
@@ -965,6 +974,8 @@ Friend NotInheritable Class NpcMeshCollector
                 .SlotMask = 0UI,
                 .Priority = 0,
                 .Kind = MainForm.MeshCandidateKind.Attachment,
+                .EsDeServoarmadura = delDeServoarmadura,
+                .ArmoQueLoTrae = armoQueLoTrae,
                 .SourceFormID = omod.FormID,
                 .ChunkOmodFormID = omod.FormID,
                 .MountOwnerSlotMask = ownerSlotMask,
@@ -1610,7 +1621,8 @@ Friend NotInheritable Class NpcMeshCollector
                                              faceCullMask As UInteger, hairMask As UInteger,
                                              facialHairMask As UInteger,
                                              hairBitB As UInteger, hairBitB1 As UInteger,
-                                             ByRef tablaDelAttach As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
+                                             ByRef tablaDelAttach As DuenosDeSlot,
+                                             Optional adentro As Boolean = False) As List(Of MainForm.MeshCandidate)
         Dim selected As New List(Of MainForm.MeshCandidate)
 
         ' HDPT type=7 Meatcaps used to be filtered here. Now they pass through to the render
@@ -1684,7 +1696,8 @@ Friend NotInheritable Class NpcMeshCollector
             .GeometryMask = g.Aggregate(0UI, Function(acc, c) acc Or c.ArmaOwnSlotMask),
             .OcclusionMask = g.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask),
             .Tag = g}).ToList()
-        Dim slotResolution = EquipResolver.Resolve(equipItems)
+        ' servoarmadura (§10.1, sv-12): the one place the app's «extended underarmor» rule is turned off, inside (LeyDeServoarmadura.OpcionesDeEquipo)
+        Dim slotResolution = EquipResolver.Resolve(equipItems, LeyDeServoarmadura.OpcionesDeEquipo(adentro))
         For Each it In slotResolution.Winners
             selected.AddRange(DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))
         Next
@@ -2109,6 +2122,15 @@ Friend NotInheritable Class NpcMeshCollector
     ''' rendering. Pure function of (SlotMask, Kind).</summary>
     Friend Shared Function ClassifyShapeCategory(candidate As MainForm.MeshCandidate) As MainForm.ShapeRenderCategory
         If candidate.Kind = MainForm.MeshCandidateKind.HeadPart Then Return MainForm.ShapeRenderCategory.HeadPart
+        ' servoarmadura §11.1 (decision of the user of 20-dec, sv-02): EVERY power armor piece obeys the «Armor» box, before its slot (the frame
+        ' covers 33, 34, 35 and 60 and the helmet 30 to 32 and 46 to 52: by slot they went to «Underarmor» and «Headwear»)
+        ' (decision of the user of 21-dec: the race's skin is no piece the box hides - Varham, whose race skin is a frame, keeps his race's body)
+        Dim laPielTambien = False
+#If DEBUG Then
+        ' mutant pa-piel-con-la-casilla (CierreEnLoteNpcGate --pa casilla, [pa-casilla] race skin): the race's skin obeys the box too
+        laPielTambien = NpcGateMutant.Activo("pa-piel-con-la-casilla")
+#End If
+        If candidate.EsDeServoarmadura AndAlso (candidate.Kind <> MainForm.MeshCandidateKind.Skin OrElse laPielTambien) Then Return MainForm.ShapeRenderCategory.ArmorOver
 
         ' Máscaras derivadas de la TABLA AUTORITATIVA por-juego (BipedSlots.RegionMask, sourced de
         ' los nombres oficiales de biped-object flags del esquema de cada juego — NO heurística).

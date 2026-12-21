@@ -3834,6 +3834,11 @@ Public Class EditBody_Form
         If _seedingToggles Then Return
         If _editorHost Is Nothing Then Return
         _editorHost.Toggles = BuildTogglesFromEditorCheckboxes()
-        _editorHost.ApplyRenderToggleVisibility()
+        ' servoarmadura (§11.1): the armor box is the power armor entry's condition, decided by the main form's one function
+        If sender Is CheckBoxRenderArmor AndAlso _mainForm IsNot Nothing Then
+            _mainForm.AlCambiarLaCasillaDeArmadura(_editorHost)
+        Else
+            _editorHost.ApplyRenderToggleVisibility()
+        End If
     End Sub
 End Class

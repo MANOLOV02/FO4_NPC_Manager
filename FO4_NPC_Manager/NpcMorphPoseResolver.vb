@@ -981,8 +981,10 @@ Friend NotInheritable Class NpcMorphPoseResolver
         Dim juego = If(Config_App.Current Is Nothing, Config_App.Game_Enum.Fallout4, Config_App.Current.Game)
         If state Is Nothing Then Return ActorHeightLaw.Factor(Nothing, False, False, 1.0F, 1.0F, 1.0F, juego)
         Dim race As Canon.IRace = Nothing
-        If state.RaceFormID <> 0UI Then
-            Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
+        ' servoarmadura: the race height is the race the view uses (0x1404FF88D -> 0x14065A450, re.md §4: 1.0 inside, for both sexes)
+        Dim raza = NpcStateFactory.RazaDeLaVista(state)
+        If raza <> 0UI Then
+            Dim raceRec = _ctx.PluginManager.GetRecord(raza)
             If raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE" Then race = _ctx.ParseRaceCanonCached(raceRec)
         End If
         Dim baseRec = state.RecordBase?.Record

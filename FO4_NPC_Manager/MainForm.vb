@@ -583,6 +583,12 @@ Public Class MainForm
         ''' <para>Medido: 3 de 1065 ARMA de FO4 (las <c>AA_Synth_LArm_*</c>) y 5 de 1113 de SSE —y esas 5 son
         ''' las de PIEL: NakedTorso, NakedHands, NakedFeet, NakedTorsoArgonian, NakedFeetAfflicted—.</para></summary>
         Public ArmaTieneSwapDePielMasculina As Boolean
+        ''' <summary>Servoarmadura §11.1: the candidate comes from a power armor piece (its ARMO, or the ARMO its chunk hangs from), so it obeys the
+        ''' «Armor» box whatever its slot (NpcMeshCollector.ClassifyShapeCategory).</summary>
+        Public EsDeServoarmadura As Boolean
+        ''' <summary>The worn ARMO the candidate comes from: its own ARMA, or the ARMO whose Object Template brings the chunk (a power armor plate
+        ''' draws through its OMOD chunks); 0 for the NPC's own pieces and head parts. Read by the harness ([pa-entry]: every worn piece is drawn).</summary>
+        Public ArmoQueLoTrae As UInteger
         Public Priority As Integer
         Public Kind As MeshCandidateKind
         Public SourceFormID As UInteger
@@ -1100,6 +1106,13 @@ Public Class MainForm
         Public SkinToneOffset As SkinToneQnamOffset = Nothing
         Public HeadPartFormIDs As New List(Of UInteger)
         Public LoadoutArmorFormIDs As New List(Of UInteger)
+        ''' <summary>Servoarmadura (re.md §4): the race the view uses for the skeleton, the rig and the clips, the sex of the animations, the height and
+        ''' the BPTD when the actor is inside - PowerArmorRace_DO's -, 0 outside. Written only by VestirParaRender (the dressed state); the skin, the
+        ''' ARMA that counts, the face, the hair and the tints stay with RaceFormID, the base race.</summary>
+        Public RazaQueSeVe As UInteger
+        ''' <summary>Servoarmadura: the plates drawn from the stand (anchored like the outfit's realization: kept while the stand is the same, drawn
+        ''' again when the NPC is resolved again). Not public: the bake does not see PFRN (§2), so render and bake are not compared on it.</summary>
+        Friend PlacasDelMueble As PlacasSorteadas
         ''' <summary>pre-S7 paso 6 (rev6-13; rv-66, pre_s7\propuesta_pre_s7.md:603; rev6-36): per worn ARMO that came through LVLI of the
         ''' outfit, the context of ITS RESULT of the leveled-list law (LeveledListLaw.Calcular: the innermost roll's level or the epic one, the
         ''' epic flag, the LLKC pairs in the engine's order, 0x140316CD0) - what the alta 0x140504040 hands to 0x140502C70 (0x140504419..445).
@@ -1325,7 +1338,25 @@ Public Class MainForm
     Private Sub CheckBoxRenderArmor_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxRenderArmor.CheckedChanged
         If _renderHost Is Nothing Then Return
         _renderHost.Toggles = RenderToggles.FromMainCheckBoxes(Me)
-        _renderHost.ApplyRenderToggleVisibility()
+        AlCambiarLaCasillaDeArmadura(_renderHost)
+    End Sub
+
+    ''' <summary>Servoarmadura (propuesta_servoarmadura.md §11.1, decision of the user of 20-dec: the «Armor» box off = the normal person): the
+    ''' box of <paramref name="host"/> changed (its Toggles already updated). With a stand the box is the entry's condition
+    ''' (<see cref="MuebleQueSeVe"/>): the NPC is dressed again and its skeleton reloaded by the full render, the same path as a change of
+    ''' NPC, from the host's base state (its anchors: the outfit and the plates are kept). Without a stand it only hides or shows pieces.</summary>
+    Friend Async Sub AlCambiarLaCasillaDeArmadura(host As NpcRenderHost)
+        If host Is Nothing Then Return
+        If MuebleSinLaCasilla(host.CurrentBaseState) = 0UI Then
+            host.ApplyRenderToggleVisibility()
+            Return
+        End If
+        Try
+            Await RenderCurrentStateAsync(Interlocked.Increment(_previewRequestVersion), host)
+        Catch ex As Exception
+            Logger.LogLazy(Function() $"[RENDER] armor box render failed: {ex.GetType().Name}: {ex.Message}")
+            SetStatus($"Error: {ex.Message}")
+        End Try
     End Sub
 
     ''' <summary>Toggle "Render underarmor". OFF oculta la ropa underarmor (Outfit con BODY/[U])
@@ -1576,11 +1607,11 @@ Public Class MainForm
     ''' (cubre TODOS los paths de render: wrapper, RenderFromCurrentSelection, etc. — usa CurrentBaseState,
     ''' el NPC que se va a renderizar). Fuerza stop + estático + repuebla el combo (cache por raza) y lo
     ''' deja en "(None)". Imprescindible: al cambiar de NPC el combo NO debe quedar con clips de otra raza.</summary>
-    Private Sub RefreshAnimBarForCurrentNpc()
+    Private Sub RefreshAnimBarForCurrentNpc(Optional vestido As NPCVisualState = Nothing)
         StopAnimPlayback()
         SetPlayingAnimation(False)
         _animSession = Nothing
-        EnsureAnimModelForCurrentNpc()        ' repuebla el combo si cambió la raza (cache por raza)
+        EnsureAnimModelForCurrentNpc(vestido)        ' repuebla el combo si cambió la raza (cache por raza)
         _animSuppress = True
         If ComboAnim.Items.Count > 0 Then ComboAnim.SelectedIndex = 0
         _animSuppress = False
@@ -1598,9 +1629,14 @@ Public Class MainForm
     ' enumerar los behaviors (cargar decenas de .hkx + parsear cientos de clips) se hace UNA vez por
     ' raza; el resto de NPCs de esa raza es un AddRange instantáneo. La resolución NPC→raza es barata.
     ' Lee de CurrentBaseState (NPC seleccionado/a renderizar) — disponible antes que LastRenderedState.
-    Private Function EnsureAnimModelForCurrentNpc() As Boolean
+    Private Function EnsureAnimModelForCurrentNpc(Optional vestido As NPCVisualState = Nothing) As Boolean
         If _renderHost Is Nothing OrElse _pluginManager Is Nothing Then Return False
-        Dim st = If(_renderHost.CurrentBaseState, _renderHost.LastRenderedState)
+        ' servoarmadura (sv-07): the project is the race the view uses, which only the DRESSED state knows (VestirParaRender writes RazaQueSeVe): the
+        ' one the render passes, else the published one of the same NPC, else the base
+        Dim st = vestido
+        If st Is Nothing AndAlso _renderHost.LastRenderedState IsNot Nothing AndAlso _renderHost.CurrentBaseState IsNot Nothing AndAlso
+           _renderHost.LastRenderedState.RootNpcFormID = _renderHost.CurrentBaseState.RootNpcFormID Then st = _renderHost.LastRenderedState
+        If st Is Nothing Then st = If(_renderHost.CurrentBaseState, _renderHost.LastRenderedState)
         If st Is Nothing Then Return False
         Dim fid = st.RootNpcFormID
         If fid = 0UI Then Return False
@@ -2529,13 +2565,6 @@ Public Class MainForm
         ' `IsLeveledItem` y el resolvedor de vistas los recorre el hilo de fondo desde `Task.Run`.
         _fotosLvli = New FotosDeBorrador(Of Canon.ILvli)()
         _ctx.ArmoDraftResolver = AddressOf ArmoDraftParaRender
-        ' El gate sobre la vista que el llamador ya abrio: `KWDA` es heredado, asi que resolverlo de
-        ' nuevo por FormID podia dar OTRA respuesta que la del dibujo. Al lado se cableaba tambien
-        ' `_ctx.ArmoIsPowerArmor` -la variante por FormID- y NADIE la leia: el unico consumidor del
-        ' contexto es `EquipCtx`, que usa esta. El colector, que si pregunta por FormID, lo recibe por
-        ' CONSTRUCTOR (abajo), no por el contexto.
-        _ctx.ArmoIsPowerArmorDeVista = Function(fid, vista) IsPowerArmorArmoData(vista, ArmorTypePowerKeywordFid())
-        _ctx.RaceIsPowerArmor = AddressOf RaceIsPowerArmor
         _ctx.ArmaDraftResolver = AddressOf _fotosArma.ParaRender
         _ctx.MswpDraftResolver = AddressOf BuildMswpDataFromDraft
         _materialResolver = New NpcMaterialResolver(_ctx, AddressOf AplicarOverlayDeDibujo, _appliedPresets,
@@ -2547,8 +2576,7 @@ Public Class MainForm
         _faceTintResolver = New NpcFaceTintResolver(_ctx, _materialResolver, Function() _renderHost, _appliedPresets,
                                                     AddressOf ResolveLmSkinTemplate)
         _mountingResolver = New NpcMountingResolver(_ctx)
-        _meshCollector = New NpcMeshCollector(_ctx, _materialResolver, _stateResolver,
-                                              AddressOf ArmoIsPowerArmor, AddressOf RaceIsPowerArmor)
+        _meshCollector = New NpcMeshCollector(_ctx, _materialResolver, _stateResolver)
         _skinLivePreview = New NpcSkinLivePreview(_ctx, _materialResolver, _meshCollector, _faceTintResolver,
                                                  Function() _renderHost, _appliedPresets,
                                                  AddressOf ResolveLmSkinTemplate, Function() _previewRequestVersion)
@@ -3559,8 +3587,8 @@ Public Class MainForm
     '''
     ''' <para>Y NO lleva gate de POWER ARMOR, aunque el render/bake/<c>SkinArmoQualifies</c> sí lo tengan.
     ''' Se propuso y el usuario lo rechazó con la regla correcta: ese gate NO es data-driven —
-    ''' <see cref="FindArmorTypePowerKeywordFid"/> barre los KYWD comparando el EditorID contra el string
-    ''' literal "ArmorTypePower"— y un match por nombre no decide qué puede elegir el usuario. Consecuencia
+    ''' entonces se buscaba la keyword comparando el EditorID contra el string literal "ArmorTypePower" (hoy sale del objeto por defecto,
+    ''' AjustesDelJuego.ObjetoPorDefecto)— y un match por nombre no decide qué puede elegir el usuario. Consecuencia
     ''' asumida: en FO4 se listan los 8 ARMO de PA; elegir uno para un NPC no-PA lo deja sin cuerpo, y ése
     ''' es exactamente el caso extremo que este botón pone en manos del usuario. El gate sigue intacto
     ''' donde ya vivía.</para>
@@ -3859,8 +3887,8 @@ Public Class MainForm
                 Continue For
             End Try
             If armo Is Nothing Then Continue For
-            ' Power-armor gate (same rule as the render): a PA ARMO is not a valid piece for a non-PA race
-            ' (it'd be dropped at render). A mixed outfit still validates via its non-PA pieces; a purely-PA
+            ' Servoarmadura §11.4 (decision of the user of 18-dec): loose power armor plates are not OFFERED by hand to a non-PA race (an
+            ' outfit that brings them is drawn, as the game hangs them). A mixed outfit still validates via its non-PA pieces; a purely-PA
             ' outfit won't list for a non-PA NPC.
             If ArmoIsPowerArmor(armoFID) AndAlso Not RaceIsPowerArmor(npcRaceFID) Then Continue For
             For Each addon In Canon.CanonInterpretacion.LeerComplementos(armo)
@@ -4629,8 +4657,6 @@ Public Class MainForm
                     Continue For
                 End Try
                 If armo Is Nothing Then Continue For
-                ' El gate de power-armor (no ofrecer piezas de PA a una raza que no es de PA: montarían mal
-                ' sin armazón) lo aplica la ley única y se reporta en PowerArmorRejected.
                 ' Effective slot footprint, matching the render (CollectArmoCandidates): per addon take
                 ' the ARMA's own BOD2 mask, falling back to the ARMO's only when the ARMA declares none, and
                 ' UNION across every race-valid addon that has a mesh. The render builds one candidate per
@@ -4713,8 +4739,6 @@ Public Class MainForm
             Dim armo As Canon.IArmo = d.Record
             If armo Is Nothing Then Continue For
             Dim armoSlot = ArmoFootprintFor(d.FormID, npcRaceFID, isFemale)
-            ' Mismo gate PA que los candidatos reales: la ley lo marca en el footprint.
-            If armoSlot.PowerArmorRejected Then Continue For
             ' Own ARMO drafts are the user's OWN creations (few, hand-authored) — ALWAYS list them, even when no addon
             ' matches this NPC's race/gender (armoSlot.Valid=False). Hiding a just-created armor was the reported bug
             ' ("New armor doesn't show up"): a brand-new ARMO has no race-matching addon yet, so the old
@@ -6058,6 +6082,24 @@ Public Class MainForm
     ''' <summary>pre-S7 paso 6 §3t: the outfit a host has on screen for an NPC - its set of entries and the one selected (the main view's
     ''' combo; an editor's host renders its first entry, <see cref="SelectedOutfitEntryForHost"/>). Read on the UI thread by
     ''' <see cref="AtuendoMostrado"/>; the entries are a copy of the list, not the host's list.</summary>
+    ''' <summary>Servoarmadura §11.2: what the user did with an NPC's power armor (a state of the view).</summary>
+    Friend Enum EdicionDeServoarmadura
+        SinTocar = 0
+        OtroMueble = 1
+        Sacada = 2
+    End Enum
+
+    ''' <summary>Servoarmadura: the plates drawn from a stand (its CNTO in order: a leveled list by the outfit's law, a direct ARMO as is,
+    ''' 0x14098FC20), with the chain of each one. Immutable.</summary>
+    Friend NotInheritable Class PlacasSorteadas
+        Public ReadOnly Mueble As UInteger
+        Public ReadOnly Picks As IReadOnlyList(Of OutfitArmorPick)
+        Public Sub New(mueble As UInteger, picks As IEnumerable(Of OutfitArmorPick))
+            Me.Mueble = mueble
+            Me.Picks = picks.ToList().AsReadOnly()
+        End Sub
+    End Class
+
     Friend NotInheritable Class AtuendoEnPantalla
         Public ReadOnly Entradas As List(Of OutfitComboEntry)
         Public ReadOnly Indice As Integer
@@ -6497,6 +6539,8 @@ Public Class MainForm
         Dim mustReRender As Boolean = False
         For Each fid In targets
             _appliedPresets.Remove(fid)
+            ' servoarmadura (§11.2): the power armor edit is reverted with the rest
+            OlvidarEdicionDeServoarmadura(fid)
             ' NPC-record edits (name/flags/race/keywords/factions/… from NpcEditor_Form) are an authored overlay
             ' too — clear them here so "revert to record" actually reverts them like every other overlay does.
             _npcRecordOverrides.Remove(fid)
@@ -6937,7 +6981,11 @@ Public Class MainForm
         ' «Don't Use All» are ELECTED by the resolution (ObjectTemplateSelectorLaw) and kept by every gesture that is not a draw; this button
         ' re-samples the outfit (its new ARMO are drawn at render, VestirParaRender). Drawing the NPC's combination again is the random
         ' button's (ButtonRandomNPC_Click, rv-67). Without an outfit nor an OBTE, the button is a no-op.
-        If Not hasOutfit AndAlso Not hasObte Then Return
+        ' servoarmadura (propuesta_servoarmadura.md §1): the button draws the stand's plates again too, like the outfit (their anchor goes,
+        ' VestirServoarmadura draws them at the render)
+        Dim conMueble = MuebleQueSeVe(_renderHost.CurrentBaseState, _renderHost) <> 0UI
+        If Not hasOutfit AndAlso Not hasObte AndAlso Not conMueble Then Return
+        If conMueble Then _renderHost.CurrentBaseState.PlacasDelMueble = Nothing
 
         If hasOutfit Then
             Dim draft = TryGetOutfitDraft(entry.OutfitFormID)
@@ -7064,7 +7112,8 @@ Public Class MainForm
             ' protection as the model's (rev6e-10): logged, the bar shows nothing to choose, the publication goes on
             Logger.Log($"[Variant] the bar could not be laid out: {ex}")
             _modeloDeVariant = Nothing
-            For Each c As Control In {LabelVariantSlot, ComboBoxVariantSlot, LabelVariant, ComboBoxVariant, LabelOutfitVariant, ComboBoxOutfitVariant}
+            For Each c As Control In {LabelVariantSlot, ComboBoxVariantSlot, LabelVariant, ComboBoxVariant, LabelOutfitVariant, ComboBoxOutfitVariant,
+                                      LabelPowerArmor, ComboBoxPowerArmor}
                 c.Visible = False
             Next
         Finally
@@ -7097,6 +7146,8 @@ Public Class MainForm
         Dim outfit = If(m Is Nothing, Nothing, m.OutfitVariant)
         LlenarDesplegableDeVariant(ComboBoxOutfitVariant, outfit)
         MostrarEnLaBarra(LabelOutfitVariant, ComboBoxOutfitVariant, multi)
+        LlenarDesplegableDeServoarmadura(multi)
+        MostrarEnLaBarra(LabelPowerArmor, ComboBoxPowerArmor, multi)
         Dim textoMulti As String = If(multi, TextoDeVariantEnMultiseleccion, Nothing)
 #If DEBUG Then
         ' mutant variant-tooltip-en-el-combo (rev6e-08, CierreEnLoteNpcGate --variant-elegir [variant-multiseleccion]): the text goes on the
@@ -7107,7 +7158,7 @@ Public Class MainForm
         End If
 #End If
         ToolTipVariant.SetToolTip(PanelVariant, textoMulti)
-        For Each l In {LabelVariantSlot, LabelVariant, LabelOutfitVariant}
+        For Each l In {LabelVariantSlot, LabelVariant, LabelOutfitVariant, LabelPowerArmor}
             ToolTipVariant.SetToolTip(l, textoMulti)
         Next
     End Sub
@@ -7139,7 +7190,7 @@ Public Class MainForm
         cb.Enabled = visible AndAlso Not multi
         ' «Variant» / «Outfit variant» are owner-drawn only while enabled (the open list shows more than the closed box, TextoDeLaEntrada):
         ' disabled, Windows draws them as the other disabled combos of the bar (the closed text is the entry's own, OpcionDeVariant.ToString)
-        If cb IsNot ComboBoxVariantSlot Then
+        If cb Is ComboBoxVariant OrElse cb Is ComboBoxOutfitVariant Then
             Dim modo = If(cb.Enabled, DrawMode.OwnerDrawFixed, DrawMode.Normal)
             If cb.DrawMode <> modo Then cb.DrawMode = modo
         End If
@@ -7292,6 +7343,108 @@ Public Class MainForm
         If NpcGateMutant.Activo("variant-outfit-al-principal") Then d = _modeloDeVariant?.Principal
 #End If
         ElegirVariant(d, TryCast(ComboBoxOutfitVariant.SelectedItem, OpcionDeVariant))
+    End Sub
+
+    ''' <summary>Servoarmadura (propuesta_servoarmadura.md §9, decision of the user of 18-dec: by hand, from the list of the stands with plates;
+    ''' §11.2: taking it off is an edit too): one entry of the bar's «Power armor» dropdown.</summary>
+    Friend NotInheritable Class OpcionDeServoarmadura
+        Public ReadOnly Edicion As EdicionDeServoarmadura
+        Public ReadOnly Mueble As UInteger
+        Public ReadOnly Texto As String
+        Public Sub New(edicion As EdicionDeServoarmadura, mueble As UInteger, texto As String)
+            Me.Edicion = edicion
+            Me.Mueble = mueble
+            Me.Texto = texto
+        End Sub
+        Public Overrides Function ToString() As String
+            Return Texto
+        End Function
+    End Class
+
+    ''' <summary>The user's power armor edit of <paramref name="raiz"/> in this session (§11.2); SinTocar when there is none.</summary>
+    Friend Function EdicionDeServoarmaduraDe(raiz As UInteger) As (Edicion As EdicionDeServoarmadura, Mueble As UInteger)
+        SyncLock _servoarmaduraEditada
+            Dim e As (Edicion As EdicionDeServoarmadura, Mueble As UInteger) = Nothing
+            If _servoarmaduraEditada.TryGetValue(raiz, e) Then Return e
+        End SyncLock
+        Return (EdicionDeServoarmadura.SinTocar, 0UI)
+    End Function
+
+    ''' <summary>The power armor edit of <paramref name="raiz"/> goes (the Reset of the NPC; the Save, once its PFRN is written).</summary>
+    Private Sub OlvidarEdicionDeServoarmadura(raiz As UInteger)
+        SyncLock _servoarmaduraEditada
+            _servoarmaduraEditada.Remove(raiz)
+        End SyncLock
+    End Sub
+
+    ''' <summary>Servoarmadura (§9, §11.2, §11.3): THE ONE PLACE the user's power armor edit of <paramref name="raiz"/> is set - another stand
+    ''' (OtroMueble, <paramref name="mueble"/>), taken off (Sacada) or back to the NPC's own (SinTocar: the edit goes). OtroMueble and Sacada mark
+    ''' the NPC pending (§11.3: only those two; looking, the draws and the «Armor» box mark nothing). The caller renders.</summary>
+    Friend Function ElegirServoarmadura(raiz As UInteger, edicion As EdicionDeServoarmadura, mueble As UInteger) As String
+        If raiz = 0UI Then Return Nothing
+        If edicion = EdicionDeServoarmadura.SinTocar Then
+            OlvidarEdicionDeServoarmadura(raiz)
+            Return Nothing
+        End If
+        ' §11.2: an NPC that inherits its Inventory gets PFRN from that bucket (0x14065818D): the edit detaches it by THE door of the detachment,
+        ' the same as an outfit edit (the warning lists what the bucket copies; No = nothing changes and nothing will be written)
+        Dim actual = NpcRecordOverlay.OverlayDeAutoria(raiz, _appliedPresets)
+        Dim fallo = AutorearOverlay(raiz, actual, actual, cambioExtraDeInventario:="Power armor (PFRN)")
+        If fallo IsNot Nothing Then Return fallo
+        SyncLock _servoarmaduraEditada
+            _servoarmaduraEditada(raiz) = (edicion, If(edicion = EdicionDeServoarmadura.OtroMueble, mueble, 0UI))
+        End SyncLock
+        MarkNpcDirty(raiz, _renderHost)
+        Return Nothing
+    End Function
+
+    ''' <summary>The «Power armor» dropdown of the published NPC of the main view (Fallout 4 only; PFRN is not in Skyrim's schema): «None», the
+    ''' NPC's own stand (even with no plates, such as Ingram's) and every stand with plates (<see cref="LeyDeServoarmadura.MueblesConPlacas"/>),
+    ''' the one the view uses selected. Loose plates are not offered (§11.4, decision of 18-dec).</summary>
+    Private Sub LlenarDesplegableDeServoarmadura(multi As Boolean)
+        ComboBoxPowerArmor.BeginUpdate()
+        Try
+            ComboBoxPowerArmor.Items.Clear()
+            Dim st = If(_renderHost Is Nothing, Nothing, _renderHost.LastRenderedState)
+            If st Is Nothing OrElse _pluginManager Is Nothing OrElse Config_App.Current Is Nothing OrElse
+               Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 OrElse NpcStateResolver.SinActor(st) Then Return
+            Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
+            If obj.KeywordDeArmadura = 0UI Then Return
+            Dim propio = MuebleDelNpc(st)
+            Dim nombre = Function(f As UInteger)
+                             Dim r = _pluginManager.GetRecord(f)
+                             Return If(r IsNot Nothing AndAlso Not String.IsNullOrEmpty(r.EditorID), $"{r.EditorID} ({f:X8})", f.ToString("X8"))
+                         End Function
+            Dim opciones As New List(Of OpcionDeServoarmadura) From {
+                New OpcionDeServoarmadura(If(propio <> 0UI, EdicionDeServoarmadura.Sacada, EdicionDeServoarmadura.SinTocar), 0UI, "None")}
+            If propio <> 0UI Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.SinTocar, propio, nombre(propio) & " - own"))
+            For Each f In LeyDeServoarmadura.MueblesConPlacas(_pluginManager, obj.KeywordDeArmadura)
+                If f <> propio Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.OtroMueble, f, nombre(f)))
+            Next
+            Dim enUso = MuebleSinLaCasilla(st)
+            Dim elegida = opciones.FindIndex(Function(o) o.Mueble = enUso)
+            For Each o In opciones : ComboBoxPowerArmor.Items.Add(o) : Next
+            ComboBoxPowerArmor.SelectedIndex = Math.Max(0, elegida)
+        Finally
+            ComboBoxPowerArmor.EndUpdate()
+        End Try
+        ToolTipVariant.SetToolTip(ComboBoxPowerArmor,
+            "The power armor stand the NPC is shown in: its own, another stand with plates, or None. Choosing another stand or None is an edit: saving writes the NPC's power armor (PFRN). The frame follows the drawn outfit.")
+    End Sub
+
+    Private Sub ComboBoxPowerArmor_SelectionChangeCommitted(sender As Object, e As EventArgs) Handles ComboBoxPowerArmor.SelectionChangeCommitted
+        If _armandoVariant OrElse CargaEnCurso Then Return
+        Dim o = TryCast(ComboBoxPowerArmor.SelectedItem, OpcionDeServoarmadura)
+        Dim st = If(_renderHost Is Nothing, Nothing, _renderHost.LastRenderedState)
+        If o Is Nothing OrElse st Is Nothing Then Return
+        UniversoDeLaCarga.Tocado("MainForm.ComboBoxPowerArmor_SelectionChangeCommitted")
+        Dim fallo = ElegirServoarmadura(st.RootNpcFormID, o.Edicion, o.Mueble)
+        If fallo IsNot Nothing Then
+            SetStatus($"Power armor not changed: {fallo}")
+            RearmarVariant()
+            Return
+        End If
+        RenderOnDemandAsync(Interlocked.Increment(_previewRequestVersion))
     End Sub
 
     ''' <summary>A choice in a dropdown: a gesture that is not a draw (propuesta §2.10.4 «Elegir»). A list of section 2: its leaf is the
@@ -7518,6 +7671,145 @@ Public Class MainForm
         Return (elegida.SampledArmorFormIDs, elegida.SampledArmorCaminos)
     End Function
 
+    ''' <summary>Servoarmadura (propuesta_servoarmadura.md §11.2, decisions of the user of 18 and 20-dec): what the user did with an NPC's power
+    ''' armor in this session - a state of the view, apart from the record and the overlay. Not there = untouched (the NPC's own stand is seen and
+    ''' saving writes nothing); OtroMueble = a stand chosen by hand (saving writes that PFRN); Sacada = taken off by hand (saving writes PFRN empty).</summary>
+    Private ReadOnly _servoarmaduraEditada As New Dictionary(Of UInteger, (Edicion As EdicionDeServoarmadura, Mueble As UInteger))
+
+#If DEBUG Then
+    ''' <summary>Costura de arnes (EstadoAbGate --pa, Skyrim SE): how many times the power armor entry ran (VestirServoarmadura).</summary>
+    Friend Shared EntradasDeServoarmaduraParaArnes As Integer
+
+    ''' <summary>Costura de arnes (EstadoAbGate --pa): the outfit's backup realization goes, as when a load installs new entries
+    ''' (<see cref="OlvidarRespaldoDeRealizacion"/>): the next dressing without a host draws the outfit again.</summary>
+    Friend Sub OlvidarRespaldoParaArnes()
+        OlvidarRespaldoDeRealizacion()
+    End Sub
+#End If
+
+    ''' <summary>The NPC's own stand: the PFRN the Inventory bucket brings (0x14065818D copies it with that bucket, so it is the Inventory
+    ''' terminal's record; [actor+0xE0] with the templates applied, 0x140C8F710, re.md §1). 0 outside Fallout 4.</summary>
+    Private Function MuebleDelNpc(state As NPCVisualState) As UInteger
+        If state Is Nothing OrElse Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return 0UI
+        Dim fuente = If(state.InventorySourceFormID <> 0UI, state.InventorySourceFormID, state.RootNpcFormID)
+        Dim npc = _ctx.GetParsedNpc(fuente)
+        Dim f4 = TryCast(npc?.Record, Canon.NpcFO4)
+        Return If(f4 Is Nothing, 0UI, f4.PowerArmorStand)
+    End Function
+
+    ''' <summary>The stand the view puts the NPC in (the entry's condition, 0x140505006..084, with the user's state of §11.2): the chosen one, none
+    ''' when taken off, else the NPC's own; and none at all when the «Armor» box of <paramref name="host"/> is off (§11.1, decision of the user of
+    ''' 20-dec: the box off = the normal person, the same as an NPC without PFRN).</summary>
+    Private Function MuebleQueSeVe(state As NPCVisualState, host As NpcRenderHost) As UInteger
+        Dim laCasilla = True
+#If DEBUG Then
+        ' mutant pa-casilla-solo-dibujo (CierreEnLoteNpcGate --pa casilla, [pa-casilla]): the box only hides the pieces, the skeleton stays
+        If NpcGateMutant.Activo("pa-casilla-solo-dibujo") Then laCasilla = False
+#End If
+        If laCasilla AndAlso host IsNot Nothing AndAlso host.Toggles IsNot Nothing AndAlso Not host.Toggles.RenderArmor Then Return 0UI
+        Return MuebleSinLaCasilla(state)
+    End Function
+
+    ''' <summary>The stand of <see cref="MuebleQueSeVe"/> before the «Armor» box: the one chosen by hand, none when taken off, else the NPC's own.</summary>
+    Private Function MuebleSinLaCasilla(state As NPCVisualState) As UInteger
+        If state Is Nothing Then Return 0UI
+#If DEBUG Then
+        ' mutant pa-sin-entrada (CierreEnLoteNpcGate --pa entrada, [pa-entry]; the barrido): the code of before - no NPC enters its power armor
+        If NpcGateMutant.Activo("pa-sin-entrada") Then Return 0UI
+#End If
+        Dim e = EdicionDeServoarmaduraDe(state.RootNpcFormID)
+        If e.Edicion <> EdicionDeServoarmadura.SinTocar Then
+            If e.Edicion = EdicionDeServoarmadura.Sacada Then Return 0UI
+            If e.Edicion = EdicionDeServoarmadura.OtroMueble Then Return e.Mueble
+        End If
+        Return MuebleDelNpc(state)
+    End Function
+
+    ''' <summary>Servoarmadura, THE entry of VestirParaRender (§10.1, re_segunda_vestida.md): the NPC dressed as the second dressing of the game
+    ''' leaves it - the outfit already drawn (<paramref name="prendas"/>), the frame of the law, and the stand's plates (anchored on the state like the
+    ''' outfit's realization: drawn with the outfit's law at the session's List level, 0x14098FCD6..D06, until the NPC is resolved again or the stand
+    ''' changes) - and the race the view uses for the skeleton, the animations and the height (RazaQueSeVe, re.md §4). Nothing is invented when the
+    ''' stand cannot be read or gives no plates: what there is is drawn, with a notice (§3).</summary>
+    Private Function VestirServoarmadura(state As NPCVisualState, host As NpcRenderHost, mueble As UInteger,
+                                         prendas As (Armos As List(Of UInteger), Caminos As Dictionary(Of UInteger, CaminoDeLvli))) _
+            As (Armos As List(Of UInteger), Caminos As Dictionary(Of UInteger, CaminoDeLvli))
+#If DEBUG Then
+        ' EstadoAbGate --pa (Skyrim SE): the control that no new branch runs in that game
+        Threading.Interlocked.Increment(EntradasDeServoarmaduraParaArnes)
+#End If
+        Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
+        If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI OrElse obj.Raza = 0UI OrElse obj.MarcoPorDefecto = 0UI Then
+            Dim faltan = {("PowerArmorArmorKeyword_DO", obj.KeywordDeArmadura), ("PowerArmorFrameKeyword_DO", obj.KeywordDeMarco),
+                          ("PowerArmorDefaultFrameArmor_DO", obj.MarcoPorDefecto), ("PowerArmorRace_DO", obj.Raza)}.Where(Function(x) x.Item2 = 0UI).Select(Function(x) x.Item1)
+            state.Avisos.Add($"Power armor: the load order has no {String.Join(", ", faltan)}; drawn without it.")
+            Return prendas
+        End If
+        Dim recM = _pluginManager.GetRecord(mueble)
+        If recM Is Nothing OrElse recM.Header.Signature <> "FURN" Then
+            state.Avisos.Add($"Power armor: the stand {mueble:X8} cannot be read; drawn without it.")
+            Return prendas
+        End If
+        Dim base As NPCVisualState = If(host Is Nothing, Nothing, host.CurrentBaseState)
+        Dim placas = state.PlacasDelMueble
+        If placas Is Nothing OrElse placas.Mueble <> mueble Then
+            Dim picks As New List(Of OutfitArmorPick)
+            For Each item In LeyDeServoarmadura.ElementosDelMueble(_pluginManager, mueble)
+                picks.AddRange(SampleLeveledPicks(item))
+            Next
+            placas = New PlacasSorteadas(mueble, picks)
+            state.PlacasDelMueble = placas
+            If base IsNot Nothing AndAlso base IsNot state Then base.PlacasDelMueble = placas
+        End If
+        If placas.Picks.Count = 0 Then state.Avisos.Add($"Power armor: the stand {If(recM.EditorID <> "", recM.EditorID, mueble.ToString("X8"))} gives no plates.")
+        Dim razas = _ctx.GetEffectiveArmorRaces(state.RaceFormID)
+        Dim pieza = Function(f As UInteger) LeyDeServoarmadura.PiezaDeArmo(_pluginManager, f, state.RaceFormID, razas)
+        Dim atuendo = prendas.Armos.Select(pieza).Where(Function(p) p IsNot Nothing).ToList()
+        Dim pl = placas.Picks.Select(Function(p) pieza(p.ArmoFormID)).Where(Function(p) p IsNot Nothing).ToList()
+        Dim marcos = LeyDeServoarmadura.MarcosDelJuego(_pluginManager, obj.KeywordDeMarco).Select(pieza).Where(Function(p) p IsNot Nothing).ToList()
+        Dim defecto = pieza(obj.MarcoPorDefecto)
+        ' the ARMO the DOFT names directly (0x14098EFD0; a leveled list is not opened, 0x14098F096)
+        Dim directos As New List(Of LeyDeServoarmadura.Pieza)
+        Dim recO = _pluginManager.GetRecord(state.DefaultOutfitFormID)
+        If recO IsNot Nothing AndAlso recO.Header.Signature = "OTFT" Then
+            For Each f In Canon.CanonInterpretacion.Prendas(Canon.CanonRecords.Otft(recO, _pluginManager))
+                Dim r = _pluginManager.GetRecord(f)
+                If r IsNot Nothing AndAlso r.Header.Signature = "ARMO" Then
+                    Dim p = pieza(f)
+                    If p IsNot Nothing Then directos.Add(p)
+                End If
+            Next
+        End If
+        ' the outfit went into the inventory before the entry when the base's own CNTO has a leveled list (0x140504DF1..E54)
+        Dim fuente = _ctx.GetParsedNpc(If(state.InventorySourceFormID <> 0UI, state.InventorySourceFormID, state.RootNpcFormID))
+        Dim antes = fuente?.Record?.Items IsNot Nothing AndAlso fuente.Record.Items.Any(Function(it) _pluginManager.GetRecord(it.Item)?.Header.Signature = "LVLI")
+        Dim marco = LeyDeServoarmadura.ElegirMarco(marcos, defecto, LeyDeServoarmadura.Puestas(atuendo), directos, obj.KeywordDeMarco)
+        Dim puestas = LeyDeServoarmadura.Puestas(LeyDeServoarmadura.Secuencia(atuendo, pl, marco, antes, obj.KeywordDeArmadura))
+        Dim caminos As New Dictionary(Of UInteger, CaminoDeLvli)(prendas.Caminos)
+        For Each kv In CaminosDe(placas.Picks)
+            If Not caminos.ContainsKey(kv.Key) Then caminos(kv.Key) = kv.Value
+        Next
+        state.RazaQueSeVe = obj.Raza
+        Return (puestas.Select(Function(p) p.FormID).ToList(), caminos)
+    End Function
+
+    ''' <summary>Servoarmadura (decision of the user of 21-dec): an actor outside the power armor that wears power armor pieces and no frame -
+    ''' loose plates its outfit brings - is drawn as the game hangs them (§11.4, re_segunda_vestida.md §4: the bones its skeleton lacks hang from
+    ''' [biped+8], §11.7), and the bar says that those plates need the frame. Fallout 4 only (no other game has the keywords).</summary>
+    Private Sub AvisarPlacasSinMarco(state As NPCVisualState, puestas As IEnumerable(Of UInteger))
+        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 OrElse _pluginManager Is Nothing Then Return
+        Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
+        If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI Then Return
+        Dim sueltas As New List(Of String)
+        For Each f In puestas
+            Dim a = _ctx.GetParsedArmoEfectivo(f)
+            If Not LeyDeServoarmadura.EsDeServoarmadura(a, obj.KeywordDeArmadura) Then Continue For
+            If LeyDeServoarmadura.KeywordsDe(a).Contains(obj.KeywordDeMarco) Then Return       ' a frame is worn: no loose plates
+            Dim r = _pluginManager.GetRecord(f)
+            sueltas.Add(If(r IsNot Nothing AndAlso r.EditorID <> "", r.EditorID, f.ToString("X8")))
+        Next
+        If sueltas.Count > 0 Then state.Avisos.Add($"Power armor: {String.Join(", ", sueltas)} need the power armor frame; drawn without it, as the game does.")
+    End Sub
+
     ''' <summary>⛔⛔ LA SEDE UNICA de "vestir el estado como lo dibuja el render": la realizacion de <see cref="PrendasParaRender"/>
     ''' entra al loadout del estado (las prendas) y a su contexto (ContextoLlkcDeRopa). La llaman el render (RenderCurrentStateAsync) y los
     ''' arneses que reproducen ese render (Tools\OclusionRenderGate: el barrido y los casos vestidos); ola 8, sv-03: estaba copiada
@@ -7533,6 +7825,17 @@ Public Class MainForm
             prendas = (dadas.Select(Function(p) p.ArmoFormID).ToList(), CaminosDe(dadas))
         End If
 #End If
+        ' servoarmadura (§10.1, §11.1): the entry, the one seat - it reads the «Armor» box; outside the power armor nothing changes
+        state.RazaQueSeVe = 0UI
+        Dim mueble = MuebleQueSeVe(state, host)
+        ' the outfit's ARMO before the power armor: the pieces the second dressing takes off are still the outfit (§3: «la ropa no se habia
+        ' perdido»), so their elections stay (taking it off draws them as before)
+        Dim delAtuendo As New List(Of UInteger)(prendas.Armos)
+        If mueble <> 0UI Then
+            prendas = VestirServoarmadura(state, host, mueble, prendas)
+        Else
+            AvisarPlacasSinMarco(state, prendas.Armos)
+        End If
         state.LoadoutArmorFormIDs.AddRange(prendas.Armos)
         ' pre-S7 paso 6a (6.0.2 (c), P-ROPA / P-CASCO, rv-84): EACH WORN ARMO'S COMBINATION, in the outfit's order, after the NPC's (b): the
         ' context of its LVLI chain (rev6-13; null when the outfit brings it directly), the election of the published state kept while it
@@ -7568,6 +7871,7 @@ Public Class MainForm
         ' gesture that is not a draw can change what is worn (the legendary template's outfit, another Inventory leaf at a new «List level»):
         ' an ARMO no longer worn keeps no election (measured: LvlTriggermanHumanOnlyPistol with its LTPT kept 0FC102's, not worn).
         Dim puestas As New HashSet(Of UInteger)(prendas.Armos)
+        puestas.UnionWith(delAtuendo)
         For Each d In If(base Is Nothing OrElse base Is state, {state}, {state, base})
             For Each k In d.EleccionesDeRopa.Keys.Where(Function(x) Not puestas.Contains(x)).ToList() : d.EleccionesDeRopa.Remove(k) : Next
             For Each k In d.ContextoLlkcDeRopa.Keys.Where(Function(x) Not puestas.Contains(x)).ToList() : d.ContextoLlkcDeRopa.Remove(k) : Next
@@ -7580,18 +7884,13 @@ Public Class MainForm
         If host.CurrentBaseState Is Nothing Then Return
         Dim _swR As System.Diagnostics.Stopwatch = If(Logger.Enabled, System.Diagnostics.Stopwatch.StartNew(), Nothing)
 
-        ' Cualquier re-render del preview principal (cualquier path: wrapper, RenderFromCurrentSelection,
-        ' etc.) invalida la animación en curso y refresca la barra al NPC actual (CurrentBaseState ya es
-        ' el nuevo). Imprescindible para que el combo NO quede con clips de la raza anterior.
-        If host Is _renderHost Then RefreshAnimBarForCurrentNpc()
-        Logger.LogLazy(Function() $"[PERF-R] RefreshAnimBar @ {_swR.ElapsedMilliseconds}ms")
-
         ' Build final state with selected outfit
         Dim state = _stateResolver.CloneVisualState(host.CurrentBaseState)
         ' pre-S7 paso 6c (P-LVLN, propuesta §2.10.4: «en SSE la vista no muestra actor y avisa»): a slot's list gave no actor (SSE deletes
         ' the reference, 0x1401DCEE0): nothing is drawn, the state is published (it is what is on screen: anchors and notices) and the bar
         ' shows the notice
         If NpcStateResolver.SinActor(state) Then
+            If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
             host.PreviewCtl.RenderShapes(Array.Empty(Of IRenderableShape)())
             ' nothing drawn: the render data of the previous NPC goes with it (the morph / pose handlers read them with the state)
             host.LastRenderData = Nothing
@@ -7604,6 +7903,13 @@ Public Class MainForm
         ' ⛔⛔ UNA sola resolucion del atuendo, la de `PrendasParaRender`, aplicada por su sede `VestirParaRender`. Ver su doc: leer
         ' solo la entrada seleccionada dejaba al NPC desnudo cuando en ese instante no habia ninguna.
         VestirParaRender(state, host)
+
+        ' Cualquier re-render del preview principal (cualquier path: wrapper, RenderFromCurrentSelection,
+        ' etc.) invalida la animación en curso y refresca la barra al NPC actual. Imprescindible para que el combo NO quede con clips de la
+        ' raza anterior. servoarmadura (sv-07): DESPUES de vestir, con el estado vestido: entrar, salir o cambiar la casilla «Armor» cambia
+        ' el proyecto de animación (la raza que se ve), y la barra corta el clip de la otra raza y rehace la lista.
+        If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
+        Logger.LogLazy(Function() $"[PERF-R] RefreshAnimBar @ {_swR.ElapsedMilliseconds}ms")
 
         ' Gate de FaceGen = RACE.DATA bit 0x2 "FaceGen Head", el discriminador canónico de 0 excepciones
         ' (RaceUtil.RaceSupportsFaceGen) — el MISMO que habilita el botón Edit Face (UpdateEditFaceEnabled),
@@ -8054,6 +8360,9 @@ Public Class MainForm
                                  CheckBoxApplySculpt, CheckBoxBodyTri,
                                  CheckBoxRenderBody, CheckBoxRenderUnderarmor, CheckBoxRenderArmor,
                                  CheckBoxRenderHeadwear, CheckBoxRenderGore)
+        ' servoarmadura (sv-13): the frame follows the drawn outfit
+        ToolTipVariant.SetToolTip(ButtonReroll, If(RenderToggleLabels.IsSse(), "Re-roll the outfit's leveled lists.",
+            "Re-roll the outfit's leveled lists and the plates of the power armor stand. The power armor frame follows the drawn outfit, so re-rolling the outfit can change it."))
         ' El grupo Load/Save de presets es LooksMenu (F4SE) en FO4 y RaceMenu (SKSE) en Skyrim.
         LabelLooksMenu.Text = If(RenderToggleLabels.IsSse(), "RaceMenu:", "LooksMenu:")
     End Sub
@@ -8348,7 +8657,7 @@ Public Class MainForm
                 pin = New NpcStateResolver.LeveledLeafPin(pin.OtEleccion, pin.EleccionesDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
                                                           pin.HojasPorRanura.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value), Nothing,
                                                           pin.Legendaria, pin.NivelDeLista, pin.ContextoLlkcDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
-                                                          ranurasAMano:=pin.RanurasAMano)
+                                                          ranurasAMano:=pin.RanurasAMano, placasDelMueble:=pin.PlacasDelMueble)
             End If
             ' mutant vuelta-sin-atuendo-anclado (R5 con la ropa): the load does not pass the anchor's outfit
             If NpcGateMutant.Activo("vuelta-sin-atuendo-anclado") Then atuendo = Nothing
@@ -8877,7 +9186,8 @@ Public Class MainForm
         Dim esSse = Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim
         Dim nodoDeLaParteRaiz As String = Nothing
         If Not esSse AndAlso state IsNot Nothing Then
-            Dim raceRecB8 = _ctx.PluginManager.GetRecord(state.RaceFormID)
+            ' servoarmadura: the BPTD is the race the view uses (0x140249F12, re.md §4)
+            Dim raceRecB8 = _ctx.PluginManager.GetRecord(NpcStateFactory.RazaDeLaVista(state))
             If raceRecB8 IsNot Nothing AndAlso raceRecB8.Header.Signature = "RACE" Then
                 nodoDeLaParteRaiz = ConnectPointTreeLaw.NodoDeLaParteRaizDeLaRaza(_ctx.ParseRaceCanonCached(raceRecB8), _ctx.PluginManager)
             End If
@@ -8907,9 +9217,10 @@ Public Class MainForm
         End Try
         ' Source 2: BPTD.MODL (vía RACE.GNAM) — memoizado en el contexto, que es el único dueño de estos
         ' bytes (el render es su llamador).
-        Dim bptdBytes = _ctx.BptdSkeletonBytesCached(state.RaceFormID)
+        Dim bptdBytes = _ctx.BptdSkeletonBytesCached(NpcStateFactory.RazaDeLaVista(state))   ' servoarmadura: the race the view uses
         If bptdBytes IsNot Nothing Then s.MergeAdditionalSkeleton(bptdBytes)
         ' Source 3: Face bones convention (chargen-only; convención filesystem, no engine record). The face is the 3D's: raw sex.
+        ' (the face skeleton stays with the BASE race: the face is the NPC's baked one, re.md §4)
         Dim faceBytes = _skelFaceBytesCache.GetOrAdd((state.RaceFormID, state.IsFemale),
             Function(k) FaceSkeletonResolver.TryLoadFaceSkeletonBytes(k.Race, k.Female, _pluginManager))
         If faceBytes IsNot Nothing Then s.MergeAdditionalSkeleton(faceBytes)
@@ -8926,58 +9237,23 @@ Public Class MainForm
     End Sub
 
 
-    ' === Power-armor gating (registry-derived, no hardcoded race/FormID list) ===
-    ' FO4 carries armor type in KWDA, not BOD2 (BOD2 = slot flags only). A piece is power armor iff its
-    ' ARMO has the ArmorTypePower keyword; a race is a power-armor race iff its RACE.WNAM (Skin) ARMO is
-    ' itself power armor (vanilla PowerArmorRace.WNAM = SkinPowerArmor [ArmorTypePower]). PA armatures also
-    ' list HumanRace (for the inventory model), so the per-ARMA race check alone leaks PA pieces onto humans
-    ' mounted wrong — hence this gate. The ArmorTypePower KYWD is resolved by EditorID (canonical schema
-    ' name; one vanilla keyword mods reference but never redefine), so no FormID is hardcoded.
-    Private _armorTypePowerKywdResolved As Boolean = False
-    Private _armorTypePowerKywdFid As UInteger = 0UI
+    ' === Power armor: the pieces and the base race (servoarmadura, propuesta_servoarmadura.md §10.3, §11.8, sv-09) ===
+    ' A piece is power armor iff its ARMO carries the keyword of the default object PowerArmorArmorKeyword_DO (0x140374870), read by the one DFOB
+    ' reader (AjustesDelJuego.ObjetoPorDefecto, by EDID, last of the load order, type test) - FindArmorTypePowerKeywordFid, the scan of the KYWD by
+    ' EditorID, is gone. «Is it in power armor» has ONE answer, «inside» (NPCVisualState.RazaQueSeVe <> 0); the base race's own skin being power
+    ' armor is asked only where the base race is the right question (SkinArmoQualifies, the picker's pieces; Varham).
 
-    ''' <summary>FormID of the vanilla <c>ArmorTypePower</c> KYWD, found once by EditorID. 0 if the load
-    ''' order has no such keyword (then the gate is inert).</summary>
+    ''' <summary>The FormID of PowerArmorArmorKeyword_DO's keyword; 0 if the load order has none (Skyrim: no such object).</summary>
     Private Function ArmorTypePowerKeywordFid() As UInteger
-        If Not _armorTypePowerKywdResolved Then
-            _armorTypePowerKywdResolved = True
-            _armorTypePowerKywdFid = FindArmorTypePowerKeywordFid(_pluginManager)
-        End If
-        Return _armorTypePowerKywdFid
+        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return 0UI
+        Return LeyDeServoarmadura.Objetos(_pluginManager).KeywordDeArmadura
     End Function
 
-    ''' <summary>Shared core of <see cref="ArmorTypePowerKeywordFid"/>: EditorID scan for the vanilla
-    ''' ArmorTypePower KYWD. 0 when the load order has no such keyword (gate inert — e.g. Skyrim, which
-    ''' has no PA concept). Used by the cached instance resolver above AND by the bake path
-    ''' (FaceGenBuilder.ResolveOutfitHeadwearSlots) so both apply the SAME keyword rule (RENDER == BAKE).</summary>
-    Friend Shared Function FindArmorTypePowerKeywordFid(pluginManager As PluginManager) As UInteger
-        Dim kywds = pluginManager.GetRecordsOfType("KYWD")
-        If kywds IsNot Nothing Then
-            For Each kw In kywds
-                If kw IsNot Nothing AndAlso String.Equals(kw.EditorID, "ArmorTypePower", StringComparison.OrdinalIgnoreCase) Then
-                    Return kw.Header.FormID
-                End If
-            Next
-        End If
-        Return 0UI
-    End Function
-
-    ''' <summary>Shared core of the PA piece rule (see gate comment above): a piece is power armor iff
-    ''' its ARMO carries the ArmorTypePower keyword. Takes parsed data so draft-aware callers pass ctx
-    ''' parses and the bake passes RecordParsers-direct parses — single source (RENDER == BAKE).</summary>
-    Friend Shared Function IsPowerArmorArmoData(armo As Canon.IArmo, armorTypePowerKywdFid As UInteger) As Boolean
-        Return armorTypePowerKywdFid <> 0UI AndAlso armo IsNot Nothing AndAlso
-               armo.Keywords.Any(Function(k) k.Keyword = armorTypePowerKywdFid)
-    End Function
-
-    ''' <summary>Shared core of the PA race rule: a race is a power-armor race iff its RACE.WNAM (Skin)
-    ''' ARMO is itself power armor. <paramref name="getParsedArmo"/> resolves the skin ARMO (ctx-cached
-    ''' in the app, RecordParsers-direct in the bake) — single source (RENDER == BAKE).</summary>
-    Friend Shared Function IsPowerArmorRaceData(race As Canon.IRace, armorTypePowerKywdFid As UInteger,
-                                                getParsedArmo As Func(Of UInteger, Canon.IArmo)) As Boolean
+    ''' <summary>Whether the race's own skin (RACE.WNAM) is a power armor piece (Varham's PowerArmorRace): the base race's question, not «inside».</summary>
+    Private Function PielDeLaRazaEsServoarmadura(race As Canon.IRace) As Boolean
         Dim pielRaza = Canon.CanonInterpretacion.SkinDe(race)
-        If armorTypePowerKywdFid = 0UI OrElse pielRaza = 0UI Then Return False
-        Return IsPowerArmorArmoData(getParsedArmo(pielRaza), armorTypePowerKywdFid)
+        If pielRaza = 0UI Then Return False
+        Return LeyDeServoarmadura.EsDeServoarmadura(_ctx.GetParsedArmoEfectivo(pielRaza), ArmorTypePowerKeywordFid())
     End Function
 
     ''' <summary>True if the ARMO is power armor: carries the ArmorTypePower keyword.
@@ -8994,13 +9270,11 @@ Public Class MainForm
     ''' silenciosa.</para></summary>
     Private Function ArmoIsPowerArmor(armoFID As UInteger) As Boolean
         If armoFID = 0UI Then Return False
-        Dim kFid = ArmorTypePowerKeywordFid()
-        If kFid = 0UI Then Return False
-        Return IsPowerArmorArmoData(_ctx.GetParsedArmoEfectivo(armoFID), kFid)
+        Return LeyDeServoarmadura.EsDeServoarmadura(_ctx.GetParsedArmoEfectivo(armoFID), ArmorTypePowerKeywordFid())
     End Function
 
-    ''' <summary>True if the race is a power-armor race — its RACE.WNAM (Skin) ARMO is power armor. Covers
-    ''' vanilla PowerArmorRace + DLC/mod PA races without a hardcoded race list. Cached per race.</summary>
+    ''' <summary>True if the BASE race's own skin is a power armor piece (<see cref="PielDeLaRazaEsServoarmadura"/>): the base race's question
+    ''' (SkinArmoQualifies, the picker's pieces), never «is the actor inside».</summary>
     Private Function RaceIsPowerArmor(raceFID As UInteger) As Boolean
         If raceFID = 0UI Then Return False
         ' SIN CACHE, por lo mismo que `ArmoIsPowerArmor` y peor: este cacheaba por FormID de RAZA, y
@@ -9010,8 +9284,7 @@ Public Class MainForm
         ' `ArmoIsPowerArmor` al menos tenia la rama "drafts evaluated FRESH"; este no la tenia.
         Dim rRec = _pluginManager.GetRecord(raceFID)
         If rRec Is Nothing OrElse rRec.Header.Signature <> "RACE" Then Return False
-        Return IsPowerArmorRaceData(_ctx.ParseRaceCanonCached(rRec), ArmorTypePowerKeywordFid(),
-                                    AddressOf _ctx.GetParsedArmoEfectivo)
+        Return PielDeLaRazaEsServoarmadura(_ctx.ParseRaceCanonCached(rRec))
     End Function
 
 
@@ -9941,6 +10214,8 @@ Public Class MainForm
     ''' a record dropped by the Save), so an anchor never lives without the mark. True if the NPC was marked.</summary>
     Private Function QuitarMarcaDePendiente(npcFormID As UInteger) As Boolean
         Dim estaba = _dirtyNpcs.Remove(npcFormID)
+        ' servoarmadura (§11.2): the power armor edit is part of the pending edit (written by the Save, reverted by the Reset)
+        OlvidarEdicionDeServoarmadura(npcFormID)
 #If DEBUG Then
         ' mutant elecciones-no-se-descartan (EstadoAbGate --variant-guardar [descartes]): the anchor survives the exit of the mark
         If NpcGateMutant.Activo("elecciones-no-se-descartan") Then Return estaba
@@ -10860,7 +11135,8 @@ Public Class MainForm
                                     anterior As LooksmenuLoader.LooksmenuPreset,
                                     Optional ByRef desprendio As Boolean = False,
                                     Optional ByRef deshacer As Action = Nothing,
-                                    Optional cambioExtra As String = Nothing) As String
+                                    Optional cambioExtra As String = Nothing,
+                                    Optional cambioExtraDeInventario As String = Nothing) As String
         desprendio = False
         deshacer = Nothing
         If nuevo Is Nothing Then
@@ -10879,12 +11155,16 @@ Public Class MainForm
         Dim heredaTraits = NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags,
                                                               NPC_TemplateCategory.Traits)
         Dim cambioInventory = CambioDeAtuendoSobreLaBase(npc, nuevo)
+        ' servoarmadura (propuesta_servoarmadura.md §11.2): the Inventory channel that does not travel in the overlay - the stand (PFRN), which
+        ' the engine copies with this bucket (0x14065818D) - enters by the same door, like `cambioExtra` for Traits
+        If cambioInventory Is Nothing AndAlso cambioExtraDeInventario IsNot Nothing AndAlso
+           NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, NPC_TemplateCategory.Inventory) Then cambioInventory = cambioExtraDeInventario
         If Not heredaTraits AndAlso cambioInventory Is Nothing Then Return Nothing
 
         ' ⛔ SIN AUTORIA NO HAY NADA QUE PROTEGER. Quitarle el overlay a un heredero lo devuelve a
         ' mostrar lo del terminal, que es exactamente lo que el motor hace con el bit arriba: no hay
         ' ninguna edicion que el bit 0 pueda pisar, asi que no se desprende a nadie.
-        If nuevo Is Nothing AndAlso cambioExtra Is Nothing Then Return Nothing
+        If nuevo Is Nothing AndAlso cambioExtra Is Nothing AndAlso cambioExtraDeInventario Is Nothing Then Return Nothing
 
         Dim esSse = (Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
 
@@ -11008,7 +11288,7 @@ Public Class MainForm
                 siguio = ConfirmarDesprendimientoParaArnes(etiqueta)
             Else
 #End If
-                Using dlg As New DetachWarningDialog(etiqueta)
+                Using dlg As New DetachWarningDialog(etiqueta, If(cambioInventory Is Nothing, Nothing, TextoDelBucketInventory(esSse)))
                     siguio = (dlg.ShowDialog(Me) = DialogResult.Yes)
                     If siguio AndAlso dlg.NoVolverAAvisar Then _noAvisarDesprendimiento = True
                 End Using
@@ -11153,6 +11433,14 @@ Public Class MainForm
                        inst.SseTintLayers = capasAntes
                    End If
                End Sub
+    End Function
+
+    ''' <summary>What detaching the Inventory bucket copies from the template (NpcTemplateMaterializer.MakeCategoryOwn, Inventory: CNTO; DOFT
+    ''' and SOFT, SSE 0x1403C2022 / 0x1403C2030, FO4 0x14065819B / 0x1406581A9; the ready-weapons byte, SSE 0x1403C203E, FO4 0x1406581B7; and in
+    ''' Fallout 4 the power armor stand, 0x14065818D), for the detach warning (propuesta_servoarmadura.md §11.2).</summary>
+    Private Shared Function TextoDelBucketInventory(esSse As Boolean) As String
+        Return "It also takes a copy of the template's inventory: items, default and sleeping outfits, ready weapons" &
+               If(esSse, ".", " and power armor stand.")
     End Function
 
     ''' <summary>⛔⛔ Si el overlay authorea un ATUENDO distinto del que el bucket Inventory ya le da al NPC.
@@ -11554,6 +11842,20 @@ Public Class MainForm
     ''' <see cref="NpcOverrideSaver.SaveContext.AplicarEscalares"/>, y corre DESPUÉS del overlay.</summary>
     Private Sub AplicarEscalaresDelEditor(npcSpec As NPC_Data, npcFormID As UInteger)
         NpcRecordOverrideApplier.AplicarEscalares(npcSpec, npcFormID, _npcRecordOverrides)
+        PonerServoarmaduraEditada(npcSpec, npcFormID)
+    End Sub
+
+    ''' <summary>Servoarmadura (propuesta_servoarmadura.md §4, §11.2): THE writing of the user's power armor edit in the save of the NPC - PFRN
+    ''' and nothing else (the frame and the drawn plates are the game's to choose). Untouched writes nothing; another stand writes its PFRN; taken
+    ''' off takes the PFRN out (a reference of zero is «none», PonerReferenciaOSacarSubrecord). On top of the materialized Inventory bucket of an
+    ''' NPC that inherited it (the edit detached it, ElegirServoarmadura through AutorearOverlay), after the editor's scalars.</summary>
+    Private Sub PonerServoarmaduraEditada(npcSpec As NPC_Data, npcFormID As UInteger)
+        Dim f4 = TryCast(npcSpec?.Record, Canon.NpcFO4)
+        If f4 Is Nothing Then Return
+        Dim e = EdicionDeServoarmaduraDe(npcFormID)
+        If e.Edicion = EdicionDeServoarmadura.SinTocar Then Return
+        Dim valor = If(e.Edicion = EdicionDeServoarmadura.OtroMueble, e.Mueble, 0UI)
+        Canon.CanonInterpretacion.PonerReferenciaOSacarSubrecord(f4, valor, "PFRN", Sub(v) f4.PowerArmorStand = v)
     End Sub
 
 

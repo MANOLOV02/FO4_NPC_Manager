@@ -131,6 +131,19 @@ Friend NotInheritable Class NpcStateFactory
     ''' race, bit 0 and bit 19 of the same traits NPC_ (<see cref="CreateOwnTraitsState"/> seeds them; <see cref="ProyectarEstado"/> copies
     ''' them into the state). The animation bar (the project, the list) and PrepareSkeleton (the rig) read the behavior it gives; the 3D
     ''' skeleton (the ANAM) and the face skeleton keep the raw sex.</summary>
+    ''' <summary>Servoarmadura (re.md §4): THE race a thing of the view reads when it is the race the game «sees» - Actor vt+0x488 (0x140CA72B0) gives the
+    ''' ExtraPowerArmor's race, else the base's: the 3D skeleton (0x140510340), the project, rig and clips (0x140E14680 / 0x140E14690), the sex of the
+    ''' animations (0x140C5D950), the race height (0x1404FF88D -> 0x14065A450) and the BPTD (0x140249F12). The skin, the ARMA that counts, the head
+    ''' slots, the hair and the face read the base race (RaceFormID).</summary>
+    Friend Shared Function RazaDeLaVista(st As MainForm.NPCVisualState) As UInteger
+        If st Is Nothing Then Return 0UI
+#If DEBUG Then
+        ' mutant pa-raza-de-base (CierreEnLoteNpcGate --pa entrada, [pa-race]): everything with the base race
+        If NpcGateMutant.Activo("pa-raza-de-base") Then Return st.RaceFormID
+#End If
+        Return If(st.RazaQueSeVe <> 0UI, st.RazaQueSeVe, st.RaceFormID)
+    End Function
+
     Friend Shared Function ParaLosRasgos(st As MainForm.NPCVisualState, pm As PluginManager) As ResolvedRaceBehavior
         If st Is Nothing OrElse pm Is Nothing Then Return Nothing
 #If DEBUG Then
@@ -142,7 +155,8 @@ Friend NotInheritable Class NpcStateFactory
             If raiz IsNot Nothing Then Return RaceBehaviorResolver.Resolver(raiz.Race, raiz.ConfigurationFlagsFemale, RaceBehaviorResolver.AnimacionesDelOtroSexo(raiz), st.PalabrasClave, pm)
         End If
 #End If
-        Return RaceBehaviorResolver.Resolver(st.RaceFormID, st.IsFemale, st.AnimacionesDelOtroSexo, st.PalabrasClave, pm)
+        ' servoarmadura: the project, rig, clips and sex of the animations are the race the view uses (RazaDeLaVista, re.md §4)
+        Return RaceBehaviorResolver.Resolver(RazaDeLaVista(st), st.IsFemale, st.AnimacionesDelOtroSexo, st.PalabrasClave, pm)
     End Function
 
     ''' <param name="pm">⛔ OBLIGATORIO en los DOS juegos (gd-12 §14.3, gd12-23). En Skyrim SE el QNAM del estado es el que CARGA

@@ -2293,32 +2293,20 @@ Public Module FaceGenBuilder
                         End Function
         Dim effectiveArmorRaces = NpcRenderContext.WalkArmorRaceChain(
             npcData.Record.Race, Function(fid As UInteger) pluginManager.GetRecord(fid), parseRace)
-        Dim paKywdFid As UInteger = MainForm.FindArmorTypePowerKeywordFid(pluginManager)
-        Dim raceIsPa As Boolean = False
-        If paKywdFid <> 0UI AndAlso npcData.Record.Race <> 0UI Then
-            Dim raceRec = pluginManager.GetRecord(npcData.Record.Race)
-            If raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE" Then
-                raceIsPa = MainForm.IsPowerArmorRaceData(parseRace(raceRec), paKywdFid, parseArmo)
-            End If
-        End If
-
-        ' Contexto de la ley única para el bake: los mismos resolvers de arriba (sin NpcRenderContext) y el
-        ' gate PA ya calculado. RENDER == BAKE: de acá sale EXACTAMENTE el mismo footprint que en el render.
+        ' Contexto de la ley única para el bake: los mismos resolvers de arriba (sin NpcRenderContext). RENDER == BAKE: de acá sale
+        ' EXACTAMENTE el mismo footprint que en el render (servoarmadura §11.4: la ley ya no descarta piezas de servoarmadura; el horneado
+        ' sigue la regla del CK para qué tapa el pelo, no la del juego en marcha).
         ' ArmoResolver/ArmaResolver viven en EquipResolver (Records\, no se toca) y siguen pidiendo el
         ' modelo *_Data legado: se puentea acá con los mismos parseArmo/parseArma de arriba. Nota: este
         ' inicializador NO admite comentarios intercalados entre sus miembros — el VB de este proyecto
-        ' los desarma en cuanto uno de los miembros es un lambda multilínea (IsPowerArmorArmo más abajo).
+        ' los desarma en cuanto uno de los miembros es un lambda multilínea.
         Dim eqCtx As New EquipResolver.EquipContext With {
             .PluginManager = pluginManager,
             .RaceFormID = npcData.Record.Race,
             .IsFemale = npcData.Record.ConfigurationFlagsFemale,
             .EffectiveArmorRaces = effectiveArmorRaces,
             .ArmoResolver = parseArmo,
-            .ArmaResolver = parseArma,
-            .IsPowerArmorArmo = Function(fid As UInteger, vista As Canon.IArmo)
-                                    Return vista IsNot Nothing AndAlso MainForm.IsPowerArmorArmoData(vista, paKywdFid)
-                                End Function,
-            .IsPowerArmorRace = raceIsPa}
+            .ArmaResolver = parseArma}
 
         For Each itemFID In otft.Prendas()
             If itemFID = 0UI Then Continue For

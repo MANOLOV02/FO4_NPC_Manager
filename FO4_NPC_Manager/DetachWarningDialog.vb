@@ -28,23 +28,27 @@ Friend Class DetachWarningDialog
         End Get
     End Property
 
-    Friend Sub New(etiquetaDelNpc As String)
+    ''' <param name="queSeCopia">What else the detachment copies (the Inventory bucket's contents, propuesta_servoarmadura.md §11.2); Nothing = no line.</param>
+    Friend Sub New(etiquetaDelNpc As String, Optional queSeCopia As String = Nothing)
         Text = "This NPC will stop inheriting"
         FormBorderStyle = FormBorderStyle.FixedDialog
         StartPosition = FormStartPosition.CenterParent
         MinimizeBox = False
         MaximizeBox = False
         ShowInTaskbar = False
-        ClientSize = New Size(520, 232)
+        ' the line of what the bucket copies takes two more lines of the label
+        Dim extra = If(String.IsNullOrEmpty(queSeCopia), 0, 32)
+        ClientSize = New Size(520, 232 + extra)
 
         Dim lbl As New Label With {
             .AutoSize = False,
             .Location = New Point(14, 14),
-            .Size = New Size(492, 132),
+            .Size = New Size(492, 132 + extra),
             .Text = etiquetaDelNpc & Environment.NewLine & Environment.NewLine &
                     "This NPC currently inherits its appearance from a template." & Environment.NewLine &
                     "Saving these changes will make it STOP INHERITING: it keeps a copy of what you are " &
                     "seeing now, and later edits to the template will no longer reach it." &
+                    If(String.IsNullOrEmpty(queSeCopia), "", " " & queSeCopia) &
                     Environment.NewLine & Environment.NewLine &
                     "Choosing No discards EVERYTHING this editor session changed, not just the " &
                     "detachment. Until you save, Reset puts the NPC back the way it was — but Reset also " &
@@ -55,18 +59,18 @@ Friend Class DetachWarningDialog
 
         _chkNoAvisar = New CheckBox With {
             .AutoSize = True,
-            .Location = New Point(16, 154),
+            .Location = New Point(16, 154 + extra),
             .Text = "Do not warn me again in this session"
         }
         Controls.Add(_chkNoAvisar)
 
         Dim btnNo As New Button With {
             .Text = "No", .DialogResult = DialogResult.No,
-            .Location = New Point(420, 190), .Size = New Size(86, 28)
+            .Location = New Point(420, 190 + extra), .Size = New Size(86, 28)
         }
         Dim btnSi As New Button With {
             .Text = "Yes", .DialogResult = DialogResult.Yes,
-            .Location = New Point(326, 190), .Size = New Size(86, 28)
+            .Location = New Point(326, 190 + extra), .Size = New Size(86, 28)
         }
         Controls.Add(btnSi)
         Controls.Add(btnNo)
