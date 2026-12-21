@@ -6067,6 +6067,60 @@ Public Class MainForm
         End Sub
     End Class
 
+    ''' <summary>«Hornear lo que se veia al editar» (RE-Tooling docs\pre_s7_s7\propuesta_edicion_variante.md 2.1): what was seen of a root -
+    ''' the anchor of its elections (<see cref="NpcStateResolver.LeveledLeafPin.DelEstado"/>: the leaf of each slot, the List level, the
+    ''' legendary, the combination with its context, the worn ARMO's elections), a copy of the resolution's map of lists
+    ''' (<see cref="NPCVisualState.HojasPorLista"/>, which the pin does not carry and the leaf policy reads) and a copy of the outfit on screen
+    ''' (hl-09: the entries, <see cref="OutfitComboEntry.Copia"/>, and the combo's index; Nothing = none). Immutable: built by ONE function and
+    ''' never handed out mutable (<see cref="CopiaDeAtuendo"/>).</summary>
+    Friend NotInheritable Class VistaDeRaiz
+        Public ReadOnly Pin As NpcStateResolver.LeveledLeafPin
+        Public ReadOnly HojasPorLista As IReadOnlyDictionary(Of UInteger, UInteger)
+        Private ReadOnly _atuendo As AtuendoEnPantalla
+
+        Private Sub New(pin As NpcStateResolver.LeveledLeafPin, hojasPorLista As IReadOnlyDictionary(Of UInteger, UInteger), atuendo As AtuendoEnPantalla)
+            Me.Pin = pin
+            Me.HojasPorLista = hojasPorLista
+            _atuendo = atuendo
+        End Sub
+
+        ''' <summary>A copy of the outfit that was on screen (Nothing = none): a load may keep and change its entries.</summary>
+        Public ReadOnly Property Atuendo As AtuendoEnPantalla
+            Get
+                Return CopiaDeAtuendo(_atuendo)
+            End Get
+        End Property
+
+        ''' <summary>THE ONE PLACE a view is built from a published state (and the outfit its host showed).</summary>
+        Public Shared Function DelEstado(estado As NPCVisualState, atuendo As AtuendoEnPantalla) As VistaDeRaiz
+            If estado Is Nothing Then Return Nothing
+            Dim mapa As New Dictionary(Of UInteger, UInteger)(estado.HojasPorLista)
+#If DEBUG Then
+            ' mutant ancla-sin-mapa (EstadoAbGate --g18 R7-2, the bake's reading): the view without the resolution's map
+            If NpcGateMutant.Activo("ancla-sin-mapa") Then mapa.Clear()
+#End If
+            Return New VistaDeRaiz(NpcStateResolver.LeveledLeafPin.DelEstado(estado),
+                                   New ObjectModel.ReadOnlyDictionary(Of UInteger, UInteger)(mapa), CopiaDeAtuendo(atuendo))
+        End Function
+
+        Private Shared Function CopiaDeAtuendo(a As AtuendoEnPantalla) As AtuendoEnPantalla
+            If a Is Nothing Then Return Nothing
+            Return New AtuendoEnPantalla(a.Entradas.Select(Function(e) e.Copia()).ToList(), a.Indice)
+        End Function
+    End Class
+
+    ''' <summary>«Hornear lo que se veia al editar» 2.6.1 (hl-10): the three loads of an NPC and the gesture that reaches each.</summary>
+    Friend Enum TipoDeCarga
+        ''' <summary><see cref="LoadNPCOnDemandAsync"/>: the click in section 1, choosing it in the tree, the OK of CharGen Options.</summary>
+        Seccion1
+        ''' <summary><see cref="LoadNPCOnDemandAsync"/> with the NPC's random button (rerollLeveled).</summary>
+        Seccion1Azar
+        ''' <summary><see cref="LoadNPCOnDemandAsyncFromExisting"/>: repaints, editors, NPC Editor, readback, a choice in the bar.</summary>
+        DesdeExistente
+        ''' <summary><see cref="LoadLVLNOnDemandAsync"/>: a leveled list of section 2 (its node, its random button, its gender, the level).</summary>
+        Seccion2
+    End Enum
+
     Private _currentOutfitEntries As New List(Of OutfitComboEntry)
 
     ''' <summary>⛔⛔ LA REALIZACION DE RESPALDO, Y ES UNA SOLA. La usa <see cref="PrendasParaRender"/> cuando
@@ -6377,7 +6431,7 @@ Public Class MainForm
         Dim targets = If(_contextMenuTargets.Count > 0, _contextMenuTargets, New List(Of UInteger) From {_contextMenuNpcFormID})
         Dim changed As Boolean = False
         For Each fid In targets
-            If fid <> 0UI AndAlso _dirtyNpcs.Add(fid) Then changed = True
+            If MarcarPendiente(fid, _renderHost) Then changed = True
         Next
         If changed Then RefreshTreeAfterDirtyChange()
     End Sub
@@ -6459,10 +6513,12 @@ Public Class MainForm
             ' apply-script that undoes the co-save state in-game. Without this the post-reset preview
             ' showed a state that existed nowhere: not on disk, not in-game, and not on the next app
             ' launch (sidecar hydration resurrected the edits).
+            ' «Hornear lo que se veia al editar» hl-07: the sidecar-backed NPC stays pending, without the anchor of the reverted edit
             If _sidecarBackedNpcs.Contains(fid) Then
-                _dirtyNpcs.Add(fid)
+                MarcarPendiente(fid, Nothing)
+                QuitarAncla(fid)
             Else
-                _dirtyNpcs.Remove(fid)
+                QuitarMarcaDePendiente(fid)
             End If
             If fid = shownFormID Then mustReRender = True
         Next
@@ -6659,17 +6715,18 @@ Public Class MainForm
             ' ancla del estado en pantalla de ESTE NPC, sin el contexto de un gesto de la sección 2 (§3q, rev6-20; decisión del usuario del
             ' 9-dic, pre_s7\decisiones_usuario.md:145: el NPC directo, contexto vacío como el juego, 0x14030A18D). Sin estado en pantalla,
             ' Nothing (el resolver no tiene qué anclar).
-            Dim pin As NpcStateResolver.LeveledLeafPin = If(rerollLeveled, NpcStateResolver.LeveledLeafPin.Reroll,
-                                                            NpcStateResolver.LeveledLeafPin.DelClicEnLaSeccion1(EstadoMostrado(npc.FormID, _renderHost)))
+            ' «Hornear lo que se veia al editar» 2.6.1 (hl-10, hl-12): an NPC with a pending edit appears as it was edited, whatever the way in -
+            ' the anchor and its outfit, decided for the three loads by ONE function (AnclaDeLaCarga)
+            Dim carga = AnclaDeLaCarga(npc.FormID, _renderHost, If(rerollLeveled, TipoDeCarga.Seccion1Azar, TipoDeCarga.Seccion1))
             ' §3t, the outfit (user decisions of 10-dic, pre_s7\decisiones_usuario.md:148-149, «Conservar el atuendo» and «Sí, también esos
             ' tres»): the click in section 1 on the NPC on screen, choosing it in the tree and the OK of CharGen Options (RenderFromCurrentSelection)
             ' keep the outfit on screen while the NPC's outfit is the same, by the one sede (AtuendoDelGesto). Another NPC has nothing on
             ' screen (AtuendoMostrado = Nothing) and is drawn as always; the random button (rerollLeveled) passes Nothing: it draws again.
-            Dim atuendoEnPantalla = AtuendoEnPantallaDelGesto(npc.FormID, _renderHost, esAzar:=rerollLeveled)
             Dim atuendo As (Entradas As List(Of OutfitComboEntry), Reconstruidas As Boolean, Indice As Integer) = Nothing
             Await Task.Run(Sub()
-                               baseState = _stateResolver.ResolveNPCBaseState(npc, _renderHost, pin)
-                               atuendo = AtuendoDelGesto(baseState, atuendoEnPantalla)
+                               Dim r = ResolverLaCarga(npc, _renderHost, carga, Nothing)
+                               baseState = r.Estado
+                               atuendo = r.Atuendo
                            End Sub)
             Logger.LogLazy(Function() $"[PERF-L] ResolveNPCBaseState+outfit @ {_swL.ElapsedMilliseconds}ms")
             If requestVersion <> _previewRequestVersion Then Return
@@ -6794,16 +6851,17 @@ Public Class MainForm
 
             SetStatus($"Resolving {TextoDeNpc(npc)} (from {lvlnData.EditorID})...")
             Dim baseState As NPCVisualState = Nothing
-            ' §3t: the outfit by the one sede (AtuendoDelGesto) as a draw (esAzar): the three gestures that reach here are draws
-            Dim atuendoEnPantalla = AtuendoEnPantallaDelGesto(npc.FormID, _renderHost, esAzar:=True)
+            ' §3t: the outfit by the one sede (AtuendoDelGesto) as a draw (esAzar): the three gestures that reach here are draws.
+            ' Reroll: llegar aca YA fue un sorteo (SortearListaDelArbol, mas arriba) y los tres gestos que lo alcanzan —elegir el nodo LVLN,
+            ' el boton de azar y el combo de genero— son gestos de azar. «Hornear lo que se veia al editar» 2.6.1-2.6.2 (hl-10; decision del
+            ' usuario del 20-dic, «La que edite»): salvo que la hoja sorteada sea un NPC con edicion pendiente, que aparece como se edito, con
+            ' el contexto de su ancla (la lista solo eligio que NPC sale). La decide la funcion unica de las tres cargas (AnclaDeLaCarga).
+            Dim carga = AnclaDeLaCarga(npc.FormID, _renderHost, TipoDeCarga.Seccion2)
             Dim atuendo As (Entradas As List(Of OutfitComboEntry), Reconstruidas As Boolean, Indice As Integer) = Nothing
             Await Task.Run(Sub()
-                               ' Reroll: llegar aca YA fue un sorteo (SortearListaDelArbol, mas
-                               ' arriba) y los tres gestos que lo alcanzan —elegir el nodo LVLN, el boton
-                               ' de azar y el combo de genero— son gestos de azar.
-                               baseState = _stateResolver.ResolveNPCBaseState(npc, _renderHost,
-                                                                              NpcStateResolver.LeveledLeafPin.Reroll, gesto)
-                               atuendo = AtuendoDelGesto(baseState, atuendoEnPantalla)
+                               Dim r = ResolverLaCarga(npc, _renderHost, carga, gesto)
+                               baseState = r.Estado
+                               atuendo = r.Atuendo
                            End Sub)
             If requestVersion <> _previewRequestVersion Then Return
 
@@ -8259,6 +8317,72 @@ Public Class MainForm
         Return (entries, construidas > 0, indice)
     End Function
 
+    ''' <summary>«Hornear lo que se veia al editar» (propuesta_edicion_variante.md 2.6.1, hl-10): THE ONE FUNCTION that decides the anchor and the
+    ''' outfit each of the three loads resolves <paramref name="raiz"/> with. A pending NPC with an anchor appears as it was edited, whatever the
+    ''' way in (decisions of the user of 20-dic: R5 «La variante con que la edite», section 2 «La que edite», hl-12 «Respetar lo que edite»): its
+    ''' anchor as it is, with its context, and its outfit. Otherwise each load as before: the random button draws; a choice in the bar or the
+    ''' state on screen anchors (a repaint); the click in section 1 is the NPC alone (DelClicEnLaSeccion1, decision of 9-dic); section 2 draws.
+    ''' Read on the UI thread, before the load's Task.Run (as EstadoMostrado and AtuendoMostrado always were). Anclada = the anchor was used.</summary>
+    Private Function AnclaDeLaCarga(raiz As UInteger, host As NpcRenderHost, carga As TipoDeCarga,
+                                    Optional pinElegido As NpcStateResolver.LeveledLeafPin = Nothing) _
+            As (Pin As NpcStateResolver.LeveledLeafPin, Atuendo As AtuendoEnPantalla, Anclada As Boolean)
+        If carga = TipoDeCarga.Seccion1Azar Then Return (NpcStateResolver.LeveledLeafPin.Reroll, Nothing, False)
+        If carga = TipoDeCarga.DesdeExistente Then
+            If pinElegido IsNot Nothing Then Return (pinElegido, AtuendoEnPantallaDelGesto(raiz, host, esAzar:=False), False)
+            Dim mostrado = EstadoMostrado(raiz, host)
+            If mostrado IsNot Nothing Then Return (NpcStateResolver.LeveledLeafPin.DelEstado(mostrado), AtuendoEnPantallaDelGesto(raiz, host, esAzar:=False), False)
+        End If
+        Dim v = AnclaDe(raiz)
+#If DEBUG Then
+        ' mutant vuelta-sin-ancla (EstadoAbGate --variant-guardar R5): the load does not apply the anchor
+        If NpcGateMutant.Activo("vuelta-sin-ancla") Then v = Nothing
+        ' mutant seccion2-ignora-ancla (R5 desde la seccion 2): the list's load does not ask for the anchor
+        If carga = TipoDeCarga.Seccion2 AndAlso NpcGateMutant.Activo("seccion2-ignora-ancla") Then v = Nothing
+#End If
+        If v IsNot Nothing Then
+            Dim pin = v.Pin
+            Dim atuendo = v.Atuendo
+#If DEBUG Then
+            ' mutant vuelta-seccion1-sin-contexto (R5 edited from section 2): section 1 takes the gesture's context out of a pending NPC's anchor
+            If carga = TipoDeCarga.Seccion1 AndAlso NpcGateMutant.Activo("vuelta-seccion1-sin-contexto") AndAlso pin.ContextoDelGestoDeLista Then
+                pin = New NpcStateResolver.LeveledLeafPin(pin.OtEleccion, pin.EleccionesDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
+                                                          pin.HojasPorRanura.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value), Nothing,
+                                                          pin.Legendaria, pin.NivelDeLista, pin.ContextoLlkcDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
+                                                          ranurasAMano:=pin.RanurasAMano)
+            End If
+            ' mutant vuelta-sin-atuendo-anclado (R5 con la ropa): the load does not pass the anchor's outfit
+            If NpcGateMutant.Activo("vuelta-sin-atuendo-anclado") Then atuendo = Nothing
+            ' mutant nivel-salta-al-ancla (R5 con el List level cambiado): the session's List level jumps to the anchor's (decision: it does not)
+            If NpcGateMutant.Activo("nivel-salta-al-ancla") AndAlso pin.NivelDeLista > 0 Then NpcStateResolver.NivelDeLaSesion = pin.NivelDeLista
+#End If
+            Return (pin, atuendo, True)
+        End If
+        Select Case carga
+            Case TipoDeCarga.Seccion1
+                Return (NpcStateResolver.LeveledLeafPin.DelClicEnLaSeccion1(EstadoMostrado(raiz, host)), AtuendoEnPantallaDelGesto(raiz, host, esAzar:=False), False)
+            Case TipoDeCarga.Seccion2
+                Return (NpcStateResolver.LeveledLeafPin.Reroll, Nothing, False)
+            Case Else
+                Return (NpcStateResolver.LeveledLeafPin.DelEstado(Nothing), AtuendoEnPantallaDelGesto(raiz, host, esAzar:=False), False)
+        End Select
+    End Function
+
+    ''' <summary>The resolution of a load (inside its Task.Run): the NPC by the resolver with the anchor <see cref="AnclaDeLaCarga"/> decided, and
+    ''' its outfit by the one sede (<see cref="AtuendoDelGesto"/>, with the outfit that load keeps). The section-2 gesture's context only for a
+    ''' draw: an anchored NPC keeps the context of its anchor (hl-10), and the gesture's notices go with it.</summary>
+    Private Function ResolverLaCarga(npc As NPC_Data, host As NpcRenderHost,
+                                     carga As (Pin As NpcStateResolver.LeveledLeafPin, Atuendo As AtuendoEnPantalla, Anclada As Boolean),
+                                     gesto As NpcStateResolver.GestoDeLista) _
+            As (Estado As NPCVisualState, Atuendo As (Entradas As List(Of OutfitComboEntry), Reconstruidas As Boolean, Indice As Integer))
+        Dim st = _stateResolver.ResolveNPCBaseState(npc, host, carga.Pin, If(carga.Anclada, Nothing, gesto))
+        If carga.Anclada AndAlso gesto IsNot Nothing AndAlso st IsNot Nothing Then
+            For Each av In gesto.Avisos
+                If Not st.Avisos.Contains(av) Then st.Avisos.Add(av)
+            Next
+        End If
+        Return (st, AtuendoDelGesto(st, carga.Atuendo))
+    End Function
+
     ''' <summary>pre-S7 paso 6 §3t: the outfit <paramref name="host"/> (or, as <see cref="EstadoMostrado"/> falls back, the main view) has
     ''' on screen for <paramref name="rootNpcFormID"/> - read on the UI thread, a copy of its entries; Nothing when no host shows that NPC
     ''' or its entries are another NPC's (CurrentBaseState and the entries are installed together, before the render publishes
@@ -9039,6 +9163,13 @@ Public Class MainForm
     Private Sub PublicarEstadoMostrado(host As NpcRenderHost, state As NPCVisualState)
         Dim anterior = host.LastRenderedState
         host.LastRenderedState = state
+        ' «Hornear lo que se veia al editar» 2.3.1: what ANY host publishes of an NPC with a pending edit is its anchor (R4, «La ultima que vi»)
+#If DEBUG Then
+        ' mutant ancla-no-sigue-la-vista (EstadoAbGate --variant-guardar R4): the publication does not move the anchor
+        If Not NpcGateMutant.Activo("ancla-no-sigue-la-vista") Then AnotarVista(state, host)
+#Else
+        AnotarVista(state, host)
+#End If
         If host IsNot _renderHost Then Return
         If _filterIndex IsNot Nothing Then
             If anterior IsNot Nothing Then _filterIndex.InvalidarRaiz(anterior.RootNpcFormID)
@@ -9375,6 +9506,67 @@ Public Class MainForm
         If _renderHost Is Nothing Then _renderHost = New NpcRenderHost(Nothing)
         PublicarEstadoMostrado(_renderHost, state)
     End Sub
+#End If
+
+#If DEBUG Then
+    ''' <summary>Costura de arnes («hornear lo que se veia al editar», EstadoAbGate --variant-guardar): the mark the editor doors put after an
+    ''' edit (<see cref="MarkNpcDirty"/> with the main view, MainForm.vb Load LooksMenu / Paste Look / Edit Outfit ...).</summary>
+    Friend Sub MarcarPendienteParaArnes(fid As UInteger)
+        EsperarLaCargaParaArnes()
+        If _renderHost Is Nothing Then _renderHost = New NpcRenderHost(Nothing)
+        MarkNpcDirty(fid, _renderHost)
+    End Sub
+
+    ''' <summary>Costura de arnes: whether <paramref name="fid"/> has an anchor (2.2).</summary>
+    Friend Function TieneAnclaParaArnes(fid As UInteger) As Boolean
+        Return AnclaDe(fid) IsNot Nothing
+    End Function
+
+    ''' <summary>Costura de arnes (hl-07): the NPC has a row in the .bssliders sidecar (what the Save leaves for it), so the Reset keeps it pending.</summary>
+    Friend Sub MarcarConSidecarParaArnes(fid As UInteger)
+        _sidecarBackedNpcs.Add(fid)
+    End Sub
+
+    ''' <summary>Costura de arnes (2.6): ONE load of <paramref name="npc"/> on the main view as the load of <paramref name="carga"/> makes it - the
+    ''' same <see cref="AnclaDeLaCarga"/> and <see cref="ResolverLaCarga"/> -, its state and outfit installed (CurrentBaseState, the entries,
+    ''' the combo) and published by the production seat (<see cref="PublicarEstadoMostrado"/>); only the drawing is missing (no preview).</summary>
+    Friend Function CargaParaArnes(npc As NPC_Data, carga As TipoDeCarga, Optional pinElegido As NpcStateResolver.LeveledLeafPin = Nothing,
+                                   Optional gesto As NpcStateResolver.GestoDeLista = Nothing) As (Estado As NPCVisualState, Anclada As Boolean)
+        EsperarLaCargaParaArnes()
+        If _renderHost Is Nothing Then _renderHost = New NpcRenderHost(Nothing)
+        Dim a = AnclaDeLaCarga(npc.FormID, _renderHost, carga, pinElegido)
+        Dim r = ResolverLaCarga(npc, _renderHost, a, gesto)
+        If r.Estado Is Nothing Then Return (Nothing, a.Anclada)
+        _renderHost.CurrentBaseState = r.Estado
+        _currentOutfitEntries = r.Atuendo.Entradas
+        If r.Atuendo.Reconstruidas Then OlvidarRespaldoDeRealizacion()
+        PopulateOutfitCombo(r.Atuendo.Indice)
+        PublicarEstadoMostrado(_renderHost, r.Estado)
+        Return (r.Estado, a.Anclada)
+    End Function
+
+    ''' <summary>Costura de arnes (hli-02): the entry <paramref name="indice"/> chosen in the main view's outfit combo, and the repaint's publication (the
+    ''' render of ComboBoxOutfit_SelectedIndexChanged publishes the same state with the new entry).</summary>
+    Friend Sub ElegirEntradaDeAtuendoParaArnes(indice As Integer)
+        If _renderHost?.LastRenderedState Is Nothing Then Return
+        _suppressOutfitComboEvent = True
+        ComboBoxOutfit.SelectedIndex = indice
+        _suppressOutfitComboEvent = False
+        PublicarEstadoMostrado(_renderHost, _renderHost.LastRenderedState)
+    End Sub
+
+    ''' <summary>Costura de arnes (hli-02): an editor's host (Edit Face / Edit Body / the outfit picker are born like this: a host of their own, with its
+    ''' entries and no combo) publishes <paramref name="state"/> by the production seat.</summary>
+    Friend Sub PublicarEnUnEditorParaArnes(state As NPCVisualState, entradas As List(Of OutfitComboEntry))
+        Dim h As New NpcRenderHost(Nothing) With {.CurrentBaseState = state, .OutfitEntries = entradas}
+        PublicarEstadoMostrado(h, state)
+    End Sub
+
+    ''' <summary>Costura de arnes: the outfit the main view shows of <paramref name="raiz"/> (<see cref="AtuendoMostrado"/>), or Nothing.</summary>
+    Friend Function AtuendoEnPantallaParaArnes(raiz As UInteger) As AtuendoEnPantalla
+        If _renderHost Is Nothing Then Return Nothing
+        Return AtuendoMostrado(raiz, _renderHost)
+    End Function
 #End If
 
 #If DEBUG Then
@@ -9719,16 +9911,98 @@ Public Class MainForm
     ''' <see cref="TreeViewNPCs_FilaClickeada"/>, consumed by the Mark/Reset menu handlers.</summary>
     Private _contextMenuNpcFormID As UInteger
 
-    ''' <summary>Flag an NPC as having unsaved changes (bold in the tree). Idempotent.</summary>
-    Private Sub MarkNpcDirty(npcFormID As UInteger)
-        If npcFormID = 0UI Then Return
-        If _dirtyNpcs.Add(npcFormID) Then RefreshTreeAfterDirtyChange()
+    ''' <summary>Flag an NPC as having unsaved changes (bold in the tree) and anchor what <paramref name="host"/> (or the main view)
+    ''' shows of it (<see cref="MarcarPendiente"/>). Idempotent. The tree is refreshed only when the NPC entered now, as always.</summary>
+    Private Sub MarkNpcDirty(npcFormID As UInteger, host As NpcRenderHost)
+        If MarcarPendiente(npcFormID, host) Then RefreshTreeAfterDirtyChange()
     End Sub
 
-    ''' <summary>Clear an NPC's dirty flag (no longer bold). Idempotent.</summary>
+    ''' <summary>Clear an NPC's dirty flag (no longer bold) and its anchor (<see cref="QuitarMarcaDePendiente"/>). Idempotent.</summary>
     Private Sub ClearNpcDirty(npcFormID As UInteger)
-        If _dirtyNpcs.Remove(npcFormID) Then RefreshTreeAfterDirtyChange()
+        If QuitarMarcaDePendiente(npcFormID) Then RefreshTreeAfterDirtyChange()
     End Sub
+
+    ''' <summary>«Hornear lo que se veia al editar» (RE-Tooling docs\pre_s7_s7\propuesta_edicion_variante.md 2.3, hl-06): THE ONE ENTRANCE
+    ''' to the mark of a pending edit. Adds the NPC to <see cref="_dirtyNpcs"/> and, with a <paramref name="host"/>, anchors what that host
+    ''' (or, as <see cref="HostQueMuestra"/> falls back, the main view) shows of it (<see cref="AnotarVista"/>); no host shows it = the
+    ''' anchor it had stays (the last that was seen of it). True if the NPC entered now. It does NOT refresh the tree: each caller keeps
+    ''' its refresh (one by one, once after a loop, or the Reset's repopulation).</summary>
+    Private Function MarcarPendiente(npcFormID As UInteger, host As NpcRenderHost) As Boolean
+        If npcFormID = 0UI Then Return False
+        Dim nuevo = _dirtyNpcs.Add(npcFormID)
+        If host IsNot Nothing Then
+            Dim h = HostQueMuestra(npcFormID, host)
+            If h IsNot Nothing Then AnotarVista(h.LastRenderedState, h)
+        End If
+        Return nuevo
+    End Function
+
+    ''' <summary>2.2: THE ONE EXIT of the mark - the mark and the anchor go together (the Save, the Reset of an NPC without a sidecar row,
+    ''' a record dropped by the Save), so an anchor never lives without the mark. True if the NPC was marked.</summary>
+    Private Function QuitarMarcaDePendiente(npcFormID As UInteger) As Boolean
+        Dim estaba = _dirtyNpcs.Remove(npcFormID)
+#If DEBUG Then
+        ' mutant elecciones-no-se-descartan (EstadoAbGate --variant-guardar [descartes]): the anchor survives the exit of the mark
+        If NpcGateMutant.Activo("elecciones-no-se-descartan") Then Return estaba
+#End If
+        SyncLock _vistasAlEditar
+            _vistasAlEditar.Remove(npcFormID)
+        End SyncLock
+        Return estaba
+    End Function
+
+    ''' <summary>hl-07: the anchor only - the Reset of an NPC with a sidecar row keeps it pending (the next Save prunes the disk) but its
+    ''' edit was reverted, so the view that was anchored is no longer its; the next anchor is the first publication of it after this.</summary>
+    Private Sub QuitarAncla(npcFormID As UInteger)
+#If DEBUG Then
+        ' mutant reset-sidecar-conserva-ancla (EstadoAbGate --variant-guardar [reset-sidecar]): the Reset keeps the reverted anchor
+        If NpcGateMutant.Activo("reset-sidecar-conserva-ancla") Then Return
+#End If
+        SyncLock _vistasAlEditar
+            _vistasAlEditar.Remove(npcFormID)
+        End SyncLock
+    End Sub
+
+    ''' <summary>«Hornear lo que se veia al editar» 2.2: the view last seen of each NPC with a pending edit (root -> <see cref="VistaDeRaiz"/>).
+    ''' Written by <see cref="AnotarVista"/> (the publication of a state and the mark), removed with the mark (<see cref="QuitarMarcaDePendiente"/>)
+    ''' or alone (<see cref="QuitarAncla"/>); read by <see cref="VistaPara"/>, <see cref="AnclaDeLaCarga"/> and copied by
+    ''' <see cref="LecturaDeHorneado"/>. Every access under its lock: a reader may run off the UI thread (a walker of the leaf policy).</summary>
+    Private ReadOnly _vistasAlEditar As New Dictionary(Of UInteger, VistaDeRaiz)
+
+    ''' <summary>2.3: THE ONE WRITER of the anchor. <paramref name="estado"/> of an NPC with a pending edit becomes its anchor (decision R4 of the
+    ''' user, 20-dic, «La ultima que vi»), with the outfit <paramref name="host"/> shows of it (<see cref="AtuendoMostrado"/>, hl-09).</summary>
+    Private Sub AnotarVista(estado As NPCVisualState, host As NpcRenderHost)
+        If estado Is Nothing OrElse Not _dirtyNpcs.Contains(estado.RootNpcFormID) Then Return
+        Dim v = VistaDeRaiz.DelEstado(estado, RopaParaElAncla(estado.RootNpcFormID, host))
+        SyncLock _vistasAlEditar
+            _vistasAlEditar(estado.RootNpcFormID) = v
+        End SyncLock
+    End Sub
+
+    ''' <summary>hli-02: the outfit the anchor keeps. The main view's is the one the user chose (its entries and the entry selected in the combo,
+    ''' <see cref="AtuendoMostrado"/>); an editor's host (Edit Face, Edit Body, the outfit picker) holds its own entries, without the combo's entry and,
+    ''' in the picker, the candidate outfit being previewed - so a publication of an editor keeps the outfit the anchor had, or the main view's when it
+    ''' shows that NPC, and never puts the editor's (a Cancel leaves no repaint of the main view that would set it back).</summary>
+    Private Function RopaParaElAncla(raiz As UInteger, host As NpcRenderHost) As AtuendoEnPantalla
+        If host Is Nothing OrElse host Is _renderHost Then Return AtuendoMostrado(raiz, host)
+#If DEBUG Then
+        ' mutant editor-pone-su-ropa (EstadoAbGate --variant-guardar [editor-cancela]): the editor's entries go into the anchor (the defect of hli-02)
+        If NpcGateMutant.Activo("editor-pone-su-ropa") Then Return AtuendoMostrado(raiz, host)
+#End If
+        Dim anterior = AnclaDe(raiz)
+        If anterior IsNot Nothing Then Return anterior.Atuendo
+        If _renderHost Is Nothing Then Return Nothing
+        Return AtuendoMostrado(raiz, _renderHost)
+    End Function
+
+    ''' <summary>The anchor of <paramref name="raiz"/>, or Nothing.</summary>
+    Private Function AnclaDe(raiz As UInteger) As VistaDeRaiz
+        Dim v As VistaDeRaiz = Nothing
+        SyncLock _vistasAlEditar
+            _vistasAlEditar.TryGetValue(raiz, v)
+        End SyncLock
+        Return v
+    End Function
 
     ''' <summary>Reflect a dirty-set change in the tree. When "Only changed" is active the dirty set
     ''' defines tree membership, so the tree is rebuilt; otherwise a cheap repaint updates the bold
@@ -9858,7 +10132,7 @@ Public Class MainForm
                 Logger.LogLazy(Function() $"[DESPRENDER] re-render tras desprender fallo: {ex.GetType().Name}: {ex.Message}")
             End Try
         End If
-        MarkNpcDirty(npcFormID)
+        MarkNpcDirty(npcFormID, _renderHost)
 
         ' ⛔ ACÁ VIVÍAN DOS BUCLES CON EL CUERPO VACÍO: uno recorría HeadPartFormIDs resolviendo el HDPT y
         ' calculando un `typeLabel` que no usaba, y el otro recorría UnresolvedHeadParts sin hacer nada.
@@ -10009,7 +10283,7 @@ Public Class MainForm
                 Logger.LogLazy(Function() $"[DESPRENDER] re-render tras desprender fallo: {ex.GetType().Name}: {ex.Message}")
             End Try
         End If
-        MarkNpcDirty(npcFormID)
+        MarkNpcDirty(npcFormID, _renderHost)
     End Function
 
     ''' <summary>Live-preview handler invoked by <see cref="LooksmenuLoad_Form.PreviewRequested"/>
@@ -10134,20 +10408,16 @@ Public Class MainForm
         ' each slot (HojasPorRanura) - so a gesture that is not a draw keeps what is on screen (plan «6a»: «los gestos que no son de azar
         ' arman el ancla desde el estado publicado»)
         ' (§3l: and the combination's context and the legendary, by the one function that builds an anchor from a state)
-        Dim mostrado = EstadoMostrado(npc.FormID, host)
-        Dim pin As NpcStateResolver.LeveledLeafPin
-        If pinElegido IsNot Nothing Then
-            pin = pinElegido
-        Else
-            pin = NpcStateResolver.LeveledLeafPin.DelEstado(mostrado)
-        End If
         ' §3t (user decision of 10-dic, pre_s7\decisiones_usuario.md:148, «Conservar el atuendo»): and the outfit on screen, kept while the
-        ' NPC's outfit is the same (AtuendoDelGesto); before it this path drew the outfit again (BuildOutfitComboEntries), in S6 too
-        Dim atuendoEnPantalla = AtuendoEnPantallaDelGesto(npc.FormID, host, esAzar:=False)
+        ' NPC's outfit is the same (AtuendoDelGesto); before it this path drew the outfit again (BuildOutfitComboEntries), in S6 too.
+        ' «Hornear lo que se veia al editar» 2.6.1: the choice in the bar, else the state on screen, else the anchor of a pending NPC (R5),
+        ' decided by the one function of the three loads (AnclaDeLaCarga)
+        Dim carga = AnclaDeLaCarga(npc.FormID, host, TipoDeCarga.DesdeExistente, pinElegido)
         Dim atuendo As (Entradas As List(Of OutfitComboEntry), Reconstruidas As Boolean, Indice As Integer) = Nothing
         Await Task.Run(Sub()
-                           baseState = _stateResolver.ResolveNPCBaseState(npc, host, pin)
-                           atuendo = AtuendoDelGesto(baseState, atuendoEnPantalla)
+                           Dim r = ResolverLaCarga(npc, host, carga, Nothing)
+                           baseState = r.Estado
+                           atuendo = r.Atuendo
                        End Sub)
         If requestVersion <> _previewRequestVersion Then Return
 
@@ -10335,9 +10605,34 @@ Public Class MainForm
     ''' (<see cref="NpcStateResolver.LeveledLeafPin.DelEstado"/>); Nothing for an NPC that is not on screen (the policy without a screen,
     ''' LecturaDeCadena.Resuelta).</summary>
     Friend Function EleccionesDeLaVistaPara(raizPedida As UInteger) As NpcStateResolver.LeveledLeafPin
-        Dim st = EstadoMostrado(raizPedida, _renderHost)
-        If st Is Nothing Then Return Nothing
-        Dim pin = NpcStateResolver.LeveledLeafPin.DelEstado(st)
+        ' «Hornear lo que se veia al editar» 2.4: the one reading order (VistaPara) - the anchor of a pending NPC, else the screen
+        Dim v = VistaPara(raizPedida)
+        If v.Anclada IsNot Nothing Then Return PinDeLaVista(v.Anclada.Pin)
+        If v.Mostrado Is Nothing Then Return Nothing
+        Return PinDeLaVista(NpcStateResolver.LeveledLeafPin.DelEstado(v.Mostrado))
+    End Function
+
+    ''' <summary>«Hornear lo que se veia al editar» (propuesta_edicion_variante.md 2.4): THE ONE READING ORDER of the view of a root. A pending
+    ''' NPC with an anchor: the anchor (with the NPC on screen it IS the screen: the last publication wrote it, 2.3.1); else the state on
+    ''' screen of that root (<see cref="EstadoMostrado"/>); else nothing (the policy without a screen). <see cref="EleccionesDeLaVistaPara"/>,
+    ''' <see cref="ResolveLvlnPick_Friend"/> and <see cref="LecturaDeHorneado"/> read it.</summary>
+    Private Function VistaPara(raiz As UInteger) As (Anclada As VistaDeRaiz, Mostrado As NPCVisualState)
+#If DEBUG Then
+        ' mutant variant-guarda-la-raiz (EstadoAbGate --variant-guardar R1/R2): the save takes the list's own leaf - no anchor, no screen
+        If NpcGateMutant.Activo("variant-guarda-la-raiz") Then Return (Nothing, Nothing)
+#End If
+        Dim v = AnclaDe(raiz)
+        If v IsNot Nothing Then Return (v, Nothing)
+        Dim st = EstadoMostrado(raiz, _renderHost)
+#If DEBUG Then
+        ' mutant guarda-con-la-vista-de-B (EstadoAbGate --variant-guardar, R1): the view of whoever is on screen, whatever the root
+        If NpcGateMutant.Activo("guarda-con-la-vista-de-B") AndAlso st Is Nothing Then st = _renderHost?.LastRenderedState
+#End If
+        Return (Nothing, st)
+    End Function
+
+    ''' <summary>The elections a view gives to a reading (the pin of <see cref="VistaPara"/> or of the bake's copy).</summary>
+    Private Shared Function PinDeLaVista(pin As NpcStateResolver.LeveledLeafPin) As NpcStateResolver.LeveledLeafPin
 #If DEBUG Then
         ' mutant bake-sin-legendaria (6d, [render-igual-bake]): the bake's reading loses the anchored legendary (LecturaDeHorneado without
         ' the legendary of the published state)
@@ -10350,6 +10645,37 @@ Public Class MainForm
         End If
 #End If
         Return pin
+    End Function
+
+    ''' <summary>«Hornear lo que se veia al editar» 2.4: THE leaf a view gives to a list asked by a slot - the leaf of THAT slot and, if that slot
+    ''' did not draw the list, the one of the resolution's map (NpcStateResolver.HojaDeLaResolucion, the seat the render walks with); a list the
+    ''' view did not touch, or no view (<paramref name="hojasPorRanura"/> Nothing), the policy without a screen. Shared by
+    ''' <see cref="ResolveLvlnPick_Friend"/> and the bake's frozen reading (<see cref="LecturaDeHorneado"/>).</summary>
+    Private Shared Function HojaDeLaVista(hojasPorRanura As IReadOnlyDictionary(Of Integer, (Lista As UInteger, Hoja As UInteger)),
+                                          hojasPorLista As IReadOnlyDictionary(Of UInteger, UInteger),
+                                          ranura As NPC_TemplateCategory, lvlnFormID As UInteger, pm As PluginManager) As UInteger
+        If lvlnFormID = 0UI Then Return 0UI
+        If hojasPorRanura Is Nothing Then Return NpcTemplateHelpers.HojaSinPantalla(pm)(ranura, lvlnFormID)
+        Dim ranuraLeida = ranura
+#If DEBUG Then
+        ' mutant hoja-sin-ranura (6d, [ranura-igual-bake]): the seat gives the leaf of Traits for every slot (the signature of before 6d)
+        If NpcGateMutant.Activo("hoja-sin-ranura") Then ranuraLeida = NPC_TemplateCategory.Traits
+        ' mutant variant-guarda-otra-ranura (EstadoAbGate --variant-guardar R0): with «Calc For Each», every slot takes the first slot's leaf
+        If NpcGateMutant.Activo("variant-guarda-otra-ranura") AndAlso hojasPorRanura.Count > 0 Then ranuraLeida = CType(hojasPorRanura.Keys.Min(), NPC_TemplateCategory)
+#End If
+        Dim mapa = hojasPorLista
+#If DEBUG Then
+        ' mutant pick-sin-mapa (§3r, EstadoAbGate --g18 R7-2): the app does not read the resolution's map (a list asked deeper in a leaf's
+        ' chain falls to the policy without a screen)
+        If NpcGateMutant.Activo("pick-sin-mapa") Then mapa = Nothing
+#End If
+        Dim hoja As UInteger
+        If NpcStateResolver.HojaDeLaResolucion(hojasPorRanura, mapa, ranuraLeida, lvlnFormID, hoja) <> NpcStateResolver.OrigenDeLaHoja.Ninguno Then
+            Return hoja
+        End If
+        ' Una lista que la vista no toco (ni una ranura de la raiz ni las cadenas de Traits e Inventory que dibujo): no hay eleccion de
+        ' vista para ella, la politica sin pantalla, UN solo lugar (propuesta §2.10.4, rv-82).
+        Return NpcTemplateHelpers.HojaSinPantalla(pm)(ranura, lvlnFormID)
     End Function
 
 #If DEBUG Then
@@ -10379,6 +10705,42 @@ Public Class MainForm
 #End If
         Next
         Dim pm = _pluginManager
+        ' «Hornear lo que se veia al editar» 2.5 (hl-03): the VIEWS copied now, as the records above - every anchor of a pending NPC and the
+        ' root on screen, by the one reading order (VistaPara) -, and the bake reads ONLY this copy: nothing of the window is read from the
+        ' bake's thread (before, HojaPara -> ResolveLvlnPick_Friend read _renderHost.LastRenderedState from Task.Run / Parallel.ForEach). A
+        ' VistaDeRaiz is immutable: the copy is of references.
+        Dim vistas As New Dictionary(Of UInteger, VistaDeRaiz)
+        Dim raices As New List(Of UInteger)
+        SyncLock _vistasAlEditar
+            raices.AddRange(_vistasAlEditar.Keys)
+        End SyncLock
+        Dim enPantalla = _renderHost?.LastRenderedState
+        If enPantalla IsNot Nothing Then raices.Add(enPantalla.RootNpcFormID)
+        For Each r In raices.Distinct()
+            Dim v = VistaPara(r)
+            If v.Anclada IsNot Nothing Then
+                vistas(r) = v.Anclada
+            ElseIf v.Mostrado IsNot Nothing Then
+                vistas(r) = VistaDeRaiz.DelEstado(v.Mostrado, Nothing)
+            End If
+        Next
+        Dim otraRaiz As VistaDeRaiz = Nothing
+#If DEBUG Then
+        ' mutant guarda-con-la-vista-de-B (R1): another root takes the view of whoever is on screen
+        If NpcGateMutant.Activo("guarda-con-la-vista-de-B") AndAlso enPantalla IsNot Nothing Then otraRaiz = VistaDeRaiz.DelEstado(enPantalla, Nothing)
+#End If
+        Dim vistaDe = Function(r As UInteger) As VistaDeRaiz
+                          Dim v As VistaDeRaiz = Nothing
+#If DEBUG Then
+                          ' mutant horneado-lee-en-vivo (EstadoAbGate --variant-guardar [copia-congelada]): the bake reads the views live
+                          If NpcGateMutant.Activo("horneado-lee-en-vivo") Then
+                              Dim vivo = VistaPara(r)
+                              Return If(vivo.Anclada, If(vivo.Mostrado Is Nothing, Nothing, VistaDeRaiz.DelEstado(vivo.Mostrado, Nothing)))
+                          End If
+#End If
+                          If vistas.TryGetValue(r, v) Then Return v
+                          Return otraRaiz
+                      End Function
         Return New LecturaDeCadena With {
             .PluginManager = pm,
             .Leer = Function(f As UInteger) As NPC_Data
@@ -10386,8 +10748,16 @@ Public Class MainForm
                         If congeladas.TryGetValue(f, c) Then Return c
                         Return NpcRecordOverlay.GetParsedNpc(f, pm)
                     End Function,
-            .HojaPara = AddressOf HojaDeListaPara,
-            .EleccionesPara = AddressOf EleccionesDeLaVistaPara}
+            .HojaPara = Function(raiz As UInteger) As Func(Of NPC_TemplateCategory, UInteger, UInteger)
+                            Return Function(ranura As NPC_TemplateCategory, lista As UInteger) As UInteger
+                                       Dim v = vistaDe(raiz)
+                                       Return HojaDeLaVista(v?.Pin.HojasPorRanura, v?.HojasPorLista, ranura, lista, pm)
+                                   End Function
+                        End Function,
+            .EleccionesPara = Function(raiz As UInteger) As NpcStateResolver.LeveledLeafPin
+                                  Dim v = vistaDe(raiz)
+                                  Return If(v Is Nothing, Nothing, PinDeLaVista(v.Pin))
+                              End Function}
     End Function
 
 #If DEBUG Then
@@ -10412,36 +10782,16 @@ Public Class MainForm
         If lvlnFormID = 0UI Then Return 0UI
 
         ' ⛔ El estado publicado de ESTA raiz (`EstadoMostrado` exige `RootNpcFormID = raiz`): un NPC que no es el de la pantalla no
-        ' tiene eleccion de vista y va por la politica sin pantalla (decision del 5-dic; propuesta §2.10.4, rv-82).
-        Dim raiz As UInteger = raizPedida
-        Dim st = EstadoMostrado(raiz, _renderHost)
-        If st Is Nothing Then Return NpcTemplateHelpers.HojaSinPantalla(_pluginManager)(ranura, lvlnFormID)
-
+        ' tiene eleccion de vista y va por la politica sin pantalla (decision del 5-dic; propuesta §2.10.4, rv-82). «Hornear lo que se veia
+        ' al editar» 2.4: salvo un NPC con edicion pendiente, que tiene la vista que se le anoto (VistaPara, el orden unico).
         ' pre-S7 paso 6d (rv6-09) y §3r (rev6-26): la hoja de LA RANURA (la que el estado publicado sorteo en el orden de las 13 ranuras,
         ' NpcStateResolver.SortearRanuras) y, si esa ranura no sorteo esta lista, la del MAPA de la resolucion publicada
         ' (NPCVisualState.HojasPorLista: la lista que sorteo otra ranura o la que se pidio mas adentro de la cadena de una hoja y se sorteo
-        ' una vez, 0x140309E4E). Es exactamente la hoja que la vista dibujo con esa lista, leida por LA MISMA sede que usa el render al
-        ' caminar (NpcStateResolver.HojaDeLaResolucion); una hoja 0 es una respuesta («sin actor»). Hasta §3r aca seguia una segunda ley
-        ' que buscaba, sobre los terminales publicados, la hoja que los reproducia (HojaQueReproduce, el terminal de Traits): se borro.
-        Dim ranuraLeida = ranura
-#If DEBUG Then
-        ' mutant hoja-sin-ranura (6d, [ranura-igual-bake]): the seat gives the leaf of Traits for every slot (the signature of before 6d)
-        If NpcGateMutant.Activo("hoja-sin-ranura") Then ranuraLeida = NPC_TemplateCategory.Traits
-#End If
-        Dim mapa As IReadOnlyDictionary(Of UInteger, UInteger) = st.HojasPorLista
-#If DEBUG Then
-        ' mutant pick-sin-mapa (§3r, EstadoAbGate --g18 R7-2): the app does not read the resolution's map (a list asked deeper in a leaf's
-        ' chain falls to the policy without a screen)
-        If NpcGateMutant.Activo("pick-sin-mapa") Then mapa = Nothing
-#End If
-        Dim hoja As UInteger
-        If NpcStateResolver.HojaDeLaResolucion(st.HojasPorRanura, mapa, ranuraLeida, lvlnFormID, hoja) <> NpcStateResolver.OrigenDeLaHoja.Ninguno Then
-            Return hoja
-        End If
-
-        ' Una lista que la vista no toco (ni una ranura de la raiz ni las cadenas de Traits e Inventory que dibujo): no hay eleccion de
-        ' vista para ella, la politica sin pantalla, UN solo lugar (propuesta §2.10.4, rv-82).
-        Return NpcTemplateHelpers.HojaSinPantalla(_pluginManager)(ranura, lvlnFormID)
+        ' una vez, 0x140309E4E), por LA MISMA sede que usa el render al caminar (HojaDeLaVista -> NpcStateResolver.HojaDeLaResolucion).
+        Dim v = VistaPara(raizPedida)
+        If v.Anclada IsNot Nothing Then Return HojaDeLaVista(v.Anclada.Pin.HojasPorRanura, v.Anclada.HojasPorLista, ranura, lvlnFormID, _pluginManager)
+        If v.Mostrado Is Nothing Then Return NpcTemplateHelpers.HojaSinPantalla(_pluginManager)(ranura, lvlnFormID)
+        Return HojaDeLaVista(v.Mostrado.HojasPorRanura, v.Mostrado.HojasPorLista, ranura, lvlnFormID, _pluginManager)
     End Function
 
     ''' <summary>Per-layer clone — delegates to the canonical helper.</summary>
@@ -11786,7 +12136,7 @@ Public Class MainForm
 #If DEBUG Then
             End If
 #End If
-            MarkNpcDirty(npcFormID)
+            MarkNpcDirty(npcFormID, _renderHost)
             Return Nothing
         Catch ex As Exception
             ' ⛔ UNA sede de deshacer: la foto, con los tintes por la sede del traslado.
@@ -12026,7 +12376,7 @@ Public Class MainForm
                     If dlg.AlturaPendienteMax.HasValue Then ovAltura.HeightMax = dlg.AlturaPendienteMax.Value
                     SetNpcRecordOverride(_renderHost.LastRenderedState.RootNpcFormID, ovAltura)
                 End If
-                MarkNpcDirty(_renderHost.LastRenderedState.RootNpcFormID)
+                MarkNpcDirty(_renderHost.LastRenderedState.RootNpcFormID, _renderHost)
                 Try
                     Await RenderInHostAsync(_renderHost, _renderHost.LastRenderedState.RootNpcFormID)
                 Catch ex As Exception
@@ -12115,7 +12465,7 @@ Public Class MainForm
             Try
                 Dim requestVersion = Interlocked.Increment(_previewRequestVersion)
                 Await LoadNPCOnDemandAsyncFromExisting(npc, requestVersion)
-                If outfitChanged Then MarkNpcDirty(npcFormID)
+                If outfitChanged Then MarkNpcDirty(npcFormID, _renderHost)
             Catch ex As Exception
                 ' ⛔⛔ El rollback COMPLETO: si la puerta desprendio, `deshacer` repone record, bit, override y
                 ' overlay juntos. Reponer solo el overlay dejaba al NPC desprendido y sin su atuendo.
@@ -12278,7 +12628,7 @@ Public Class MainForm
                 If falloEditor IsNot Nothing Then
                     MessageBox.Show(Me, falloEditor, "Changes not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 End If
-                MarkNpcDirty(_renderHost.LastRenderedState.RootNpcFormID)
+                MarkNpcDirty(_renderHost.LastRenderedState.RootNpcFormID, _renderHost)
                 Try
                     Await RenderInHostAsync(_renderHost, _renderHost.LastRenderedState.RootNpcFormID)
                 Catch ex As Exception
@@ -12573,7 +12923,7 @@ Public Class MainForm
         Try
             Dim requestVersion = Interlocked.Increment(_previewRequestVersion)
             Await LoadNPCOnDemandAsyncFromExisting(npc, requestVersion)
-            MarkNpcDirty(npcFormID)
+            MarkNpcDirty(npcFormID, _renderHost)
         Catch ex As Exception
             ' ⛔ El rollback tiene que deshacer TODO, no solo el overlay. Este `Catch` declara que quiere dejar
             ' al NPC como estaba, y desde que existe la puerta «como estaba» incluye NO estar desprendido:
@@ -13095,6 +13445,20 @@ Public Class MainForm
         EsperarLaCargaParaArnes()   ' F1-H7 (rv-39): the load's task first
         Return NuevoContextoDeGuardado()
     End Function
+
+    ''' <summary>Costura de arnes (EstadoAbGate --variant-guardar): la entrada de guardado de un NPC tal como la arma el dialogo
+    ''' (<see cref="TryBuildNpcSaveInput"/>).</summary>
+    Friend Function NpcSaveInputParaArnes(npcFormID As UInteger) As NpcOverrideSaver.NpcSaveInput
+        Return TryBuildNpcSaveInput(npcFormID)
+    End Function
+
+    ''' <summary>Costura de arnes (EstadoAbGate --variant-guardar): la sede de head parts con la que hornea la app (la que RunChargenBake
+    ''' le pasa a FaceGenBuilder.BuildCharGen).</summary>
+    Friend ReadOnly Property ResHeadPartsParaArnes As ResolucionDeHeadParts
+        Get
+            Return _resHeadParts
+        End Get
+    End Property
 #End If
 
     ''' <summary>Loose FaceGen bake files the app could have written for <paramref name="npcFormID"/>, under
@@ -13205,7 +13569,7 @@ Public Class MainForm
         Dim removedAny As Boolean = False
         For Each fid In droppedFromTarget
             RevertAppOverrideInMemory(fid)   ' PluginManager: drop NEW / revert OVERRIDE + targeted parse-cache invalidate
-            _dirtyNpcs.Remove(fid)
+            QuitarMarcaDePendiente(fid)
             _npcRecordOverrides.Remove(fid)
             ' Drop the LooksMenu overlay too. The saver's Phase 3b already PRUNED this NPC from the .bssliders
             ' sidecar + BodyGen .ini on disk (via _recordsToRemove), but the overlay is the in-memory SOURCE the

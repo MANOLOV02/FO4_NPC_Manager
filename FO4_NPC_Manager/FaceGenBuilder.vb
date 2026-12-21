@@ -2246,6 +2246,14 @@ Public Module FaceGenBuilder
     ''' pieza al equipar, así que el caller NO aplica oclusión de pelo/barba y prefiere under-hide. Ojo: una
     ''' ARMO determinista SÍ aporta sus slots aunque OTROS items sean LVLI.</para>
     ''' <para>Sin RNG: sólo mira los items DIRECTOS del outfit, no samplea ni expande listas.</para></summary>
+#If DEBUG Then
+    ''' <summary>Costura de arnes (EstadoAbGate --variant-guardar, hl-01): los slots de cabeza del atuendo con los que el horneado decide que pelo,
+    ''' barba y boca tapa (<see cref="ResolveOutfitHeadwearSlots"/>, la misma llamada que BuildCharGen).</summary>
+    Friend Function SlotsDeCabezaDelAtuendoParaArnes(npcData As NPC_Data, pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
+        Return ResolveOutfitHeadwearSlots(npcData, pluginManager)
+    End Function
+#End If
+
     Private Function ResolveOutfitHeadwearSlots(npcData As NPC_Data,
                                                 pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
         Dim slots As UInteger = 0UI

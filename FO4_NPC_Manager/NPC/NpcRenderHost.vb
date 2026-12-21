@@ -835,7 +835,12 @@ Friend Class NpcRenderHost
             Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
             ensamblaje = ActorAssembly.Worn(If(entrada < 0, ActorAssembly.EntryNeverWalked, entrada))
         End If
+#If DEBUG Then
+        ' mutant puesto-en-actor-sin-escribir (rn-02, CierreEnLoteNpcGate --mode assembly [assembly-put-on]): the NIF is not told it is on an actor
+        If shape.NifContent IsNot Nothing AndAlso Not NpcGateMutant.Activo("puesto-en-actor-sin-escribir") Then shape.NifContent.PutOnAnActor = ensamblaje <> ActorAssembly.Loose
+#Else
         If shape.NifContent IsNot Nothing Then shape.NifContent.PutOnAnActor = ensamblaje <> ActorAssembly.Loose      ' the same fact, for the laws that read only the NIF
+#End If
         If shape.ActorAssembly = ensamblaje Then Return False
         shape.ActorAssembly = ensamblaje
         Return True
