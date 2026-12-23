@@ -774,16 +774,18 @@ Public Module PresetCategoryFilter
     ''' marca puesta con la lista vacia, y por VALOR eso es igual a un preset en blanco: sin esta regla,
     ''' borrar todas las partes de cabeza de un heredero no desprendia, no avisaba, y al guardar la edicion
     ''' se perdia en silencio.</para></summary>
+    ''' <param name="canalesQueNoCuentan">Canales irrelevantes para la pregunta del llamador, con su cita (ver <see cref="DeclaraLaCategoria"/>).</param>
     ''' <returns>El nombre del primer canal que difiere, o Nothing si no hay autoria distinta.</returns>
     Friend Function AutoreaDistintoDeLaBase(autoria As LooksmenuLoader.LooksmenuPreset,
                                             cat As PresetCategory,
                                             baseRecord As NPC_Data,
-                                            isSse As Boolean) As String
+                                            isSse As Boolean,
+                                            Optional canalesQueNoCuentan As String() = Nothing) As String
         If autoria Is Nothing OrElse baseRecord Is Nothing Then Return Nothing
-        If Not DeclaraLaCategoria(autoria, cat, isSse) Then Return Nothing
+        If Not DeclaraLaCategoria(autoria, cat, isSse, canalesQueNoCuentan:=canalesQueNoCuentan) Then Return Nothing
         Dim deLaBase As New LooksmenuLoader.LooksmenuPreset()
         Revert(deLaBase, cat, baseRecord, Nothing, isSse)
-        Return PrimerCanalDistinto(deLaBase, autoria, cat, isSse, soloHeredables:=True)
+        Return PrimerCanalDistinto(deLaBase, autoria, cat, isSse, soloHeredables:=True, canalesQueNoCuentan:=canalesQueNoCuentan)
     End Function
 
     ' ⛔⛔ ACA VIVIA `AutoriaTocaElTono`, con su lista de exclusion y el control de esa lista.

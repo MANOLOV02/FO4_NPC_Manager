@@ -7783,7 +7783,8 @@ Public Class MainForm
         Dim fuente = _ctx.GetParsedNpc(If(state.InventorySourceFormID <> 0UI, state.InventorySourceFormID, state.RootNpcFormID))
         Dim antes = fuente?.Record?.Items IsNot Nothing AndAlso fuente.Record.Items.Any(Function(it) _pluginManager.GetRecord(it.Item)?.Header.Signature = "LVLI")
         Dim marco = LeyDeServoarmadura.ElegirMarco(marcos, defecto, LeyDeServoarmadura.Puestas(atuendo), directos, obj.KeywordDeMarco)
-        Dim puestas = LeyDeServoarmadura.Puestas(LeyDeServoarmadura.Secuencia(atuendo, pl, marco, antes, obj.KeywordDeArmadura))
+        Dim marcoDeLaEntrada = LeyDeServoarmadura.MarcoDeLaEntrada(marcos, defecto, directos, obj.KeywordDeMarco)
+        Dim puestas = LeyDeServoarmadura.Puestas(LeyDeServoarmadura.Secuencia(atuendo, pl, marcoDeLaEntrada, marco, antes, obj.KeywordDeArmadura, obj.KeywordDeMarco))
         Dim caminos As New Dictionary(Of UInteger, CaminoDeLvli)(prendas.Caminos)
         For Each kv In CaminosDe(placas.Picks)
             If Not caminos.ContainsKey(kv.Key) Then caminos(kv.Key) = kv.Value
@@ -7828,6 +7829,9 @@ Public Class MainForm
         ' servoarmadura (§10.1, §11.1): the entry, the one seat - it reads the «Armor» box; outside the power armor nothing changes
         state.RazaQueSeVe = 0UI
         Dim mueble = MuebleQueSeVe(state, host)
+        ' svi-01: the entry's condition on what is worn when the inventory is built (LeyDeServoarmadura.EntraAlArmarElInventario): the view
+        ' builds the actor from its base record, so nothing is worn yet at that point
+        If mueble <> 0UI AndAlso Not LeyDeServoarmadura.EntraAlArmarElInventario(LeyDeServoarmadura.PuestoAlArmarElInventario, LeyDeServoarmadura.Objetos(_pluginManager).KeywordDeMarco) Then mueble = 0UI
         ' the outfit's ARMO before the power armor: the pieces the second dressing takes off are still the outfit (§3: «la ropa no se habia
         ' perdido»), so their elections stay (taking it off draws them as before)
         Dim delAtuendo As New List(Of UInteger)(prendas.Armos)
@@ -14422,13 +14426,84 @@ Public Class MainForm
         End Using
     End Sub
 
-    ''' <summary>Exporta la escena renderizada a un NIF multi-shape, cada shape visible ya con vértices en
-    ''' world-pose. Filtra por el mismo flag que los toggles del preview: lo que se ve es lo que se exporta.
-    ''' Usa <c>PerVertexSkinMatrix</c> directo (la matriz del render) y su traspuesta-inversa para normales.
-    ''' <para>NO usar el bake de <c>SkinningHelper</c>: produce coordenadas de rebind (dan world-pose al
-    ''' RE-skinearse), correcto para re-emitir con skinning intacto e INCORRECTO acá, que exporta sin skin.</para>
-    ''' <para>Tras clonar, resetear el T/R/S local a identidad y quitar el skin: si no, el parent-baking
-    ''' del camino unskinned vuelve a transformar vértices que ya son absolutos.</para></summary>
+    ''' <summary>Export Model's plan of the face texture paths (the repoint, FaceTextureRepointer) for the NPC the main preview shows: the baked textures of
+    ''' the NPC its face comes from, the last link of its traits chain (NpcStateFactory.FaceAppearanceSourceFormID, what the view drew) - the file the game
+    ''' reads: Fallout 4 walks [npc+0x270] to its last NPC_ for FaceCustomization (0x140655820, 0x140655835..87A) and FaceGeom (0x140658E60), Skyrim SE the
+    ''' chain of [npc+0x1F0] (0x1403C2E20). An NPC with «Use Traits» has no bake of its own. Nothing when the options do not repoint or that NPC has no
+    ''' originating plugin (no path of the bake can be built). The one place: the export handler and CierreEnLoteNpcGate's export-scene call it.</summary>
+    Friend Function PlanDeCaraDelExport(exportOptions As SceneExportOptions) As FaceTexturePlan
+        If Not exportOptions.RepointFaceTextures Then Return Nothing
+        Dim npcFormID = NpcStateFactory.FaceAppearanceSourceFormID(_renderHost.CurrentBaseState)
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode export-scene [export-textures]'s directed mutant: the plan before 22-dec-2026, the shown NPC's own id
+        If NpcGateMutant.Activo("export-face-root-id") Then npcFormID = _renderHost.CurrentBaseState.RootNpcFormID
+#End If
+        Dim originPlugin = _ctx.PluginManager?.GetOriginatingPluginName(npcFormID)
+        If String.IsNullOrEmpty(originPlugin) Then Return Nothing
+        ' Igual que el pliegue: el dato lo tiene el resolver del render, que ya corrió el
+        ' predicado del bake (HasFaceOverlayNormals) por shape sobre la escena en pantalla.
+        Return New FaceTexturePlan With {
+            .OriginPlugin = originPlugin,
+            .FaceGenLocalFormID = PluginManager.ToFaceGenLocalFormID(npcFormID),
+            .BakeEmitsFoldedNormal = (_faceTintResolver IsNot Nothing AndAlso
+                                      _faceTintResolver.LastSseBakeEmitsFoldedNormal),
+            .CambioSinHornear = CambioDeCaraSinHornear(npcFormID, exportOptions.FoldFaceOverlays)
+        }
+    End Function
+
+    ''' <summary>User decision 23-dec-2026 (Export Model): what this session changed of the inputs of <paramref name="fid"/>'s FACE TEXTURE and is not in its
+    ''' saved record - its name - or Nothing. By value against the record (PresetCategoryFilter.AutoreaDistintoDeLaBase, the app's one seat of that
+    ''' question), not by the pending mark: that one is any edit (a body, an outfit). The inputs are the bake's: Fallout 4's three FaceCustomization
+    ''' files take the race and the sex, the head texture (FTST, layer 0), the tints with the skin tone, the hair colour (the brows' palette) and the
+    ''' morph presets (their region textures); Skyrim SE's facetint only the race, the sex and the tint layers with their masks - and, when the face
+    ''' overlays are folded into the diffuse, the head texture under them. What a Save keeps beside the plugin (the .bssliders: SSE masks, the tone
+    ''' adjustment) is compared against that file. NOT COVERED, by decision (23-dec-2026: no new mark, no file
+    ''' dates): (1) a Save that did not bake - the record already has the edit, the session's is gone and the installed bake is the old one; (2) the texture
+    ''' set the face already names, edited without changing which one it names.</summary>
+    Friend Function CambioDeCaraSinHornear(fid As UInteger, pliegaOverlays As Boolean) As String
+        Dim npc = _ctx.GetParsedNpc(fid)
+        If npc Is Nothing OrElse npc.Record Is Nothing Then Return Nothing
+        Dim ov = TryGetNpcRecordOverride(fid)
+        If ov IsNot Nothing Then
+            If ov.RaceFormID.HasValue AndAlso ov.RaceFormID.Value <> npc.Record.Race Then Return "RaceFormID"
+            ' ACBS bit 0 = Female (NpcTemplateHelpers.TraitsAcbsFlagsMask)
+            If ov.AcbsFlags.HasValue AndAlso ((ov.AcbsFlags.Value Xor npc.Record.ConfigurationFlags) And 1UI) <> 0UI Then Return "AcbsFlags"
+        End If
+        Dim overlay = NpcRecordOverlay.OverlayDeAutoria(fid, _appliedPresets)
+        If overlay Is Nothing Then Return Nothing
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode export-scene [export-face-notice]'s directed mutant: any edit of the NPC counts as a change of its face
+        If NpcGateMutant.Activo("export-face-notice-any-edit") Then Return "(any edit)"
+#End If
+        Dim esSse = (Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
+        If (Not esSse OrElse pliegaOverlays) AndAlso overlay.HeadTextureFormIDOverride.HasValue AndAlso
+           overlay.HeadTextureFormIDOverride.Value <> npc.Record.HeadTexture Then Return NameOf(overlay.HeadTextureFormIDOverride)
+        For Each cat In If(esSse, {PresetCategory.FaceTints}, {PresetCategory.FaceTints, PresetCategory.HairColor, PresetCategory.FaceVertexMorphs})
+            Dim canal = PresetCategoryFilter.AutoreaDistintoDeLaBase(overlay, cat, npc, esSse, canalesQueNoCuentan:=CanalesDelSidecar)
+            If canal IsNot Nothing Then Return canal
+        Next
+        ' the two channels a Save keeps in the .bssliders and not in the record
+        Dim enOrden = Function(m As Dictionary(Of Integer, String)) If(m, New Dictionary(Of Integer, String)()).OrderBy(Function(kv) kv.Key).ToList()
+        Dim tono = If(Not esSse AndAlso overlay.SkinToneOffset IsNot Nothing AndAlso Not overlay.SkinToneOffset.IsZero, overlay.SkinToneOffset, Nothing)
+        Dim guardado As New LooksmenuLoader.LooksmenuPreset()
+        If _sidecarBackedNpcs.Contains(fid) Then
+            BssliderSidecar.HydratePresets(Preflight_Form.ScanSidecarsForPlugins(_dataPath, _pluginManager.Plugins.Select(Function(p) p.FileName).ToList()),
+                                           _pluginManager, New Dictionary(Of UInteger, LooksmenuLoader.LooksmenuPreset) From {{fid, guardado}})
+        End If
+        If esSse Then
+            If Not ComparacionPorValor.IgualPorValor(enOrden(overlay.SseTintTexOverride), enOrden(guardado.SseTintTexOverride)) Then Return NameOf(overlay.SseTintTexOverride)
+        Else
+            Dim tonoGuardado = If(guardado.SkinToneOffset IsNot Nothing AndAlso Not guardado.SkinToneOffset.IsZero, guardado.SkinToneOffset, Nothing)
+            If Not ComparacionPorValor.IgualPorValor(tono, tonoGuardado) Then Return NameOf(overlay.SkinToneOffset)
+        End If
+        Return Nothing
+    End Function
+
+    ''' <summary>The channels of the face tints that a Save writes to the .bssliders and not to the NPC_ (BssliderSidecar.ApplyEntryToPreset).</summary>
+    Private Shared ReadOnly CanalesDelSidecar As String() = {"SseTintTexOverride", "SkinToneOffset"}
+
+    ''' <summary>Export Model: the scene the main preview draws to one NIF (SceneNifExporter.Export, with the dialog's options, the face plan and
+    ''' the preview's skeleton resolver); the handler keeps the dialogs and the result's boxes.</summary>
     Private Sub ButtonSaveSceneNif_Click(sender As Object, e As EventArgs) Handles ButtonSaveSceneNif.Click
         UniversoDeLaCarga.Tocado("MainForm.ButtonSaveSceneNif_Click")
         If _renderHost Is Nothing OrElse _renderHost.CurrentBaseState Is Nothing Then Return
@@ -14467,22 +14542,7 @@ Public Class MainForm
             exportOptions = dlgOpts.Options
         End Using
 
-        ' Plan de paths de la cara. Sin plugin de origen no se puede armar ningún path del bake, así
-        ' que en ese caso el repunte se apaga solo en vez de escribir basura.
-        Dim facePlan As FaceTexturePlan = Nothing
-        If exportOptions.RepointFaceTextures Then
-            Dim originPlugin = _ctx.PluginManager?.GetOriginatingPluginName(npcFormID)
-            If Not String.IsNullOrEmpty(originPlugin) Then
-                ' Igual que el pliegue: el dato lo tiene el resolver del render, que ya corrió el
-                ' predicado del bake (HasFaceOverlayNormals) por shape sobre la escena en pantalla.
-                facePlan = New FaceTexturePlan With {
-                    .OriginPlugin = originPlugin,
-                    .FaceGenLocalFormID = PluginManager.ToFaceGenLocalFormID(npcFormID),
-                    .BakeEmitsFoldedNormal = (_faceTintResolver IsNot Nothing AndAlso
-                                              _faceTintResolver.LastSseBakeEmitsFoldedNormal)
-                }
-            End If
-        End If
+        Dim facePlan As FaceTexturePlan = PlanDeCaraDelExport(exportOptions)
 
         Dim defaultName = If(npc IsNot Nothing AndAlso Not String.IsNullOrEmpty(npc.EditorID),
                              npc.EditorID, $"NPC_{npcFormID:X8}") & ".nif"
@@ -14504,7 +14564,7 @@ Public Class MainForm
 
         ' Build/bake/serialize is pure export domain logic — see SceneNifExporter. The handler keeps
         ' only the SaveFileDialog + default-name plumbing (above) and the result MessageBoxes (below).
-        Dim result = SceneNifExporter.Export(_previewControl.Model.meshes, outPath, exportOptions, facePlan)
+        Dim result = SceneNifExporter.Export(_previewControl.Model.meshes, outPath, exportOptions, facePlan, _previewControl.Intent?.SkeletonResolver)
 
         If result.ShapesWritten = 0 Then
             MessageBox.Show("No visible shapes were exported." & vbCrLf & result.FailureDetails,
@@ -14518,35 +14578,64 @@ Public Class MainForm
             Return
         End If
 
-        ' Sólo se informa lo que el usuario tiene que resolver: shapes que no se pudieron escribir.
-        ' Un export limpio no da ninguna decisión, y un resumen largo para decir "no pasó nada"
-        ' enseña a cerrar el cuadro sin leerlo — incluido el que sí traía un error.
+        For Each m In MensajesDelExport(result)
+            MessageBox.Show(m.Texto, "NPC Model to NIF", MessageBoxButtons.OK, m.Icono)
+        Next
+    End Sub
+
+    ''' <summary>The boxes an export that wrote its file shows, in their order. Sólo se informa lo que el usuario tiene que resolver: un export limpio no da
+    ''' ninguna decisión, y un resumen largo para decir "no pasó nada" enseña a cerrar el cuadro sin leerlo — incluido el que sí traía un error. The face's
+    ''' notices are shown always, also with failed shapes or pieces not assembled (N2 of 23-dec-2026: the user asked to be told); the other notices end at the
+    ''' first of those two.</summary>
+    Friend Shared Function MensajesDelExport(result As SceneNifExporter.ExportResult) As List(Of (Texto As String, Icono As MessageBoxIcon))
+        Dim r As New List(Of (Texto As String, Icono As MessageBoxIcon))
+        ' The face without a bake (user decision 22-dec-2026): the game's textures instead of paths to files that do not exist. The face edited and not baked
+        ' (user decision 23-dec-2026): the file has the installed bake, not what the view shows.
+        Dim caras = {result.CaraSinHornear, result.CaraEditada}.Where(Function(c) c IsNot Nothing).ToList()
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode export-scene [export-messages]'s directed mutant: the face's notices lost with a failed shape or a piece not assembled
+        If NpcGateMutant.Activo("export-face-notices-cut") AndAlso (result.ShapesFailed > 0 OrElse result.ArmadoAvisos > 0) Then caras.Clear()
+#End If
         If result.ShapesFailed > 0 Then
-            MessageBox.Show($"{result.ShapesFailed} shape{If(result.ShapesFailed = 1, "", "s")} failed:" & vbCrLf & result.FailureDetails,
-                            "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Error)
-            Return
+            r.Add(($"{result.ShapesFailed} shape{If(result.ShapesFailed = 1, "", "s")} failed:" & vbCrLf & result.FailureDetails, MessageBoxIcon.Error))
+            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Information)))
+            Return r
         End If
+
+        ' The assembly's notices (rev-208): the shapes are in the file, but some is not placed as the view draws it.
+        If result.ArmadoAvisos > 0 Then
+            r.Add(($"Export OK, but {result.ArmadoAvisos} piece{If(result.ArmadoAvisos = 1, " is", "s are")} not assembled as the view shows:" &
+                   vbCrLf & result.ArmadoDetails, MessageBoxIcon.Warning))
+            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Information)))
+            Return r
+        End If
+
+        ' Fallout 4's per-bone scale array baked into the vertices (user decision 22-dec-2026): the file at rest is the view.
+        If result.EscalaHorneada > 0 Then
+            r.Add(($"Export OK. On {result.EscalaHorneada} piece{If(result.EscalaHorneada = 1, "", "s")} the NPC's body weight/neck/sculpt scaling was baked into the vertices at rest:" &
+                   vbCrLf & result.EscalaHorneadaDetails, MessageBoxIcon.Information))
+        End If
+        r.AddRange(caras.Select(Function(c) ("Export OK. " & c, MessageBoxIcon.Information)))
 
         ' Residuo del skin tone: el export salió bien igual (los shapes se escribieron), pero en esos el
         ' modelo NO va a matchear al preview, que es justo lo que la opción prometía. Silenciarlo sería
         ' venderle un "Export OK" a un archivo que no cumple.
         If result.SkinToneSkipped > 0 Then
-            MessageBox.Show($"Export OK, but the skin tone was not written on {result.SkinToneSkipped} shape{If(result.SkinToneSkipped = 1, "", "s")}:" &
-                            vbCrLf & result.SkinToneSkippedDetails,
-                            "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Warning)
-            Return
+            r.Add(($"Export OK, but the skin tone was not written on {result.SkinToneSkipped} shape{If(result.SkinToneSkipped = 1, "", "s")}:" &
+                   vbCrLf & result.SkinToneSkippedDetails, MessageBoxIcon.Warning))
+            Return r
         End If
 
         ' Mismo criterio que el residuo del skin tone: el NIF se escribió, pero el usuario pidió el
         ' locator del menú de carga y no está. Sin este cuadro se lo lleva creyendo que sí.
         If result.LoadScreenNodeError IsNot Nothing Then
-            MessageBox.Show("Export OK, but " & result.LoadScreenNodeError,
-                            "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Warning)
-            Return
+            r.Add(("Export OK, but " & result.LoadScreenNodeError, MessageBoxIcon.Warning))
+            Return r
         End If
 
-        MessageBox.Show("Export OK", "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Information)
-    End Sub
+        r.Add(("Export OK", MessageBoxIcon.Information))
+        Return r
+    End Function
 
     ''' <summary>Phase 4a delegate: bake one NPC's FaceGen NIF + FaceCustomization textures to
     ''' loose files. UI-thread / GL-bound. Returns a <see cref="NpcFaceGenPacker.BakedNpcBundle"/>

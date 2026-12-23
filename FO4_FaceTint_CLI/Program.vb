@@ -501,7 +501,7 @@ Module Program
                 Dim invn = System.Globalization.CultureInfo.InvariantCulture
                 Using nw = New IO.StreamWriter(nodesc, False)
                     nw.WriteLine("node,tx,ty,tz,m11,m12,m13,m21,m22,m23,m31,m32,m33,scale")
-                    Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+                    Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
                     For Each blk In nif.Blocks
                         Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
                         If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -544,7 +544,7 @@ Module Program
                         Dim rs As New NifRenderableShape(nif, shp, 0)
                         Dim bns = rs.ShapeBones.ToArray()
                         Dim bts = rs.ShapeBoneTransforms.ToArray()
-                        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+                        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
                         For bi = 0 To bns.Length - 1
                             Dim bnm = If(bns(bi)?.Name?.String, $"#{bi}")
                             If bi < bts.Length AndAlso bts(bi) IsNot Nothing Then bw.WriteLine($"{If(shp.Name?.String, "")},{bnm},bind,{fmtT(bts(bi))}")
@@ -5774,7 +5774,7 @@ persist:
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Console.WriteLine($"[nifdump] {path}")
         Console.WriteLine("  ── NODES ──")
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -7802,7 +7802,7 @@ persist:
         Dim parentOf As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim flagsOf As New Dictionary(Of String, UInteger)(StringComparer.OrdinalIgnoreCase)
         Dim order As New List(Of String)
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -8042,7 +8042,7 @@ persist:
                     End If
                 Next
             Next
-            Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+            Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
             For Each blk In nif.Blocks
                 Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
                 If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -8158,7 +8158,7 @@ persist:
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Dim cWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim cDepth As New Dictionary(Of String, Integer)(StringComparer.OrdinalIgnoreCase)
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -9023,7 +9023,7 @@ persist:
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nbx)
         Dim nParent As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim nWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -9116,7 +9116,7 @@ persist:
         Dim nLocal As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
         Dim nParentName As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
         Dim nWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For
@@ -9332,7 +9332,7 @@ persist:
         ' NIF: world transform por NiNode (nombre).
         Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nifBytesC)
         Dim nifWorld As New Dictionary(Of String, Transform_Class)(StringComparer.OrdinalIgnoreCase)
-        Using FO4_Base_Library.NifLinkLaw.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
+        Using FO4_Base_Library.NifStaticState.Ambito(nif)                                     ' pre-S7 paso 9, rev9-01: one Link for the loop's worlds
         For Each blk In nif.Blocks
             Dim nn = TryCast(blk, NiflySharp.Blocks.NiNode)
             If nn Is Nothing OrElse nn.Name Is Nothing Then Continue For

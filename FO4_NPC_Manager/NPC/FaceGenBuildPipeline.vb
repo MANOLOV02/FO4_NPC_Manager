@@ -605,7 +605,7 @@ Public Module FaceGenBuildPipeline
     Public Function ComputeBakedVertices(state As BakeState,                                           destNif As Nifcontent_Class_Manolo,                                           clonedOrigShape As INiShape,                                           facebonesNif As Nifcontent_Class_Manolo,                                           facebonesShape As INiShape,                                           chargenTriPath As String,                                           Optional raceMorphTriPath As String = Nothing,                                           Optional ByRef informe As InformeDelHorneado = Nothing) As List(Of System.Numerics.Vector3)
         ' pre-S7 paso 9, rev9-01: one Link of each NIF for every world of the bake; paso 12: the `_faceBones`' too (the geometry's world
         ' translation, the fallback of its bones)
-        Using ambitoPlano = NifLinkLaw.Ambito(destNif), ambitoOrigen = NifLinkLaw.Ambito(facebonesNif)
+        Using ambitoPlano = NifStaticState.Ambito(destNif), ambitoOrigen = NifStaticState.Ambito(facebonesNif)
             Return ComputeBakedVerticesEnElAmbito(state, destNif, clonedOrigShape, facebonesNif, facebonesShape, chargenTriPath, raceMorphTriPath, informe)
         End Using
     End Function

@@ -1,4 +1,5 @@
 ﻿Imports System.Windows.Forms
+Imports System.Diagnostics
 Imports FO4_Base_Library
 
 ''' <summary>Per-PreviewControl bag of render-pipeline state for an NPC preview. Holds the
@@ -428,10 +429,26 @@ Friend Class NpcRenderHost
         End SyncLock
     End Sub
 
+    ''' <summary>Why <see cref="ApplyRenderToggleVisibility"/> hid each shape it hid (RenderHide), its reasons in its order; written there, read
+    ''' by the gates (CierreEnLoteNpcGate export-scene: the shapes the view does not draw, by reason). Debug only, and of the shapes on screen only:
+    ''' emptied at each pass, or it would keep every visited NPC's hidden shapes with their NIFs (N1 of 23-dec-2026).</summary>
+#If DEBUG Then
+    Friend ReadOnly MotivoDeOcultar As New Dictionary(Of IRenderableShape, String)(ReferenceEqualityComparer.Instance)
+#End If
+
+    ''' <summary>One reason of the shape being hidden, for <see cref="MotivoDeOcultar"/>: in Release neither the call nor its text exists.</summary>
+    <Conditional("DEBUG")>
+    Private Shared Sub AnotarMotivo(ByRef motivos As String, motivo As String)
+        motivos = If(motivos Is Nothing, motivo, motivos & "; " & motivo)
+    End Sub
+
     Public Sub ApplyRenderToggleVisibility()
         ' El guard dice lo que el método NECESITA. Ya no toca el control ni el modelo: sólo lee
         ' LastRenderData y escribe las máscaras de sus shapes. Exigir un Model cargado hacía que la ley
         ' no corriera —en silencio— hasta que hubiera upload.
+#If DEBUG Then
+        MotivoDeOcultar.Clear()
+#End If
         If LastRenderData Is Nothing OrElse LastRenderData.Shapes Is Nothing Then Return
         Dim renderArmor = Toggles.RenderArmor
         Dim renderUnderarmor = Toggles.RenderUnderarmor
@@ -653,33 +670,37 @@ Friend Class NpcRenderHost
             LastRenderData.ShapeMeatcap.TryGetValue(shape, meatcapCls)
 
             Dim hide As Boolean = False
+            Dim motivos As String = Nothing
             ' Render gore OFF → ocultar meatcap shapes (BSSubIndexTriShape sub-segments con
             ' userSlotID en SECTIONCAP/TORSOCAP del enum NIF o en el rango Gore 100/102/103 del
             ' .xrc de BS-OS). Geometría interna del corte que sólo se ve post-dismemberment. ON
             ' las muestra para inspección.
-            If Not renderGore AndAlso meatcapCls <> MainForm.MeatcapClassification.Normal Then hide = True
+            If Not renderGore AndAlso meatcapCls <> MainForm.MeatcapClassification.Normal Then hide = True : AnotarMotivo(motivos, $"Render gore off: a meatcap ({meatcapCls})")
             ' Render armor OFF → hide piezas [A] over-armor.
-            If Not renderArmor AndAlso cat = MainForm.ShapeRenderCategory.ArmorOver Then hide = True
+            If Not renderArmor AndAlso cat = MainForm.ShapeRenderCategory.ArmorOver Then hide = True : AnotarMotivo(motivos, "Render armor off: an over-armor piece")
             ' Render underarmor OFF → hide ropa que cubre body/hands desnudos: Underarmor (Outfit
             ' con BODY/[U]) + GloveOutfit (Outfit con hand bits). Apagar estos destapa el Skin
             ' subyacente, replicando el efecto in-game `unequipall`.
-            If Not renderUnderarmor AndAlso (cat = MainForm.ShapeRenderCategory.Underarmor OrElse cat = MainForm.ShapeRenderCategory.GloveOutfit) Then hide = True
+            If Not renderUnderarmor AndAlso (cat = MainForm.ShapeRenderCategory.Underarmor OrElse cat = MainForm.ShapeRenderCategory.GloveOutfit) Then hide = True : AnotarMotivo(motivos, "Render underarmor off")
             ' Render body OFF → hide cuerpo desnudo del NPC: body skin + naked hands + head parts.
             ' Aplica independientemente de si el motor carga o no la malla de la piel.
-            If Not renderBody AndAlso (cat = MainForm.ShapeRenderCategory.BodySkin OrElse cat = MainForm.ShapeRenderCategory.NakedHands OrElse cat = MainForm.ShapeRenderCategory.HeadPart) Then hide = True
+            If Not renderBody AndAlso (cat = MainForm.ShapeRenderCategory.BodySkin OrElse cat = MainForm.ShapeRenderCategory.NakedHands OrElse cat = MainForm.ShapeRenderCategory.HeadPart) Then hide = True : AnotarMotivo(motivos, "Render body off")
             ' Render headwear OFF → hide cualquier headwear (Outfit con bits cabeza/cara puros).
-            If Not renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.Headwear Then hide = True
+            If Not renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.Headwear Then hide = True : AnotarMotivo(motivos, "Render headwear off")
             ' Piel o worn item cuya malla el motor NO carga (desalojada, pisada, o sin slot compartido con su
             ' ARMO): no se dibuja, en los DOS juegos y sin mirar la categoría. Ver EntradaQueCargaElModelo.
             ' Los toggles siguen mandando por construcción: una prenda apagada no se adjunta, así que no le
             ' saca la entrada a la piel y la piel reaparece (el efecto `unequipall`).
-            If esAdjunto AndAlso Not modeloCargado Then hide = True
+            If esAdjunto AndAlso Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO)")
             ' HeadPart ocluido por headwear + Render headwear ON → hide (replica occlusion matrix
             ' vanilla pelo-bajo-casco, etc). Render headwear=OFF destapa el head part para mostrar
             ' lo que estaba debajo del casco/glasses/etc.
-            If occludedByHeadwear AndAlso renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True
+            If occludedByHeadwear AndAlso renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
 
             shape.RenderHide = hide
+#If DEBUG Then
+            If hide Then MotivoDeOcultar(shape) = motivos
+#End If
             If hide Then hidden += 1 Else shown += 1
 
             ' [OCCL-DEBUG] per-shape occlusion decision (gated; computes the predicted hidden-triangle
