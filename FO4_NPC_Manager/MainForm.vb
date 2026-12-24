@@ -697,7 +697,7 @@ Public Class MainForm
         Public MeshMorphTriPath As String = ""
         ''' <summary>Head-bake: dictKey del hermano <c>_faceBones.nif</c>. <c>DictKey</c> es el NIF PLANO —que es
         ''' el que se dibuja, igual que el motor— y esto queda como INSUMO para <see cref="HeadBakeService"/>.
-        ''' Vacío fuera de FO4 / cuando no hay <c>_faceBones</c>.</summary>
+        ''' Vacío fuera de FO4, sin el archivo, en una head part de raza sin «Has Facial Rig» o en una ARMA sin «Has FaceBones Model».</summary>
         Public FaceBonesDictKey As String = ""
         ''' <summary>True = collect into candidates for logging/inspection but exclude from render.
         ''' Set for HDPT type=7 Meatcaps (inner-mouth geometry occluded by teeth; vanilla CK declares
@@ -9000,10 +9000,10 @@ Public Class MainForm
     ''' <summary>Arma el <see cref="HeadBakeService"/> del NPC actual, o <c>Nothing</c> si el gate está
     ''' apagado o no hay shapes gateadas. Cada shape del NIF PLANO que el collector dejó sin redirigir trae
     ''' en <c>renderData.ShapeFaceBonesKeys</c> el dictKey de su hermano <c>_faceBones</c>: se carga ese NIF
-    ''' (uno por key, cacheado) y se aparea la shape por nombre normalizado + VertexCount, que es la MISMA
-    ''' regla que usa el driver del motor.
-    ''' <para><b>Guarda por candidato</b>: si alguna shape del NIF no aparea, no se registra NINGUNA de ese
-    ''' NIF y todas quedan como estaban — degrada, no rompe.</para>
+    ''' (uno por key, cacheado) y se aparea la shape.
+    ''' <para><b>Head parts</b>: por nombre normalizado + VertexCount; si alguna de ese NIF no aparea, no se registra
+    ''' ninguna y todas quedan como estaban. <b>Prendas</b>: forma por forma, como el juego
+    ''' (<see cref="FaceGenBuildPipeline.ParejaDeLaPrenda"/>): la que no tiene pareja queda plana y las otras se calculan.</para>
     ''' <para><b>Los toggles se honran acá</b>, construyendo el <c>BakeState</c> con o sin FMRS: es lo que
     ''' mantiene vivo el checkbox de bone-morphs ahora que la deformación vive en las posiciones horneadas
     ''' y no en los huesos.</para></summary>
@@ -9039,7 +9039,20 @@ Public Class MainForm
                 End If
                 If fbnsNif Is Nothing Then Continue For
 
-                ' Índice de las shapes del `_faceBones` por (nombre sin sufijo, VertexCount).
+                ' Garments: shape by shape (FaceGenBuildPipeline.ParejaDeLaPrenda; without a pair Register takes nothing and the shape stays
+                ' plain), on the tree of their own _faceBones, read once per NIF. The kind is per shape, not per file: 03005C91's hat is
+                ' both a head part and a garment. They apply no chargen morph.
+                Dim prendas = grp.Select(Function(kv) kv.Key).Where(Function(f) renderData.ShapeKind(f) <> MeshCandidateKind.HeadPart).ToList()
+                If prendas.Count > 0 Then
+                    Dim arbolDeLaPrenda As New SkeletonInstance()
+                    If arbolDeLaPrenda.LoadFromNif(fbnsNif) Then
+                        For Each f In prendas
+                            svc.Register(f.NifContent, f.NifShape, fbnsNif, FaceGenBuildPipeline.ParejaDeLaPrenda(f.NifContent, f.NifShape, fbnsNif), "", "", arbolDeLaPrenda)
+                        Next
+                    End If
+                End If
+
+                ' Head parts: índice de las shapes del `_faceBones` por (nombre sin sufijo, VertexCount).
                 Dim fbnsIdx As New Dictionary(Of String, INiShape)(StringComparer.OrdinalIgnoreCase)
                 For Each fs In fbnsNif.GetShapes()
                     Dim nm = NameUtils.StripFaceBonesSuffix(If(fs.Name?.String, ""))
@@ -9050,7 +9063,7 @@ Public Class MainForm
                 ' Pasada 1: aparear TODAS antes de registrar ninguna (guarda por candidato).
                 Dim pend As New List(Of (Flat As IRenderableShape, Fbns As INiShape))
                 Dim allPaired As Boolean = True
-                For Each kv In grp
+                For Each kv In grp.Where(Function(x) renderData.ShapeKind(x.Key) = MeshCandidateKind.HeadPart)
                     Dim flat = kv.Key
                     If flat.NifShape Is Nothing OrElse flat.NifContent Is Nothing Then allPaired = False : Exit For
                     Dim key = $"{NameUtils.StripFaceBonesSuffix(If(flat.NifShape.Name?.String, ""))}|{ShapeGeometryFactory.[For](flat.NifShape, flat.NifContent).VertexCount}"
@@ -9070,7 +9083,7 @@ Public Class MainForm
                     ' (_applyChargen), porque el toggle vertex-morphs se conmuta sin re-registrar las Entry.
                     Dim cg As String = "" : renderData.ShapeChargenTriPaths.TryGetValue(pr.Flat, cg)
                     Dim rm As String = "" : renderData.ShapeRaceMorphTriPaths.TryGetValue(pr.Flat, rm)
-                    svc.Register(pr.Flat.NifContent, pr.Flat.NifShape, fbnsNif, pr.Fbns, cg, rm)
+                    svc.Register(pr.Flat.NifContent, pr.Flat.NifShape, fbnsNif, pr.Fbns, cg, rm, Nothing)
                 Next
             Next
 

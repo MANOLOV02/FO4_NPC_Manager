@@ -953,8 +953,8 @@ Public Module FaceGenBuilder
         ' Shapes con `_faceBones` cargado pero sin ninguna shape que matchee ⇒ se escriben SIN morphear.
         ' Se cuenta y se loguea (FormID + shape) para que la caída no sea silenciosa.
         Dim shapesFbnsUnmatched As Integer = 0
-        ' FO4 sin `_faceBones`, morpheada por el fallback de chargen-morphs. El radio esperado es chico
-        ' (cabezas infantiles): un número grande acá es señal de alarma, no de éxito.
+        ' FO4 sin insumo `_faceBones` (sin archivo, o raza sin «Has Facial Rig»: MeshPathHelpers.FaceBonesDeHeadPart), morpheada por
+        ' vértice como el modelo B del CK. El radio esperado es chico (cabezas infantiles y esas razas): un número grande acá es señal de alarma.
         Dim shapesFo4NoFbnsMorphed As Integer = 0
         ' FO4, shape SIN _faceBones y SIN bakeState => escrita NEUTRA. Es la caida silenciosa que QUEDA
         ' despues del fix; se cuenta y se reporta en el Summary por el mismo motivo que shapesFbnsUnmatched:
@@ -1060,9 +1060,9 @@ Public Module FaceGenBuilder
             ' empíricamente — 11/11 shapes en Alijo — que el bake de CK usa la bone palette
             ' del ORIGINAL, no la del _facebones. El _facebones agrega face bones al skin
             ' partition para soporte runtime de FMRS pero CK al bakear los descarta.
-            ' (faceBonesKey solo se usa para diagnóstico three-way; no se carga para clonar.)
+            ' faceBonesKey no se clona: es el insumo de BakeShape (el modelo A), y "" si no hay archivo o la raza no tiene «Has Facial Rig».
             Dim baseKey = MeshPathHelpers.NormalizeMeshKey(hdpt.ModelFileName)
-            Dim faceBonesKey = MeshPathHelpers.TryGetFaceBonesVariant(baseKey)
+            Dim faceBonesKey = MeshPathHelpers.FaceBonesDeHeadPart(bakeState?.Race, baseKey)
             Dim sourceKey = baseKey
 
             Dim srcNif As Nifcontent_Class_Manolo = Nothing
@@ -1517,8 +1517,8 @@ Public Module FaceGenBuilder
                         ' and the same palette, inverted (CK ApplyCustomizationRemap 0x142B7E7F0, CkBakeVertex.VerticeDelHorneado,
                         ' float32), and written into the cloned plain shape as the CK's halves (CkBakeVertex.HalfDelCk).
                         '
-                        ' The _faceBones NIF is loaded only when present (HDPTs without a _faceBones variant are morphed by the
-                        ' ElseIf below). A shape the CK would not bake is written as the plain NIF and counted per reason.
+                        ' faceBonesKey is "" without a _faceBones file or when the race has no «Has Facial Rig» (FaceBonesDeHeadPart): those
+                        ' shapes are morphed by the ElseIf below. A shape the CK would not bake is written as the plain NIF and counted per reason.
                         If bakeState IsNot Nothing AndAlso faceBonesKey <> "" Then
                             Dim fbnsNif As Nifcontent_Class_Manolo = Nothing
                             If Not loadedSources.TryGetValue(faceBonesKey, fbnsNif) Then
@@ -1623,8 +1623,8 @@ Public Module FaceGenBuilder
                         ElseIf bakeState IsNot Nothing Then
                             ' Morph por vertice del mesh neutro. Entran LOS DOS JUEGOS: SSE no tiene rig
                             ' _faceBones / FMRS / skin-rebind, asi que su cabeza es un morph puro y la rama
-                            ' BakeShape de arriba nunca corre; FO4 entra cuando la shape no tiene _faceBones.nif
-                            ' (p.ej. las cabezas infantiles). ⛔ Sin esto se escribia NEUTRA en silencio y el
+                            ' BakeShape de arriba nunca corre; FO4 entra cuando no hay insumo: la shape no tiene _faceBones.nif
+                            ' (p.ej. las cabezas infantiles) o la raza no tiene «Has Facial Rig» (FaceBonesDeHeadPart). ⛔ Sin esto se escribia NEUTRA en silencio y el
                             ' batch la contaba como exito.
                             ' El mesh-tri es el SkinnyMorph (morph de PESO del actor) y su fuente autoritativa y
                             ' UNICA es HDPT NAM0=1: el CK lo aplica solo si el record lo declara. ⛔ No adivinarlo
@@ -2154,7 +2154,7 @@ Public Module FaceGenBuilder
         End If
         If shapesFo4NoFbnsMorphed > 0 AndAlso Logger.Enabled Then
             Dim nMorphedNoFbns = shapesFo4NoFbnsMorphed
-            Logger.LogLazy(Function() $"[FACEGEN-FBNS] FO4 sin _faceBones: {nMorphedNoFbns} shape(s) morpheadas por el fallback de chargen-morphs (npc=0x{npcFormID:X8})")
+            Logger.LogLazy(Function() $"[FACEGEN-FBNS] FO4 sin insumo _faceBones (sin archivo, o raza sin «Has Facial Rig»): {nMorphedNoFbns} shape(s) con los morphs de vértice de la malla plana (npc=0x{npcFormID:X8})")
         End If
         If shapesFailed > 0 Then
             result.Summary &= $" | WARNING: {shapesFailed} shape(s) DROPPED by an exception — see [FACEBAKE] log"

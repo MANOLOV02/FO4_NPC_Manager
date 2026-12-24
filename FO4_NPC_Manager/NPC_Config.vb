@@ -256,8 +256,10 @@ Public Class NPC_Config
     ''' huesos de cara en vez de los ~10 del rig plano (rms 0,1107 / max 2,11 con <c>--headfidelity</c>).
     ''' <para><b>Sólo FO4.</b> El mecanismo <c>_faceBones</c> no existe en Skyrim (no tiene FMRS; RaceMenu usa
     ''' node transforms; 0 archivos <c>*_facebones.nif</c> medidos en una instalación SSE modeada). En SSE
-    ''' <c>TryGetFaceBonesVariant</c> devuelve "" y todo esto queda inerte igual, pero se gatea explícito por
-    ''' las dudas de un mod que agregue un <c>_faceBones</c> a Skyrim.</para></summary>
+    ''' todo esto queda inerte igual, pero se gatea explícito por
+    ''' las dudas de un mod que agregue un <c>_faceBones</c> a Skyrim.</para>
+    ''' <para>El insumo no es el mismo para todos: en una head part lo da la raza (<see cref="MeshPathHelpers.FaceBonesDeHeadPart"/>)
+    ''' y en una prenda la marca «Has FaceBones Model» de su ARMA (<see cref="FaceGenBuildPipeline.VerticesDeLaPrenda"/>).</para></summary>
     Public Shared Function IsHeadBakeActive() As Boolean
         Return FO4_Base_Library.Config_App.Current IsNot Nothing AndAlso
                FO4_Base_Library.Config_App.Current.Game = FO4_Base_Library.Config_App.Game_Enum.Fallout4

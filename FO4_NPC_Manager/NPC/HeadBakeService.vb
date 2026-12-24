@@ -7,6 +7,9 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 ''' "FaceGeom en memoria": entrega, como <b>geometría BASE pre-skin</b> del shape PLANO, las mismas
 ''' posiciones que el bake de FaceGen escribiría a disco. Es lo que hace que el preview dibuje lo que
 ''' dibuja el juego.
+''' <para><b>Dos clases de forma, dos leyes.</b> Una head part de una raza con «Has Facial Rig» lleva el cálculo del CK
+''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>); una prenda cuya ARMA tiene «Has FaceBones Model» lleva el del juego al
+''' vestirla (<see cref="FaceGenBuildPipeline.VerticesDeLaPrenda"/>), que no se hornea a disco.</para>
 '''
 ''' <para><b>El bug que cierra.</b> Ni <c>Fallout4.exe</c> ni el CK dibujan la malla <c>_faceBones</c>:
 ''' la usan como INSUMO de <c>ApplyCustomizationRemap</c> para calcular las posiciones de la malla
@@ -43,6 +46,8 @@ Public Class HeadBakeService
         ''' <summary>NIF <c>_faceBones</c>, insumo del cálculo. Se carga una vez y se reusa.</summary>
         Public FbnsNif As Nifcontent_Class_Manolo
         Public FbnsShape As INiShape
+        ''' <summary>A garment: the tree of its own <c>_faceBones</c>, one per NIF (FaceGenBuildPipeline.VerticesDeLaPrenda). Nothing: a head part.</summary>
+        Public ArbolDeLaPrenda As SkeletonInstance
         ''' <summary>Copia pristina de los vértices del <c>_faceBones</c>: el bake los MUTA in place
         ''' (<c>ApplyChargenMorphsInPlace</c>), así que hay que restaurarlos antes de cada horneada.</summary>
         Public FbnsPristine As List(Of System.Numerics.Vector3)
@@ -181,7 +186,7 @@ Public Class HeadBakeService
     ''' <paramref name="fbnsNif"/>/<paramref name="fbnsShape"/> son el insumo del cálculo.</summary>
     Public Sub Register(flatNif As Nifcontent_Class_Manolo, flatShape As INiShape,
                         fbnsNif As Nifcontent_Class_Manolo, fbnsShape As INiShape,
-                        chargenTriPath As String, raceMorphTriPath As String)
+                        chargenTriPath As String, raceMorphTriPath As String, arbolDeLaPrenda As SkeletonInstance)
         If flatShape Is Nothing OrElse flatNif Is Nothing Then Return
         If fbnsNif Is Nothing OrElse fbnsShape Is Nothing Then Return
         SyncLock _gate
@@ -203,6 +208,7 @@ Public Class HeadBakeService
             .FbnsNif = fbnsNif,
             .FbnsShape = fbnsShape,
             .FbnsPristine = pristine,
+            .ArbolDeLaPrenda = arbolDeLaPrenda,
             .ChargenTriPath = If(chargenTriPath, ""),
             .RaceMorphTriPath = If(raceMorphTriPath, "")
         }
@@ -264,8 +270,9 @@ Public Class HeadBakeService
         Return True
     End Function
 
-    ''' <summary>Restaura el rest pristino del `_faceBones` y corre el MISMO cálculo que el bake de disco
-    ''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>) — una sola implementación.</summary>
+    ''' <summary>Restaura el rest pristino del `_faceBones` y calcula la forma: una head part con el MISMO cálculo que el bake de disco
+    ''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>), una prenda con el del juego al vestirla
+    ''' (<see cref="FaceGenBuildPipeline.VerticesDeLaPrenda"/>).</summary>
     Private Function Bake(e As Entry) As List(Of System.Numerics.Vector3)
         Dim st As FaceGenBuildPipeline.BakeState
         Dim applyChargen As Boolean
@@ -283,6 +290,7 @@ Public Class HeadBakeService
         End Try
 
         Try
+            If e.ArbolDeLaPrenda IsNot Nothing Then Return FaceGenBuildPipeline.VerticesDeLaPrenda(st, e.FlatNif, e.FlatShape, e.FbnsNif, e.FbnsShape, e.ArbolDeLaPrenda)
             Return FaceGenBuildPipeline.ComputeBakedVertices(
                 st, e.FlatNif, e.FlatShape, e.FbnsNif, e.FbnsShape,
                 If(applyChargen, e.ChargenTriPath, ""),

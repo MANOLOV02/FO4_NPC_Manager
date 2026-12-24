@@ -30,6 +30,8 @@ Public Module FaceGenBuildPipeline
         ''' <summary>pre-S7 paso 12g (rev12-09): not Nothing when nothing of the scene of model A is defined (a parent index of a cloth
         ''' hkaSkeleton outside [-1, n)): no shape of the NPC is baked.</summary>
         Public EscenaNoDefinida As String
+        ''' <summary>The source's skins carry no weight scale array: a garment (<see cref="VerticesDeLaPrenda"/>).</summary>
+        Public SinArregloDePeso As Boolean
     End Class
 
     ''' <summary>Arma el <see cref="ModeloDeOrigen"/> de una forma: aplica al <c>_faceBones</c> los morphs de chargen (in place: el NIF es un
@@ -610,6 +612,69 @@ Public Module FaceGenBuildPipeline
         End Using
     End Function
 
+    ''' <summary>The vertices of a shape of a worn garment whose ARMA has «Has FaceBones Model» (MO2F / MO3F bit 0), as the game computes them
+    ''' when it attaches it (<c>AttachSkinnedObject</c>, FO4 <c>0x14035EA7F..B02</c>): the <c>_faceBones</c> is a model of its own; the visitor
+    ''' <c>0x140663E50</c> composes the FMRS on the local of each of ITS nodes whose name starts with «skin_bone» (<c>0x140665E30</c>,
+    ''' <c>0x140665F4D</c>; <c>0x14065F600</c>), and the transfer to the plain shape (<c>0x14065F340</c> -&gt; <c>0x140661870</c> -&gt;
+    ''' <c>0x141835390</c> / <c>0x141835730</c>) reads the worlds of that tree. Its skins carry no weight scale array: of the three callers of
+    ''' <c>0x140652550</c>, the one of the transfer (<c>0x140661982</c>, only for a shape with new bones) passes a null map (<c>0x14035EAAA</c>) and
+    ''' the other two (<c>0x140360687</c>, <c>0x1406652F0</c>) never get this model; the weight goes to the drawn clone, the view's palette. The
+    ''' palette and the blend are the CK's (FO4 <c>0x141837500</c> = CK <c>0x142B81F90</c>, FO4 <c>0x141837850</c> = CK <c>0x142B822E0</c>), so the rest is
+    ''' <see cref="FormaDelCk"/> and <see cref="VerticesDelHorneado"/>. The game stores each coordinate as a half (FO4 <c>0x141835390</c> -&gt;
+    ''' FO4 <c>0x1416E5AD0</c>, directly or through FO4 <c>0x1416E4F60</c>), and what comes after (the body morphs, the palette) reads that half: the
+    ''' conversion FO4 <c>0x1416E5B21..BBD</c> is the CK's <c>0x140FA1810</c> instruction by instruction, <see cref="CkBakeVertex.HalfDelCk"/>.
+    ''' Nothing: the game leaves the plain shape.</summary>
+    ''' <param name="arbol">The garment NIF's own tree (<see cref="SkeletonInstance.LoadFromNif"/>), read once per NIF by the caller.</param>
+    Public Function VerticesDeLaPrenda(state As BakeState, destNif As Nifcontent_Class_Manolo, destShape As INiShape,
+                                       facebonesNif As Nifcontent_Class_Manolo, facebonesShape As INiShape, arbol As SkeletonInstance) As List(Of System.Numerics.Vector3)
+        arbol.ApplyBoneMorphPose(PoseDeLaPrenda(state.FmrsPose))
+        Dim modelo As New ModeloDeOrigen With {.FaceSkel = arbol, .SinArregloDePeso = True}
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode facebones [garment-source] directed mutants, one per law: the NPC's face skeleton in place of the garment's
+        ' own tree; the weight's scale array back in the transfer (both, the law of a head part, were the code of before 23-dec-2026)
+        If NpcGateMutant.Activo("fb-garment-face-skeleton") Then
+            modelo.FaceSkel = LoadFaceSkeleton(state)
+            modelo.FaceSkel.ApplyBoneMorphPose(PoseDeLaPrenda(state.FmrsPose))
+        End If
+        If NpcGateMutant.Activo("fb-garment-weight-array") Then modelo.SinArregloDePeso = False
+#End If
+        Dim informe As New InformeDelHorneado
+        Using ambitoPlano = NifStaticState.Ambito(destNif), ambitoOrigen = NifStaticState.Ambito(facebonesNif)
+            Dim forma = FormaDelCk(state, modelo, destNif, destShape, facebonesNif, facebonesShape, informe)
+            If forma Is Nothing Then Return Nothing
+            Return VerticesDelHorneado(state, destShape, forma, informe)?.ConvertAll(
+                Function(v) New System.Numerics.Vector3(CSng(CkBakeVertex.HalfDelCk(v.X)), CSng(CkBakeVertex.HalfDelCk(v.Y)), CSng(CkBakeVertex.HalfDelCk(v.Z))))
+        End Using
+    End Function
+
+    ''' <summary>The shape of a garment's <c>_faceBones</c> that feeds <paramref name="destShape"/>, or Nothing: the game leaves that shape plain and
+    ''' goes on with the next (FO4 <c>0x140661870</c>). It walks the direct children of the plain model's root (<c>0x140661890..8AC</c>), takes the
+    ''' geometries with a skin (<c>0x1406618B8..CF</c>), and pairs each with the FIRST direct child of the other root with the same name
+    ''' (<c>0x140661902</c>: a BSFixedString, without case) and the same vertex count (<c>0x140661916..924</c>). The names of the
+    ''' <c>_faceBones</c> lose their «_faceBones» before that, in its geometries with a skin and only there (<c>0x140360450</c> -&gt;
+    ''' <c>0x1403617D0</c>, called at <c>0x14035EA97</c>: the first occurrence, without case, <see cref="NameUtils.StripFaceBonesSuffix"/>).</summary>
+    Public Function ParejaDeLaPrenda(destNif As Nifcontent_Class_Manolo, destShape As INiShape, facebonesNif As Nifcontent_Class_Manolo) As INiShape
+        If Not EngineSkinLaw.HasSkin(destNif, destShape) Then Return Nothing
+        Using ambitoPlano = NifStaticState.Ambito(destNif), ambitoOrigen = NifStaticState.Ambito(facebonesNif)
+            Dim hijas = Function(nif As Nifcontent_Class_Manolo) NifLinkLaw.EngineChildren(nif, NifLinkLaw.Arbol(nif), nif.GetRootNode()).OfType(Of INiShape)()
+            If Not hijas(destNif).Contains(destShape) Then Return Nothing
+            Dim nombre = If(destShape.Name?.String, ""), n = ShapeGeometryFactory.[For](destShape, destNif).VertexCount
+            Dim nombreDelOrigen = Function(s As INiShape) If(EngineSkinLaw.HasSkin(facebonesNif, s), NameUtils.StripFaceBonesSuffix(If(s.Name?.String, "")), If(s.Name?.String, ""))
+            Return hijas(facebonesNif).FirstOrDefault(Function(s) String.Equals(nombreDelOrigen(s), nombre, StringComparison.OrdinalIgnoreCase) AndAlso
+                                                                  ShapeGeometryFactory.[For](s, facebonesNif).VertexCount = n)
+        End Using
+    End Function
+
+    ''' <summary>The entries of the FMRS pose the garment's visitor applies: the nodes whose name starts with «skin_bone», without case
+    ''' (FO4 <c>0x140665E30</c>: the match has to be at the name's first character, <c>0x140665F4D</c>).</summary>
+    Private Function PoseDeLaPrenda(fmrs As Poses_class) As Poses_class
+        If fmrs Is Nothing Then Return Nothing
+        Return New Poses_class With {
+            .Name = fmrs.Name, .Source = fmrs.Source,
+            .Transforms = fmrs.Transforms.Where(Function(kv) kv.Key.StartsWith("skin_bone", StringComparison.OrdinalIgnoreCase)).
+                                          ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value, StringComparer.OrdinalIgnoreCase)}
+    End Function
+
     ''' <summary><see cref="ComputeBakedVertices"/>'s body, inside the scopes its wrapper opens (NifLinkLaw).</summary>
     Private Function ComputeBakedVerticesEnElAmbito(state As BakeState,                                           destNif As Nifcontent_Class_Manolo,                                           clonedOrigShape As INiShape,                                           facebonesNif As Nifcontent_Class_Manolo,                                           facebonesShape As INiShape,                                           chargenTriPath As String,                                           raceMorphTriPath As String,                                           ByRef informe As InformeDelHorneado) As List(Of System.Numerics.Vector3)
         If state Is Nothing OrElse destNif Is Nothing OrElse clonedOrigShape Is Nothing OrElse facebonesNif Is Nothing OrElse facebonesShape Is Nothing Then
@@ -770,7 +835,7 @@ Public Module FaceGenBuildPipeline
         ' para una head part, re_paso12.md §2.1) y el exportador lo vuelve a construir con el mapa nulo para las formas con huesos nuevos.
         ' Sin CustomizationRemapData, CreateCustomizationRemap anexa huesos y no toca el arreglo: sus entradas quedan solo para los huesos
         ' propios (el CK lee mas alla del arreglo para los anexados, 0x142B7719A..1AA: memoria no definida; la app no les da entrada).
-        f.Arreglo = If(f.ConHuesosNuevos, Nothing, ArregloDelPeso(state, f))
+        f.Arreglo = If(f.ConHuesosNuevos OrElse modelo.SinArregloDePeso, Nothing, ArregloDelPeso(state, f))
         If f.Arreglo IsNot Nothing AndAlso f.Mundos.Count > f.Arreglo.Length Then
             RegistrarSinHornear(state, clonedOrigShape, informe, MotivoSinHornear.ArregloMasCortoQueLaPaleta,
                                 $"the palette has {f.Mundos.Count} bones and the skin's scale array {f.Arreglo.Length} entries; the CK would read past the array (0x142B7719A..1AA)")

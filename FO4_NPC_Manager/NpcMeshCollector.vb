@@ -55,16 +55,21 @@ Friend NotInheritable Class NpcMeshCollector
     ''' <para>Misma regla que el botón Edit Face y que el bake, pero acá vía el cache de razas del render
     ''' para no re-parsear el RACE en el hot path de la selección de NPC.</para></summary>
     Private Function RaceBuildsFaceGenHead(state As MainForm.NPCVisualState) As Boolean
-        If state Is Nothing OrElse state.RaceFormID = 0UI Then Return False
-        Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
-        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return False
-        Dim race = _ctx.ParseRaceCanonCached(raceRec)
+        Dim race = RazaDe(state)
         ' DATA\Flags\FaceGen Head: mismo bit, declarado por cada juego con su propio nombre generado.
         Dim raceFo4 = TryCast(race, Canon.RaceFO4)
         If raceFo4 IsNot Nothing Then Return raceFo4.DataFlagsFaceGenHead
         Dim raceSse = TryCast(race, Canon.RaceSSE)
         If raceSse IsNot Nothing Then Return raceSse.FlagsFaceGenHead
         Return False
+    End Function
+
+    ''' <summary>The RACE of <paramref name="state"/>, by the render's race cache; Nothing without one.</summary>
+    Private Function RazaDe(state As MainForm.NPCVisualState) As Canon.IRace
+        If state Is Nothing OrElse state.RaceFormID = 0UI Then Return Nothing
+        Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
+        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return Nothing
+        Return _ctx.ParseRaceCanonCached(raceRec)
     End Function
 
     Friend Function ResolvePreviewVariant(previewVariant As MainForm.PreviewVariantDefinition) As MainForm.PreviewResolutionResult
@@ -548,22 +553,16 @@ Friend NotInheritable Class NpcMeshCollector
             End If
 
             Dim armaDictKey As String = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(meshPath)
-            ' "Has FaceBones Model" (MO2F/MO3F bit 0x01): the engine swaps this model for its
-            ' <model>_faceBones.nif sibling (identical geometry, skinned to the face bones) on FaceGen
-            ' NPCs so it deforms with the head's FMRS bone pose and covers the hair. Mirror of the HDPT
-            ' face-region redirect (~line 10489). Fallback: TryGetFaceBonesVariant returns "" when the
-            ' sibling is absent from FilesDictionary, so we keep the base mesh. Render/preview only; the
-            ' bake is untouched.
-            ' Head-bake: la ARMA con "Has FaceBones Model" (MO2F/MO3F bit 0x01) se DIBUJA plana y su
-            ' `_faceBones` viaja como INSUMO (HeadBakeService). Igual que las head parts — regla única, sin
-            ' excepción para ARMA (194 NIFs, no marginal). Sólo FO4: en SSE TryGetFaceBonesVariant da "".
+            ' «Has FaceBones Model» (MO2F / MO3F bit 0, only in Fallout 4's ARMA): the game draws the plain model and its <model>_faceBones.nif is
+            ' the INPUT of its vertices (AttachSkinnedObject 0x14035EA12..B02 -> HeadBakeService, FaceGenBuildPipeline.VerticesDeLaPrenda, which is
+            ' not the law of the head parts). The flag is the CHOSEN model's: the slot keeps the model 0x14045F270 chose (a woman with no female
+            ' path takes the male one, 0x14045F2F9..302; 0x140359B1B..23) and the test reads that model's flag (0x14035EA30..42); its _faceBones is of
+            ' the same sex (0x14045F6C6..6D9). An ARMA without a path has none (0x14045F7B6..BF), so the ARMO's world model never has. Without the
+            ' file the plain model stays as it is (0x14035EA76..79).
             Dim armaFaceBonesInputKey As String = ""
-            If useFaceGen AndAlso NPC_Config.IsHeadBakeActive() Then
-                ' MO2F/MO3F (model flags) sólo existen en el ARMA de Fallout 4.
+            If useFaceGen AndAlso NPC_Config.IsHeadBakeActive() AndAlso malla.Fuente = EquipResolver.FuenteDeMalla.Arma Then
                 Dim armaFo4ForFlags = TryCast(arma, Canon.ArmaFO4)
-                Dim modelFlags As Byte = If(armaFo4ForFlags IsNot Nothing,
-                    If(state.IsFemale, armaFo4ForFlags.FemaleFlags, armaFo4ForFlags.MaleFlags), CByte(0))
-                If (modelFlags And &H1) <> 0 Then
+                If armaFo4ForFlags IsNot Nothing AndAlso If(malla.Mujer, armaFo4ForFlags.FemaleFlagsHasFaceBonesModel, armaFo4ForFlags.MaleFlagsHasFaceBonesModel) Then
                     Dim fbKey = MeshPathHelpers.TryGetFaceBonesVariant(armaDictKey)
                     If fbKey <> "" Then
                         armaFaceBonesInputKey = fbKey
@@ -1014,7 +1013,7 @@ Friend NotInheritable Class NpcMeshCollector
         If HeadPartResolver.SessionIsSkyrimSe() Then
             For Each e In HeadPartResolver.EnumerateHdptChain(headPartFormIDs, _ctx.SedeDeHeadParts())
                 If Not visited.Add(e.Fid) Then Continue For
-                AddHeadPartCandidate(e.Hdpt, e.Fid, e.EffectivePartType, e.Parent <> 0UI, candidates, order, useFaceGen)
+                AddHeadPartCandidate(e.Hdpt, e.Fid, e.EffectivePartType, e.Parent <> 0UI, candidates, order, state, useFaceGen)
             Next
             Return
         End If
@@ -1068,7 +1067,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' en el render nos hacía más estrictos que el juego: los NPC de razas custom, cuyas razas se inyectan
         ' en las FormLists en RUNTIME por script, salían pelados. El gate real del motor es de RAZA
         ' (RACE.DATA bit 0x2) y lo aplica el caller. Ver 40-bake-reglas-comunes.md.
-        AddHeadPartCandidate(hdpt, hdptFormID, effectivePartType, parentPartType >= 0, candidates, order, useFaceGen)
+        AddHeadPartCandidate(hdpt, hdptFormID, effectivePartType, parentPartType >= 0, candidates, order, state, useFaceGen)
 
         ' Pass the effective type down so nested extras also inherit
         Dim childParentType = If(effectivePartType <> 0, effectivePartType, parentPartType)
@@ -1080,12 +1079,12 @@ Friend NotInheritable Class NpcMeshCollector
     ''' <summary>The mesh candidate of one head part (its model; none without one), with the effective type its walk gave it - the one
     ''' place both walks add a head part (Fallout 4's CollectHeadPartCandidate, Skyrim SE's list in CollectHeadPartCandidates, S5 F5.4).</summary>
     Private Sub AddHeadPartCandidate(hdpt As Canon.IHdpt, hdptFormID As UInteger, effectivePartType As Integer, isHnamExtra As Boolean,
-                                     candidates As List(Of MainForm.MeshCandidate), ByRef order As Integer, useFaceGen As Boolean)
+                                     candidates As List(Of MainForm.MeshCandidate), ByRef order As Integer,
+                                     state As MainForm.NPCVisualState, useFaceGen As Boolean)
         If hdpt.ModelFileName <> "" Then
             ' El `_faceBones` (rig de los 68 huesos de cara: Jaw, LipUpper_L, Cheek_R…) es lo que permite
-            ' que el FMRS deforme la malla. Se recolecta para toda raza que construya cabeza FaceGen
-            ' (RaceBuildsFaceGenHead — el bit 0x2, ya garantizado por el early-return de
-            ' CollectHeadPartCandidates); `useFaceGen` acá sólo puede venir en False por el
+            ' que el FMRS deforme la malla. Se recolecta sólo si la raza tiene «Has Facial Rig»
+            ' (MeshPathHelpers.FaceBonesDeHeadPart); `useFaceGen` acá sólo puede venir en False por el
             ' PreviewGenderOverride de los editores ARMA/ARMO ("Show other gender" dibuja una cabeza
             ' race-default del OTRO género, que no es la del NPC y no debe morfear con su FMRS).
             Dim dictKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(hdpt.ModelFileName)
@@ -1093,10 +1092,10 @@ Friend NotInheritable Class NpcMeshCollector
             ' el CK — y el `_faceBones` queda como INSUMO para HeadBakeService. Medido: el FaceGeom del BA2 usa
             ' el UV del PLANO 227 a 0, y su base material es la del plano con el TNAM encima; dibujar el
             ' `_faceBones` hacía caer el body-weight sobre los 68 huesos de cara en vez de los ~10 del rig plano.
-            ' Sólo FO4 (en SSE TryGetFaceBonesVariant da "").
+            ' Sólo FO4 (la regla pide una raza de Fallout 4). Sin insumo queda la malla plana con sus morphs de vértices.
             Dim faceBonesInputKey As String = ""
             If useFaceGen AndAlso NPC_Config.IsHeadBakeActive() Then
-                faceBonesInputKey = MeshPathHelpers.TryGetFaceBonesVariant(dictKey)
+                faceBonesInputKey = MeshPathHelpers.FaceBonesDeHeadPart(RazaDe(state), dictKey)
             End If
 
             ' Head-rear nape body texture: the vanilla-UV nape mesh needs a vanilla-UV body texture.

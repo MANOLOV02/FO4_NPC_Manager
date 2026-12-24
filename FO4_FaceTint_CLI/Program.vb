@@ -5313,7 +5313,7 @@ persist:
                 Dim hd = entry.Hdpt
                 If hd Is Nothing OrElse String.IsNullOrEmpty(hd.ModelFileName) Then Continue For
                 Dim flatKey = FO4_NPC_Manager.NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(hd.ModelFileName)
-                Dim fbnsKey = FO4_NPC_Manager.MeshPathHelpers.TryGetFaceBonesVariant(flatKey)
+                Dim fbnsKey = FO4_NPC_Manager.MeshPathHelpers.FaceBonesDeHeadPart(race, flatKey)
                 If verbose Then Console.WriteLine($"      hdpt='{hd.EditorID}' mesh='{hd.ModelFileName}' flatKey='{flatKey}' inDict={FilesDictionary_class.Dictionary.ContainsKey(flatKey)} fbns='{fbnsKey}'")
                 If fbnsKey = "" Then meshesNoFbns += 1 : Continue For   ' sin `_faceBones` no hay insumo ⇒ sin cambio
                 meshesWithFbns += 1

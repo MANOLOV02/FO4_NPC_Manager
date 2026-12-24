@@ -1072,8 +1072,8 @@ Public Class HeadPartEditor_Form
     ''' <summary>Mira las DOS mallas del head part: la del <c>MODL</c> y su hermana
     ''' <c>_facebones.nif</c> si existe. Las dos importan y por caminos distintos — la del
     ''' <c>MODL</c> es la que el motor usa al armar la cabeza en runtime, la <c>_facebones</c> es la
-    ''' entrada del horneado (<c>FaceGenBuilder</c> la resuelve con el mismo
-    ''' <see cref="MeshPathHelpers.TryGetFaceBonesVariant"/>) — y una puede estar en precisión
+    ''' entrada del horneado de las razas con «Has Facial Rig» (<see cref="MeshPathHelpers.FaceBonesDeHeadPart"/>;
+    ''' acá no hay raza, así que se mira el archivo si existe) — y una puede estar en precisión
     ''' completa sin la otra. El rótulo NOMBRA cuál de las dos, porque son dos archivos que el usuario
     ''' arregla por separado.</summary>
     Private Function CalcularAvisoDePrecision(claveDeMalla As String) As String
