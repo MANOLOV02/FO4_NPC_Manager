@@ -10,7 +10,7 @@ Public License version 3, in `LICENSE`.
 ## Components
 
 Copyright lines are reproduced as they appear in the distributed binaries or in the upstream
-licence file, which is what the MIT and Apache-2.0 licences require.
+licence file, which is what the MIT licence requires.
 
 | Component | Version | Licence | Copyright / Author | Project |
 |---|---|---|---|---|
@@ -27,7 +27,7 @@ licence file, which is what the MIT and Apache-2.0 licences require.
 | SharpZipLib | 1.4.2 | MIT | Copyright © 2000-2022 SharpZipLib Contributors | https://github.com/icsharpcode/SharpZipLib |
 | K4os.Compression.LZ4 / .Streams | 1.3.8 | MIT | Copyright (c) 2017 Milosz Krajewski | https://github.com/MiloszKrajewski/K4os.Compression.LZ4 |
 | K4os.Hash.xxHash | 1.0.8 | MIT | Copyright (c) 2017 Milosz Krajewski | https://github.com/MiloszKrajewski/K4os.Hash.xxHash |
-| miniball | 1.0.4 | Apache-2.0 | Lorenzo Delana (this fork); original by Martin Kutz (FU Berlin), Kaspar Fischer (ETH Zurich) and Bernd Gärtner (ETH Zurich) | https://github.com/SearchAThing-forks/miniball |
+| Miniball (C# port inside NiflySharp) | — | GPL-3.0-or-later | Copyright (C) 1999-2021 Bernd Gaertner | https://people.inf.ethz.ch/gaertner/subdir/software/miniball.html |
 | System.IO.Pipelines | 6.0.3 | MIT | © Microsoft Corporation. All rights reserved. | https://github.com/dotnet/runtime |
 | Ijwhost (`Ijwhost.dll`) | — | MIT | © Microsoft Corporation. All rights reserved. | https://github.com/dotnet/runtime |
 | xEdit (format declarations) | — | MPL-2.0 | ElminsterAU and the xEdit contributors | https://github.com/TES5Edit/TES5Edit |
@@ -39,8 +39,7 @@ built from https://github.com/MANOLOV02/NiflySharpFork, which carries changes on
 ousnius/NiflySharp. The Corresponding Source for that binary is the fork, not the upstream project.
 Upstream remains at https://github.com/ousnius/NiflySharp.
 
-No other third-party component is modified. In particular, `miniball.dll` is redistributed exactly
-as published on NuGet, which is what Apache-2.0 §4(b) asks to be stated.
+No other third-party component is modified.
 
 ### Licence texts included
 
@@ -48,7 +47,6 @@ as published on NuGet, which is what Apache-2.0 §4(b) asks to be stated.
 |---|---|
 | `LICENSE` | this programme, and every component above marked GPL-3.0 |
 | `licenses/MIT.txt` | every component marked MIT |
-| `licenses/Apache-2.0.txt` | miniball |
 | `licenses/MPL-2.0.txt` | xEdit and the files derived from it |
 | `licenses/GLFW-zlib.txt` | GLFW (verbatim copy of its own notice, which carries its copyright lines) |
 

@@ -24,8 +24,8 @@
        Copyright (c) 2017 Milosz Krajewski
    - Milosz Krajewski: K4os.Hash.xxHash - Licensed under the MIT License (https://github.com/MiloszKrajewski/K4os.Hash.xxHash)
        Copyright (c) 2017 Milosz Krajewski
-   - Lorenzo Delana: miniball - Licensed under the Apache-2.0 License (https://github.com/SearchAThing-forks/miniball)
-       fork of https://github.com/hbf/miniball by Martin Kutz (FU Berlin), Kaspar Fischer (ETH Zurich) and Bernd Gaertner (ETH Zurich); reached through NiflySharp
+   - Bernd Gaertner (ETH Zurich): Miniball - Licensed under the GPL-3.0 License (https://people.inf.ethz.ch/gaertner/subdir/software/miniball.html)
+       ported to C# inside NiflySharp
    - Microsoft: System.IO.Pipelines - Licensed under the MIT License (https://github.com/dotnet/runtime)
    - Microsoft: Ijwhost (Ijwhost.dll) - Licensed under the MIT License (https://github.com/dotnet/runtime)
        C++/CLI host shim required by DirectXTexWrapper
