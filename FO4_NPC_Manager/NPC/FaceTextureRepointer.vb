@@ -41,10 +41,22 @@ Public NotInheritable Class FaceTextureRepointer
     Private Const SseSlotNormal As Integer = 1
     Private Const SseSlotFaceTint As Integer = 6
 
+    ''' <summary>Qué le falta a la cara en el Data (<see cref="RepointOutcome.SinHornear"/>).</summary>
+    Public Enum CaraSinHorneado
+        Hecha = 0
+        ''' <summary>Ninguna textura horneada: la cara lleva las del juego, sin los tintes del NPC.</summary>
+        Nada = 1
+        ''' <summary>Skyrim SE: el facetint está y los overlays plegados no.</summary>
+        SinOverlays = 2
+    End Enum
+
     ''' <summary>Qué se reescribió en un shape, para el resumen de la UI.</summary>
     Public Structure RepointOutcome
         ''' <summary>True si el shape era de cara y se le tocó al menos un slot.</summary>
         Public Repointed As Boolean
+        ''' <summary>La forma es de cara y su horneado no está instalado: quedó con las texturas del juego que resolvió la vista (decisión del usuario del
+        ''' 22-dic), o sólo con el facetint, sin los overlays plegados que nadie horneó.</summary>
+        Public SinHornear As CaraSinHorneado
     End Structure
 
     ''' <summary>
@@ -58,7 +70,7 @@ Public NotInheritable Class FaceTextureRepointer
                                    plan As FaceTexturePlan, foldOverlays As Boolean,
                                    Optional resolvedMaterial As FO4UnifiedMaterial_Class = Nothing) As RepointOutcome
         Dim outcome As New RepointOutcome With {.Repointed = False}
-        If nif Is Nothing OrElse shape Is Nothing OrElse plan Is Nothing OrElse Not plan.IsUsable Then Return outcome
+        If nif Is Nothing OrElse shape Is Nothing Then Return outcome
 
         Dim bsls = TryCast(nif.GetShader(shape), BSLightingShaderProperty)
         If bsls Is Nothing Then Return outcome
@@ -70,7 +82,6 @@ Public NotInheritable Class FaceTextureRepointer
                         bsls.ShaderType_SK_FO4 = NiflySharp.Enums.BSLightingShaderType.FaceTint)
         If Not esCara Then Return outcome
 
-        Dim hex = plan.FaceGenLocalFormID.ToString("X8")
         Dim isSse As Boolean = (Config_App.Current IsNot Nothing AndAlso
                                 Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
 
@@ -81,30 +92,48 @@ Public NotInheritable Class FaceTextureRepointer
         ' Se llama al MISMO método que usa el bake — no una copia. Copiarlo se probó y se desincronizó al
         ' toque (faltaba el centinela de Emissive y apagaba el Emissive en las 9 cabezas de FO4).
         '
-        ' SSE NO: allá el motor no carga materiales por nombre. MEDIDO sobre el 100% del corpus —
-        '    0 de 4.025 shapes de head part traen nombre de material, así que no hay nada que cortar y
-        '    transcribir sólo movería campos del shader a cambio de nada.
+        ' SSE TAMBIÉN se transcribe (22-dic), como el bake: no hay nombre de material que cortar (0 de 4.025 shapes de head part lo traen), pero la vista
+        '    dibuja las texturas que resolvió para el NPC (el juego de texturas de su cara: FTST / la raza), y el shader del NIF fuente trae las suyas.
         ' SIN material resuelto NO se corta el nombre: dejaría al shape con el shader inline del NIF
         '    fuente, que en las cabezas vanilla de FO4 es relleno (la autoridad es el BGSM). Sería cambiar
         '    un bug por otro. Se sigue por el camino de hoy: repunte inerte, pero sin regresión.
-        If Not isSse Then
-            If resolvedMaterial Is Nothing Then
-                Dim shapeNameLog = If(shape.Name?.String, "")
-                Logger.LogLazy(Function() $"[REPOINT] '{shapeNameLog}': sin material resuelto -> NO se corta el link al BGSM; el repunte queda inerte (igual que antes del fix).")
-            Else
-                ' CLON: `resolvedMaterial` es el material VIVO del render — el mismo objeto que dibuja el
-                ' preview. La transcripción le escribe SkinTintAlpha, así que mutar el original le movería
-                ' el shader al modelo en pantalla. El clone preserva también NpcDiffuseAlphaTest (el escritor de alfa de la cara).
-                Dim mat = resolvedMaterial.Clone()
-                FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, mat, mat.SkinTintAlpha)
-            End If
+        If resolvedMaterial Is Nothing Then
+            Dim shapeNameLog = If(shape.Name?.String, "")
+            Logger.LogLazy(Function() $"[REPOINT] '{shapeNameLog}': sin material resuelto -> NO se corta el link al BGSM; el repunte queda inerte (igual que antes del fix).")
+        Else
+            ' CLON: `resolvedMaterial` es el material VIVO del render — el mismo objeto que dibuja el
+            ' preview. La transcripción le escribe SkinTintAlpha, así que mutar el original le movería
+            ' el shader al modelo en pantalla. El clone preserva también NpcDiffuseAlphaTest (el escritor de alfa de la cara).
+            Dim mat = resolvedMaterial.Clone()
+            FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, mat, mat.SkinTintAlpha, wetnessAsDrawn:=True)
         End If
+
 
         ' DESPUÉS de la transcripción: Save_To_Shader escribe los 8 slots y puede CREAR el texture set.
         ' Resolverlo antes daría un bloque viejo, y repuntar antes lo pisaría con los paths vanilla.
         If bsls.TextureSetRef Is Nothing OrElse bsls.TextureSetRef.Index < 0 Then Return outcome
         Dim ts = TryCast(nif.Blocks(bsls.TextureSetRef.Index), BSShaderTextureSet)
         If ts Is Nothing OrElse ts.Textures Is Nothing Then Return outcome
+
+        ' EL HORNEADO TIENE QUE EXISTIR (22-dic): un plan que nombra archivos que no están deja la cara magenta (medido: 000EDCC6). Se pregunta por el
+        ' diccionario del Data (sueltos y BA2/BSA), lo mismo que carga la vista. Faltando uno, ninguno: los canales de un horneado van juntos. SSE plegado
+        ' sin sus overlays horneados: queda el camino del motor (el facetint del CK), si está.
+        ' SSE sin horneado: el material resuelto nombra el facetint del NPC aunque no exista (la vista lo compone en memoria con ese nombre). Vacío = la textura
+        ' por defecto del juego (EngineDefaultTextureLaw).
+        Dim sinNada = Function() As RepointOutcome
+                          If isSse AndAlso ts.Textures.Count > SseSlotFaceTint AndAlso Not String.IsNullOrEmpty(ts.Textures(SseSlotFaceTint)?.Content) AndAlso
+                             Not FilesDictionary_class.Dictionary.ContainsKey(FO4UnifiedMaterial_Class.CorrectTexturePath(ts.Textures(SseSlotFaceTint).Content)) Then WriteSlot(ts, SseSlotFaceTint, "")
+                          Return New RepointOutcome With {.SinHornear = CaraSinHorneado.Nada}
+                      End Function
+        If plan Is Nothing OrElse Not plan.IsUsable Then Return sinNada()
+        Dim faltan = Function(plegado As Boolean) SalidasDelPlan(plan, plegado, isSse).Any(Function(r) Not FilesDictionary_class.Dictionary.ContainsKey(FO4UnifiedMaterial_Class.CorrectTexturePath(r)))
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode export-scene [export-textures]'s directed mutant: the paths written without asking for the files (before 22-dec-2026)
+        If NpcGateMutant.Activo("export-face-unchecked") Then faltan = Function(plegado As Boolean) False
+#End If
+        If faltan(False) Then Return sinNada()
+        If foldOverlays AndAlso isSse AndAlso faltan(True) Then outcome.SinHornear = CaraSinHorneado.SinOverlays : foldOverlays = False
+        Dim hex = plan.FaceGenLocalFormID.ToString("X8")
 
         If Not isSse Then
             ' ── FO4: los tres canales del bake, con prefijo Data\ ──
@@ -145,6 +174,17 @@ Public NotInheritable Class FaceTextureRepointer
         End If
 
         Return outcome
+    End Function
+
+    ''' <summary>Las texturas del horneado que <see cref="Repoint"/> escribe con este plan, relativas a Data.</summary>
+    Friend Shared Function SalidasDelPlan(plan As FaceTexturePlan, foldOverlays As Boolean, isSse As Boolean) As List(Of String)
+        If Not isSse Then Return FaceGenPaths.SalidasFo4.Select(Function(s) FaceGenPaths.CustomizacionDds(plan.OriginPlugin, plan.FaceGenLocalFormID, s, False)).ToList()
+        Dim r As New List(Of String) From {FaceGenPaths.TexturaDds(FaceGenPaths.CanalTint, plan.OriginPlugin, plan.FaceGenLocalFormID)}
+        If foldOverlays Then
+            r.Add(FaceGenPaths.TexturaDds(FaceGenPaths.CanalDiffuse, plan.OriginPlugin, plan.FaceGenLocalFormID))
+            If plan.BakeEmitsFoldedNormal Then r.Add(FaceGenPaths.TexturaDds(FaceGenPaths.CanalNormal, plan.OriginPlugin, plan.FaceGenLocalFormID))
+        End If
+        Return r
     End Function
 
     ''' <summary>Escribe <paramref name="embedded"/> en el slot, agrandando la lista si hace falta

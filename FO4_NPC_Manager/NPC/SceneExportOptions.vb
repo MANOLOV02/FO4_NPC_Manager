@@ -16,14 +16,15 @@ Public Class SceneExportOptions
     Public Property IncludeHelperShapes As Boolean = True
 
     ''' <summary>True = reescribir los paths de textura de la cara apuntando a la salida del bake de
-    ''' FaceGen. NO bakea nada: sólo cambia los paths. False = la cara queda con los paths del NIF
+    ''' FaceGen del NPC que da los rasgos. NO bakea nada: sólo cambia los paths, y sólo si los archivos existen; si no, la cara queda con las texturas del
+    ''' juego que resolvió la vista y el export lo avisa (decisión del usuario del 22-dic). False = la cara queda con los paths del NIF
     ''' fuente (vanilla, sin tint).</summary>
     Public Property RepointFaceTextures As Boolean = True
 
     ''' <summary>True = escribir el skin tone del NPC en el shader de los shapes de piel (SkinTint), para
-    ''' que el modelo exportado salga con el tono del preview en vez del default del NIF fuente. En FO4
-    ''' implica ADEMÁS transcribir el material resuelto al shader inline y cortar el link al .bgsm — sin eso
-    ''' el motor reemplaza el material entero y el color no se lee nunca. Ver <see cref="ShapeMaterialTranscriber"/>.</summary>
+    ''' que el modelo exportado salga con el tono del preview en vez del default del NIF fuente. Implica
+    ''' ADEMÁS transcribir a TODA forma el material que resolvió la vista (texturas de la raza y alternas, color del pelo): en FO4 cortando el link al
+    ''' .bgsm — sin eso el motor reemplaza el material entero —, en SSE sobre el shader inline (22-dic). Ver <see cref="ShapeMaterialTranscriber"/>.</summary>
     Public Property WriteSkinTone As Boolean = True
 
     ''' <summary>FO4 únicamente: agregar el locator <c>LoadingMenuZoomTarget</c> como hijo directo de la
@@ -84,7 +85,7 @@ Public Class FaceTexturePlan
     ''' FaceCustomization.</summary>
     Public Property OriginPlugin As String
 
-    ''' <summary>FormID LOCAL del NPC en formato FaceGen (el que nombra los DDS), ya resuelto con
+    ''' <summary>FormID LOCAL del NPC que da los rasgos, en formato FaceGen (el que nombra los DDS), ya resuelto con
     ''' <c>PluginManager.ToFaceGenLocalFormID</c>.</summary>
     Public Property FaceGenLocalFormID As UInteger
 
@@ -92,6 +93,10 @@ Public Class FaceTexturePlan
     ''' slot 1 en SSE plegado. Sale del MISMO predicado que el bake (HasFaceOverlayNormals) vía el
     ''' resolver del render; NO se pregunta por la existencia del archivo, que ignoraría los BA2.</summary>
     Public Property BakeEmitsFoldedNormal As Boolean
+
+    ''' <summary>User decision 23-dec-2026: what the session changed of the face's texture and nobody baked (MainForm.CambioDeCaraSinHornear), or Nothing. The
+    ''' face is written the same, with the installed bake; the export says so.</summary>
+    Public Property CambioSinHornear As String
 
     Public ReadOnly Property IsUsable As Boolean
         Get

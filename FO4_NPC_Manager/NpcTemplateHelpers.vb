@@ -107,6 +107,14 @@ Friend NotInheritable Class NpcTemplateHelpers
         Return If(encendido, CUShort(flags Or m), CUShort(flags And Not m))
     End Function
 
+    ''' <summary>pre-S7 paso 6e (P6e-2; HerenciaAlDibujarGate G12-a2: a template pointer is read only in the declared seats): ONE hop, nothing
+    ''' walked - whether the record's OWN template pointer names an LVLN: its TPLT (<paramref name="category"/> Nothing) or its TPTA of
+    ''' <paramref name="category"/>. <c>NpcStateResolver.LegendariaOfrecida</c> asks it.</summary>
+    Public Shared Function PunteroPropioEsLvln(npc As NPC_Data, category As NPC_TemplateCategory?, firma As Func(Of UInteger, String)) As Boolean
+        Dim t = If(category.HasValue, npc.Record.ActorDePlantilla(category.Value), npc.Record.Plantilla())
+        Return t <> 0UI AndAlso String.Equals(firma(t), "LVLN", StringComparison.Ordinal)
+    End Function
+
     Public Shared Function ResolveTemplateSourceFormID(npc As NPC_Data, category As NPC_TemplateCategory) As UInteger
         Dim specificFormID = npc.Record.ActorDePlantilla(category)
         If specificFormID <> 0UI Then Return specificFormID
@@ -114,17 +122,15 @@ Friend NotInheritable Class NpcTemplateHelpers
         Return npc.Record.Plantilla()
     End Function
 
-    ''' <summary>The DISTINCT leaf NPC_ FormIDs an LVLN can yield, recursing into nested LVLNs. Weights,
-    ''' Count and ChanceNone are deliberately ignored: the only question here is "how many DIFFERENT actors
-    ''' could come out of this list", which is what decides whether collapsing it is deterministic.
-    ''' <para>Feeds <see cref="NpcTemplateMaterializer.MakeCategoryOwn"/>. The caller pins the leaf currently
-    ''' selected for preview, including a multi-leaf LVLN, when making a generic actor concrete. Returns an
-    ''' empty list for a missing record or a non-LVLN signature, which the caller
-    ''' treats as "unresolvable" (the conservative branch).</para></summary>
+    ''' <summary>⛔ WHAT THE RECORD CARRIES, NOT WHAT CAN COME OUT (pre-S7 paso 6c, rv-83; renamed from CollectLvlnLeafNpcFormIDs so the
+    ''' name says it, rv31fo4\r5_lvln_ley.md §3.2): the DISTINCT NPC_ FormIDs of EVERY entry of an LVLN, recursing into nested LVLNs, with
+    ''' no level, count, chance none or flag. Only for the questions about the record: the editor's tree (section 2), the population «in
+    ''' the game» (some list carries it), the censuses. «What can come out» is the law (<c>LeveledListLaw.HojasPosibles</c>, with the level
+    ''' of the question). Returns an empty list for a missing record or a non-LVLN signature.</summary>
     ''' <param name="abrirLvln">⛔ 1-oct-2026 (unificacion, rev-NM-09): de donde sale la LVLN ya parseada (la seccion 2 la
     ''' tiene en `_lvlnDataCache`). Nothing = se abre del record con <see cref="TryAbrirLvlnTolerante"/>. Es la MISMA lectura
     ''' tolerante: el cache de MainForm se llena con esa funcion y saltea las que no parsean.</param>
-    Public Shared Function CollectLvlnLeafNpcFormIDs(lvlnFormID As UInteger, pluginManager As PluginManager,
+    Public Shared Function EntradasDelRegistro(lvlnFormID As UInteger, pluginManager As PluginManager,
                                                      Optional abrirLvln As Func(Of UInteger, Canon.ILvln) = Nothing) As List(Of UInteger)
         Dim leaves As New List(Of UInteger)
         If pluginManager Is Nothing OrElse lvlnFormID = 0UI Then Return leaves
@@ -134,32 +140,25 @@ Friend NotInheritable Class NpcTemplateHelpers
         Return leaves
     End Function
 
-    ''' <summary>⛔ EL MEMO de <see cref="CollectLvlnLeafNpcFormIDs"/> (1-oct-2026, unificacion rev-NM-09): la misma lista la
-    ''' piden cientos de llamadores en una pasada (FO4 `LvlRaider*`, SSE `LvlBandit*`). Lo usan la pasada de nombres de la app
-    ''' y el probe. Vive lo que vive el delegado: quien lo arma decide su frescura (una pasada).</summary>
-    Public Shared Function HojasMemorizadas(pluginManager As PluginManager,
-                                            Optional abrirLvln As Func(Of UInteger, Canon.ILvln) = Nothing) As Func(Of UInteger, List(Of UInteger))
-        Dim memo As New Dictionary(Of UInteger, List(Of UInteger))
-        Return Function(lista As UInteger) As List(Of UInteger)
-                   Dim hs As List(Of UInteger) = Nothing
-                   If Not memo.TryGetValue(lista, hs) Then
-                       hs = CollectLvlnLeafNpcFormIDs(lista, pluginManager, abrirLvln)
-                       memo(lista) = hs
-                   End If
-                   Return hs
-               End Function
-    End Function
-
-    ''' <summary>⛔⛔ LA POLITICA DE HOJA SIN PANTALLA (R2, ronda 2): la de siempre, `leaves(0)`. Es la MISMA rama final
-    ''' de <c>MainForm.ResolveLvlnPick_Friend</c> para un NPC que no esta en pantalla, escrita UNA vez para los
-    ''' consumidores que no tienen pantalla (CLI, arneses, panel o filtro sin MainForm). Con MainForm, la politica es
-    ''' <c>MainForm.HojaDeListaPara</c>, que cae exactamente aca cuando el NPC no es el del preview.
-    ''' <para>No es ley de motor: es la regla ya decidida de la app (DECISIONES 14-sep, punto 10).</para></summary>
-    Public Shared Function HojaSinPantalla(pluginManager As PluginManager) As Func(Of UInteger, UInteger)
-        Return Function(lista As UInteger) As UInteger
-                   Dim hojas = CollectLvlnLeafNpcFormIDs(lista, pluginManager)
-                   If hojas Is Nothing OrElse hojas.Count = 0 Then Return 0UI
-                   Return hojas(0)
+    ''' <summary>⛔⛔ LA POLITICA DE HOJA SIN PANTALLA. Es la MISMA rama final de <c>MainForm.ResolveLvlnPick_Friend</c> para un NPC
+    ''' que no esta en pantalla, escrita UNA vez para los consumidores que no tienen pantalla (CLI, arneses, panel o filtro sin
+    ''' MainForm). Con MainForm, la politica es <c>MainForm.HojaDeListaPara</c>, que cae exactamente aca cuando el NPC no es el del
+    ''' preview.
+    ''' <para>pre-S7 paso 6d (rv-83, plan «6d»): la PRIMERA hoja que la ley puede dar con List level 1 (decision del usuario del 5-dic:
+    ''' List level 1, Player level 1, Normal), en el orden de recorrido del archivo (<c>LeveledListLaw.PrimeraHoja</c>); si la lista no
+    ''' puede dar ningun NPC con ese nivel, lo que pone el spawn (FO4 el objeto por defecto, 0x140309F2E; SSE 0, «sin actor»,
+    ''' 0x1401DCEE0: la cadena sigue con el ultimo eslabon resuelto). Antes era `leaves(0)` de TODAS las entradas del registro (la regla
+    ''' de la app del 14-sep, punto 10), que ofrecia hojas que el juego no da con nivel 1 (rv31fo4\r6_bake_sin_pantalla.tsv).</para>
+    ''' <para>Con la firma de la hoja (ranura, lista) -> hoja (rev6-09): sin pantalla no hay eleccion de vista, asi que la ranura no
+    ''' cambia la respuesta: la misma hoja para toda ranura (plan «6.0.2 (a)», «sin pantalla, `HojaSinPantalla` da la primera de
+    ''' `HojasPosibles(lista, 1)` para toda ranura»).</para>
+    ''' <para>Una instancia de la ley por politica (su memo de conjuntos vive lo que vive el delegado).</para></summary>
+    Public Shared Function HojaSinPantalla(pluginManager As PluginManager) As Func(Of NPC_TemplateCategory, UInteger, UInteger)
+        If pluginManager Is Nothing Then Return Function(ranura As NPC_TemplateCategory, lista As UInteger) 0UI
+        Dim ley As New LeveledListLaw(pluginManager, LeveledListLaw.JuegoDeLaSesion(), 1)
+        Return Function(ranura As NPC_TemplateCategory, lista As UInteger) As UInteger
+                   If lista = 0UI Then Return 0UI
+                   Return ley.PrimeraHoja(lista)
                End Function
     End Function
 
@@ -181,6 +180,67 @@ Friend NotInheritable Class NpcTemplateHelpers
                                                             HojaSinPantalla(pluginManager),
                                                             FirmaDeRecord(pluginManager))
         Return If(cadena.Source, npc)
+    End Function
+
+    ''' <summary>pre-S7 paso 6b (moved here in 6d so the bake without a screen walks it too, rv-82): the list in which the chain of slot
+    ''' <paramref name="c"/> of <paramref name="npc"/> ends (0x14030A660 link by link: the slot's pointer TPTA[c] or TPLT while the link has
+    ''' the bit), or 0. Walked by the one seat of the chain (<see cref="NpcTemplateMaterializer.ResolverCadena"/>) with a leaf policy that
+    ''' only NOTES the first list asked by slot <paramref name="c"/> and stops there: no leaf is drawn, and the previous-bucket law (FO4,
+    ''' point 8) reads nothing (it reads the slots' leaves after the draw).</summary>
+    Public Shared Function ListaDeRanura(npc As NPC_Data, c As NPC_TemplateCategory, getParsedNpc As Func(Of UInteger, NPC_Data),
+                                         pm As PluginManager) As UInteger
+        Dim lista As UInteger = 0UI
+        Dim firma = FirmaDeRecord(pm)
+        NpcTemplateMaterializer.ResolverCadena(npc, c, getParsedNpc,
+                                               Function(b As NPC_TemplateCategory, fid As UInteger) As UInteger
+                                                   If b = c AndAlso lista = 0UI AndAlso String.Equals(firma(fid), "LVLN", StringComparison.Ordinal) Then lista = fid
+                                                   Return 0UI
+                                               End Function,
+                                               firma)
+        Return lista
+    End Function
+
+    ''' <summary>pre-S7 paso 6d (rv-82, rv6-09): the leaf of each slot of <paramref name="raiz"/> under a leaf policy (slot, list) -> leaf:
+    ''' every slot the root inherits whose chain asks a list (<see cref="ListaDeRanura"/>) maps to (list, the policy's leaf). The bake
+    ''' without a screen fills its state with it (HojaSinPantalla), and a harness builds a per-slot anchor with it.</summary>
+    Public Shared Function HojasPorRanuraDe(raiz As NPC_Data, politica As Func(Of NPC_TemplateCategory, UInteger, UInteger),
+                                            getParsedNpc As Func(Of UInteger, NPC_Data),
+                                            pm As PluginManager) As Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))
+        Dim d As New Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))
+        If raiz Is Nothing OrElse raiz.Record Is Nothing Then Return d
+        For c = 0 To 12
+            Dim cat = CType(c, NPC_TemplateCategory)
+            If Not HasTemplateFlag(raiz.Record.ConfigurationTemplateFlags, cat) Then Continue For
+            Dim lista = ListaDeRanura(raiz, cat, getParsedNpc, pm)
+            If lista = 0UI Then Continue For
+            d(c) = (lista, politica(cat, lista))
+        Next
+        Return d
+    End Function
+
+    ''' <summary>pre-S7 paso 6a (moved here in 6d, rv-82): the path of leveled lists from <paramref name="lista"/> to the FIRST appearance of
+    ''' <paramref name="hoja"/> in a depth-first walk of the entries in the file's order (the outermost first): the lists whose LLKC the
+    ''' calculation adds to the selector's context (0x140319310 -> 0x140316CD0). Empty if the leaf is not under the list.</summary>
+    ''' <param name="abrirLvln">Where an LVLN already parsed comes from (MainForm's cache); Nothing = opened from the record.</param>
+    Public Shared Function CaminoHasta(lista As UInteger, hoja As UInteger, pm As PluginManager, abrirLvln As Func(Of UInteger, Canon.ILvln),
+                                       vistas As HashSet(Of UInteger)) As List(Of UInteger)
+        If lista = 0UI OrElse Not vistas.Add(lista) Then Return New List(Of UInteger)()
+        Dim lvln As Canon.ILvln = If(abrirLvln Is Nothing, Nothing, abrirLvln(lista))
+        If lvln Is Nothing Then
+            Dim rec = pm.GetRecord(lista)
+            If rec Is Nothing OrElse rec.Header.Signature <> "LVLN" Then Return New List(Of UInteger)()
+            lvln = TryAbrirLvlnTolerante(rec, pm)
+        End If
+        If lvln Is Nothing Then Return New List(Of UInteger)()
+        For Each e In lvln.LeveledListEntries
+            If e.LeveledListEntryNPC = hoja Then Return New List(Of UInteger) From {lista}
+            Dim r = pm.GetRecord(e.LeveledListEntryNPC)
+            If r IsNot Nothing AndAlso r.Header.Signature = "LVLN" Then
+                Dim sub_ = CaminoHasta(e.LeveledListEntryNPC, hoja, pm, abrirLvln, vistas)
+                If sub_.Count > 0 Then sub_.Insert(0, lista) : Return sub_
+            End If
+        Next
+        Return New List(Of UInteger)()
     End Function
 
     ''' <summary>FormID -> firma del record ("NPC_", "LVLN", ...) o Nothing si no existe en el orden de carga. La

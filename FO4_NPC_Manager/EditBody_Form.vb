@@ -449,6 +449,7 @@ Public Class EditBody_Form
     ''' <c>SkinFormIDOverride</c> (0 = "(use RACE default)", igual que el índice 0) y pasa por el MISMO
     ''' <see cref="TriggerSkinChangeReload"/>.</para></summary>
     Private Async Sub OnPickWnamClicked(sender As Object, e As EventArgs) Handles ButtonPickWnam.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnPickWnamClicked")
         If _mainForm Is Nothing Then Return
         Dim p = Preset
         Dim currentFid As UInteger = If(p.SkinFormIDOverride.HasValue, p.SkinFormIDOverride.Value, _currentWnamFormID)
@@ -715,6 +716,7 @@ Public Class EditBody_Form
     ''' <summary>Reenvio al panel del cambio de tab. Antes lo escuchaba el propio parcial con un Handles sobre
     ''' TabsBody; ahora TabsBody es de este formulario y el panel no lo ve.</summary>
     Private Sub SkinTintTabsBody_SelectedIndexChanged(sender As Object, e As EventArgs) Handles TabsBody.SelectedIndexChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.SkinTintTabsBody_SelectedIndexChanged")
         If SkinTintPanelBody Is Nothing Then Return
         SkinTintPanelBody.OnHostTabChanged(TabsBody.SelectedTab Is TabPageSkinTint)
     End Sub
@@ -1035,6 +1037,7 @@ Public Class EditBody_Form
     ''' the MRSV / BodySlide sliders already use.</summary>
     Private Sub OnMwgtSliderDragEnded(sender As Object, e As EventArgs) _
         Handles SliderThin.DragEnded, SliderMuscular.DragEnded, SliderFat.DragEnded
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnMwgtSliderDragEnded")
         FlushRefresh()
     End Sub
 
@@ -1160,7 +1163,7 @@ Public Class EditBody_Form
     ''' destruirlo sin que se vea.</para></summary>
     Private Sub SincronizarKeyedDesdeElPlano(p As LooksmenuLoader.LooksmenuPreset)
         If p Is Nothing OrElse p.BodyMorphsKeyed Is Nothing OrElse p.BodyMorphsKeyed.Count = 0 Then Return
-        For Each nombre In _bodySlideBars.Keys
+        For Each nombre As String In _bodySlideBars.Keys
             Dim v As Single = 0.0F
             If p.BodyMorphSliders IsNot Nothing Then p.BodyMorphSliders.TryGetValue(nombre, v)
             SincronizarMorphKeyed(p, nombre, v)
@@ -1207,6 +1210,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Sub RefreshTimer_Tick(sender As Object, e As EventArgs) Handles RefreshTimer.Tick
+        UniversoDeLaCarga.Tocado("EditBody_Form.RefreshTimer_Tick")
         FlushRefresh()
     End Sub
 
@@ -1220,6 +1224,7 @@ Public Class EditBody_Form
         Handles SliderSseWeight.DragEnded, SliderSseSkinAlpha.DragEnded,
                 SliderSseNodeScale.DragEnded, SliderSseNodePosX.DragEnded, SliderSseNodePosY.DragEnded, SliderSseNodePosZ.DragEnded,
                 SliderSseNodeRotX.DragEnded, SliderSseNodeRotY.DragEnded, SliderSseNodeRotZ.DragEnded
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSliderDragEnded")
         FlushRefresh()
     End Sub
 
@@ -1891,6 +1896,7 @@ Public Class EditBody_Form
     End Function
 
     Private Sub OnSseNodeScaleChanged(sender As Object, e As EventArgs) Handles SliderSseNodeScale.ValueChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseNodeScaleChanged")
         If _suspendEvents Then Return
         ' Escala 0 (o negativa) hace singular la matriz del hueso: la geometría colapsa y la normal
         ' queda indefinida. El slider ya arranca en MinNodeScale, pero AllowExtremeValues deja tipear
@@ -1907,6 +1913,7 @@ Public Class EditBody_Form
 
     Private Sub OnSseNodePosChanged(sender As Object, e As EventArgs) _
         Handles SliderSseNodePosX.ValueChanged, SliderSseNodePosY.ValueChanged, SliderSseNodePosZ.ValueChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseNodePosChanged")
         If _suspendEvents Then Return
         Dim nt = EnsureSseNodeTransform() : If nt Is Nothing Then Return
         nt.PosX = CSng(SliderSseNodePosX.Value) : nt.PosY = CSng(SliderSseNodePosY.Value) : nt.PosZ = CSng(SliderSseNodePosZ.Value)
@@ -1916,6 +1923,7 @@ Public Class EditBody_Form
 
     Private Sub OnSseNodeRotChanged(sender As Object, e As EventArgs) _
         Handles SliderSseNodeRotX.ValueChanged, SliderSseNodeRotY.ValueChanged, SliderSseNodeRotZ.ValueChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseNodeRotChanged")
         If _suspendEvents Then Return
         Dim nt = EnsureSseNodeTransform() : If nt Is Nothing Then Return
         ' STANDARD euler degrees (X/Y/Z about the X/Y/Z axes) → matrix → axis-angle radians (the model/render
@@ -1933,6 +1941,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Sub OnSseNodeResetClick(sender As Object, e As EventArgs) Handles ButtonSseNodeReset.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseNodeResetClick")
         If String.IsNullOrEmpty(_sseNodeSelected) Then Return
         Dim p = Preset
         If p Is Nothing OrElse p.SseNodeTransforms Is Nothing Then Return
@@ -2100,6 +2109,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Async Sub OnSseSkinAdd(sender As Object, e As EventArgs) Handles ButtonSseSkinAdd.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinAdd")
         Dim p = Preset
         If p Is Nothing Then Return
         If p.SseSkinOverrides Is Nothing Then p.SseSkinOverrides = New List(Of RaceMenuJslot.JslotSkinOverride)()
@@ -2115,6 +2125,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Async Sub OnSseSkinRemove(sender As Object, e As EventArgs) Handles ButtonSseSkinRemove.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinRemove")
         Dim p = Preset
         Dim idx = ListBoxSseSkinOverrides.SelectedIndex
         If p Is Nothing OrElse p.SseSkinOverrides Is Nothing OrElse idx < 0 OrElse idx >= p.SseSkinOverrides.Count Then Return
@@ -2188,31 +2199,40 @@ Public Class EditBody_Form
     ' 8 one-line Handles delegates (Pick/Clear × 4 fixed slots 0/1/2/7 — literal, per 00-reglas-ui-y-vb §InitializeComponent
     ' §9: N ≤ 8, no For/If in the Designer, so each button needs its own named handler instead of a sender-index lookup).
     Private Sub OnSseSkinTexPick0Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexPick0.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexPick0Click")
         PickSseSkinSlotTexture(0)
     End Sub
     Private Sub OnSseSkinTexClear0Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexClear0.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexClear0Click")
         SetSseSkinSlotTexture(0, "")
     End Sub
     Private Sub OnSseSkinTexPick1Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexPick1.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexPick1Click")
         PickSseSkinSlotTexture(1)
     End Sub
     Private Sub OnSseSkinTexClear1Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexClear1.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexClear1Click")
         SetSseSkinSlotTexture(1, "")
     End Sub
     Private Sub OnSseSkinTexPick2Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexPick2.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexPick2Click")
         PickSseSkinSlotTexture(2)
     End Sub
     Private Sub OnSseSkinTexClear2Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexClear2.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexClear2Click")
         SetSseSkinSlotTexture(2, "")
     End Sub
     Private Sub OnSseSkinTexPick7Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexPick7.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexPick7Click")
         PickSseSkinSlotTexture(7)
     End Sub
     Private Sub OnSseSkinTexClear7Click(sender As Object, e As EventArgs) Handles ButtonSseSkinTexClear7.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTexClear7Click")
         SetSseSkinSlotTexture(7, "")
     End Sub
 
     Private Sub OnSseSkinTintToggled(sender As Object, e As EventArgs) Handles CheckBoxSseSkinTint.CheckedChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTintToggled")
         If _suspendEvents Then Return
         Dim sk = SelectedSseSkinOverride()
         If sk Is Nothing Then Return
@@ -2224,6 +2244,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Sub OnSseSkinTintColor(sender As Object, e As EventArgs) Handles ButtonSseSkinTintColor.Click
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTintColor")
         Dim sk = SelectedSseSkinOverride()
         If sk Is Nothing Then Return
         Using dlg As New ColorDialog() With {.Color = Color.FromArgb(ClampByte(sk.TintR), ClampByte(sk.TintG), ClampByte(sk.TintB))}
@@ -2237,6 +2258,7 @@ Public Class EditBody_Form
     End Sub
 
     Private Sub OnSseSkinTintAlpha(sender As Object, e As EventArgs) Handles SliderSseSkinAlpha.ValueChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseSkinTintAlpha")
         If _suspendEvents Then Return
         Dim sk = SelectedSseSkinOverride()
         If sk Is Nothing Then Return
@@ -2336,6 +2358,7 @@ Public Class EditBody_Form
     ''' <para>Aviso una vez por sesión si el destino no tiene tantos slots (misma regla y mismo texto que el Add;
     ''' el overlay se convierte igual — es legal e inerte hasta que suba la key).</para></summary>
     Private Async Sub OnSseOverlayMagicChanged(sender As Object, e As EventArgs) Handles CheckBoxSseOverlayMagic.CheckedChanged
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnSseOverlayMagicChanged")
         If _suspendEvents Then Return
         Dim p = Preset
         Dim ov = SelectedSseOverlay()
@@ -3359,7 +3382,7 @@ Public Class EditBody_Form
         AddHandler SliderHeightMax.ValueChanged, AddressOf OnHeightMaxChanged
         ' Re-fit once the button comes up: EnsureHeightTrackCovers defers while a mouse button is held, so a
         ' value pushed out of track mid-drag would otherwise keep its thumb pinned until the next edit.
-        ' NOT OnSliderDragEnded — that one kicks a render reload, and height changes nothing on screen.
+        ' NOT OnSliderDragEnded — that one kicks a render reload; the height repaints by the merged pose alone (MostrarAlturaEnVivo).
         AddHandler SliderHeightMin.DragEnded, AddressOf OnHeightDragEnded
         AddHandler SliderHeightMax.DragEnded, AddressOf OnHeightDragEnded
     End Sub
@@ -3436,39 +3459,63 @@ Public Class EditBody_Form
     ''' No-op under SSE, where there is no NAM4 at all and the Max slider is hidden.</summary>
     Private Sub OnHeightMinChanged(sender As Object, e As EventArgs)
         If _heightSyncing Then Return
-        _heightMinUserMoved = True
-        ' AllowExtremeValues means the control accepts anything typed into its box, so the CK limit has to be
-        ' enforced here as well as on commit — otherwise the box would read 5000% while the plugin gets 1000%.
-        EnforceHeightHardLimit(SliderHeightMin)
-        ' Re-fit the tracks: a typed value can land outside them at any moment, not just at seed time.
-        EnsureHeightTrackCovers(SliderHeightMin.Value, SliderHeightMax.Value)
-        If _isSSE Then Return
-        If Not (_hadHeightMax OrElse _heightMaxUserMoved) Then Return
-        If SliderHeightMax.Value >= SliderHeightMin.Value Then Return
-        Dim prevSync As Boolean = _heightSyncing
-        _heightSyncing = True
+        ' pre-S7 paso 8 (F1-H5, «en vivo»): whatever path this edit leaves by, the editor's view shows the height it holds
         Try
-            SliderHeightMax.Value = SliderHeightMin.Value
+            _heightMinUserMoved = True
+            ' AllowExtremeValues means the control accepts anything typed into its box, so the CK limit has to be
+            ' enforced here as well as on commit — otherwise the box would read 5000% while the plugin gets 1000%.
+            EnforceHeightHardLimit(SliderHeightMin)
+            ' Re-fit the tracks: a typed value can land outside them at any moment, not just at seed time.
+            EnsureHeightTrackCovers(SliderHeightMin.Value, SliderHeightMax.Value)
+            If _isSSE Then Return
+            If Not (_hadHeightMax OrElse _heightMaxUserMoved) Then Return
+            If SliderHeightMax.Value >= SliderHeightMin.Value Then Return
+            Dim prevSync As Boolean = _heightSyncing
+            _heightSyncing = True
+            Try
+                SliderHeightMax.Value = SliderHeightMin.Value
+            Finally
+                _heightSyncing = prevSync
+            End Try
         Finally
-            _heightSyncing = prevSync
+            MostrarAlturaEnVivo()
         End Try
     End Sub
 
     Private Sub OnHeightMaxChanged(sender As Object, e As EventArgs)
         If _heightSyncing Then Return
-        _heightMaxUserMoved = True
-        EnforceHeightHardLimit(SliderHeightMax)
-        EnsureHeightTrackCovers(SliderHeightMin.Value, SliderHeightMax.Value)
-        If _isSSE Then Return
-        If Not (_hadHeightMin OrElse _heightMinUserMoved) Then Return
-        If SliderHeightMin.Value <= SliderHeightMax.Value Then Return
-        Dim prevSync As Boolean = _heightSyncing
-        _heightSyncing = True
         Try
-            SliderHeightMin.Value = SliderHeightMax.Value
+            _heightMaxUserMoved = True
+            EnforceHeightHardLimit(SliderHeightMax)
+            EnsureHeightTrackCovers(SliderHeightMin.Value, SliderHeightMax.Value)
+            If _isSSE Then Return
+            If Not (_hadHeightMin OrElse _heightMinUserMoved) Then Return
+            If SliderHeightMin.Value <= SliderHeightMax.Value Then Return
+            Dim prevSync As Boolean = _heightSyncing
+            _heightSyncing = True
+            Try
+                SliderHeightMin.Value = SliderHeightMax.Value
+            Finally
+                _heightSyncing = prevSync
+            End Try
         Finally
-            _heightSyncing = prevSync
+            MostrarAlturaEnVivo()
         End Try
+    End Sub
+
+    ''' <summary>pre-S7 paso 8 (F1-H5, «en vivo», P-H4 of 4-dic; propuesta_pre_s7.md 2.10.6): the height the sliders hold goes to the editor
+    ''' host's state (both caches, NpcRenderHost.EscribirEnLasDosCaches) and the editor's view repaints its merged pose, as every other slider
+    ''' of this editor (MainForm.RebuildAndApplyMergedPose). The same value OK would write (AlturaQueQuedaria). Cancel discards the editor's
+    ''' host: the main view does not change.</summary>
+    Private Sub MostrarAlturaEnVivo()
+        If _editorHost Is Nothing OrElse _mainForm Is Nothing Then Return
+        Dim a = AlturaQueQuedaria()
+        NpcRenderHost.EscribirEnLasDosCaches(_editorHost, Sub(st)
+                                                             st.AlturaDelEditorMin = a.Min
+                                                             st.AlturaDelEditorMax = a.Max
+                                                          End Sub)
+        _mainForm.RebuildAndApplyMergedPose(_editorHost)
+        _editorHost.PreviewCtl.InvalidateRender()
     End Sub
 
     ''' <summary>Persist a Height edit as an <see cref="NpcRecordOverride"/> on the ROOT NPC, MERGING into any
@@ -3481,6 +3528,24 @@ Public Class EditBody_Form
     ''' nothing in game.</summary>
     Private Sub RegisterHeightOverride()
         If _mainForm Is Nothing Then Return
+        Dim a = AlturaQueQuedaria()
+        If Not (a.Min.HasValue OrElse a.Max.HasValue) Then Return
+        ' [X][X] ACA SE LATCHEABA EL DESPRENDIMIENTO, y era un SEGUNDO dueño de la ley. La altura es un
+        ' campo del bucket TRAITS, así que editarla sobre un heredero lo desprende — pero este método corre
+        ' DENTRO de `OnOk`, o sea ANTES de que MainForm abra el aviso de desprendimiento. Escribía
+        ' `TraitsChanged` + el snapshot, y el "No" del aviso sólo restauraba el overlay: el usuario decía que
+        ' NO, leía el cartel «Changes not applied», guardaba, y el ESP salía con el NPC DESPRENDIDO y la
+        ' altura nueva. Bytes que había rechazado explícitamente.
+        ' ⇒ acá ya no se latchea NADA. La altura queda PENDIENTE y la aplica MainForm después de que la
+        ' puerta haya dicho que sí; la resolución de la cadena y el fallo cerrado también viven allá, que es
+        ' donde vive el resto del desprendimiento. La puerta es UNA.
+        If a.Min.HasValue Then _alturaPendienteMin = a.Min
+        If a.Max.HasValue Then _alturaPendienteMax = a.Max
+    End Sub
+
+    ''' <summary>What the Height sliders would write (pre-S7 paso 8: the one computation of RegisterHeightOverride, on OK, and of the live view,
+    ''' MostrarAlturaEnVivo): each side only when it changed and this editor is entitled to author it; Nothing = unchanged.</summary>
+    Private Function AlturaQueQuedaria() As (Min As Single?, Max As Single?)
         ' Quantise to what the box actually shows: the slider reports an unquantised drag position, so without
         ' this a drag would store 1.0240876 while the user read 1.02.
         ' ClampHeight again on the way out: the sliders run with AllowExtremeValues, so the typed path can put
@@ -3515,20 +3580,8 @@ Public Class EditBody_Form
         Dim minChanged As Boolean = mayWriteMin AndAlso mn <> snapMn
         ' NAM4 does not exist in Skyrim — the SSE path never authors it, whatever the hidden slider holds.
         Dim maxChanged As Boolean = (Not _isSSE) AndAlso mayWriteMax AndAlso mx <> snapMx
-        If Not (minChanged OrElse maxChanged) Then Return
-
-        ' [X][X] ACA SE LATCHEABA EL DESPRENDIMIENTO, y era un SEGUNDO dueño de la ley. La altura es un
-        ' campo del bucket TRAITS, así que editarla sobre un heredero lo desprende — pero este método corre
-        ' DENTRO de `OnOk`, o sea ANTES de que MainForm abra el aviso de desprendimiento. Escribía
-        ' `TraitsChanged` + el snapshot, y el "No" del aviso sólo restauraba el overlay: el usuario decía que
-        ' NO, leía el cartel «Changes not applied», guardaba, y el ESP salía con el NPC DESPRENDIDO y la
-        ' altura nueva. Bytes que había rechazado explícitamente.
-        ' ⇒ acá ya no se latchea NADA. La altura queda PENDIENTE y la aplica MainForm después de que la
-        ' puerta haya dicho que sí; la resolución de la cadena y el fallo cerrado también viven allá, que es
-        ' donde vive el resto del desprendimiento. La puerta es UNA.
-        If minChanged Then _alturaPendienteMin = CSng(mn)
-        If maxChanged Then _alturaPendienteMax = CSng(mx)
-    End Sub
+        Return (If(minChanged, CSng(mn), CType(Nothing, Single?)), If(maxChanged, CSng(mx), CType(Nothing, Single?)))
+    End Function
 
     ''' <summary>La altura que el usuario dejó en los sliders y que TODAVÍA no se escribió en ningún lado.
     ''' <para>[X] Nothing = ese slider no cambió. Las lee MainForm después de la puerta del
@@ -3570,6 +3623,7 @@ Public Class EditBody_Form
         End Try
         _heightMinUserMoved = False
         _heightMaxUserMoved = False
+        MostrarAlturaEnVivo()
     End Sub
 
     Private Sub OnOk(sender As Object, e As EventArgs)
@@ -3584,11 +3638,13 @@ Public Class EditBody_Form
         ' mover la altura y aceptar dejaba el formulario sin marcar y el MainForm no repintaba ni marcaba el
         ' NPC como modificado: el usuario movia la altura y la app se comportaba como si no hubiera pasado
         ' nada. Es el unico canal de este editor que vive fuera del overlay.
-        Dim gesto = hubo OrElse HayAlturaPendiente
-        If Not gesto Then RevertOverlay()
         ' Height is the one field here that is NOT carried by the live LooksMenu overlay — commit it now,
         ' before the dialog result is set, so a Cancel/X path (which only rolls back the overlay) writes nothing.
+        ' pre-S7 paso 8 (D-fix; analisis_huesos 6.4): BEFORE `gesto` - HayAlturaPendiente reads what this call loads; after it (800f7ad /
+        ' a4223cd), the height alone was lost
         RegisterHeightOverride()
+        Dim gesto = hubo OrElse HayAlturaPendiente
+        If Not gesto Then RevertOverlay()
         ' Live edits already applied to the overlay; flag MainForm so it reloads its preview.
         HasUncommittedChanges = gesto
         DialogResult = DialogResult.OK
@@ -3633,6 +3689,7 @@ Public Class EditBody_Form
     End Sub
 
     Protected Overrides Sub OnFormClosed(e As FormClosedEventArgs)
+        UniversoDeLaCarga.Tocado("EditBody_Form.OnFormClosed")
         ' Flush any in-flight throttled refresh so OK doesn't leave a deferred render hanging,
         ' then stop the timer so its tick doesn't fire on a disposed form.
         FlushRefresh()
@@ -3653,6 +3710,7 @@ Public Class EditBody_Form
     Private WithEvents EditPreviewControl As PreviewControl = Nothing
 
     Private Async Sub EditBodyForm_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("EditBody_Form.EditBodyForm_Shown")
         EditPreviewControl = New PreviewControl() With {.Dock = System.Windows.Forms.DockStyle.Fill}
         PreviewHostPanel.Controls.Add(EditPreviewControl)
 
@@ -3776,6 +3834,11 @@ Public Class EditBody_Form
         If _seedingToggles Then Return
         If _editorHost Is Nothing Then Return
         _editorHost.Toggles = BuildTogglesFromEditorCheckboxes()
-        _editorHost.ApplyRenderToggleVisibility()
+        ' servoarmadura (§11.1): the armor box is the power armor entry's condition, decided by the main form's one function
+        If sender Is CheckBoxRenderArmor AndAlso _mainForm IsNot Nothing Then
+            _mainForm.AlCambiarLaCasillaDeArmadura(_editorHost)
+        Else
+            _editorHost.ApplyRenderToggleVisibility()
+        End If
     End Sub
 End Class

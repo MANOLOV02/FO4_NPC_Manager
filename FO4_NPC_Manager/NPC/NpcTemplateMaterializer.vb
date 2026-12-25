@@ -38,7 +38,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
     ''' data already wins. Mutates <paramref name="npc"/> in place.</summary>
     ''' <param name="getParsedNpc">Resolver: FormID → parsed <see cref="NPC_Data"/> (Nothing if absent).
     ''' Decoupled from PluginManager so this stays unit-testable.</param>
-    ''' <param name="resolveLvlnPick">Optional: LVLN FormID → the leaf NPC_ FormID to PIN this actor to.
+    ''' <param name="resolveLvlnPick">Optional: (slot, LVLN FormID) → the leaf NPC_ FormID to PIN this actor to (pre-S7 paso 6d, rv6-09).
     ''' Only consulted for Traits, and only when the chain hits a record <paramref name="getParsedNpc"/>
     ''' can't return — i.e. a leveled list. Pinning one leaf is the WHOLE POINT of the editor: a generic
     ''' actor is being turned into a concrete one, and the engine's per-spawn re-roll is exactly what the
@@ -169,8 +169,9 @@ Friend NotInheritable Class NpcTemplateMaterializer
     Friend Shared Function ProbeCategoryOwn(npc As NPC_Data,
                                             category As NPC_TemplateCategory,
                                             getParsedNpc As Func(Of UInteger, NPC_Data),
-                                            resolveLvlnPick As Func(Of UInteger, UInteger),
-                                            firmaDe As Func(Of UInteger, String)) As TraitsResolution
+                                            resolveLvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger),
+                                            firmaDe As Func(Of UInteger, String),
+                                            Optional plantillaDeLaRaiz As UInteger = 0UI) As TraitsResolution
         If npc Is Nothing OrElse Not NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, category) Then
             Return New TraitsResolution With {.Outcome = MaterializeOutcome.NotInheriting}
         End If
@@ -180,7 +181,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                  NPC_TemplateCategory.Keywords, NPC_TemplateCategory.Factions, NPC_TemplateCategory.Inventory,
                  NPC_TemplateCategory.SpellList, NPC_TemplateCategory.AIData,
                  NPC_TemplateCategory.DefaultPackageList, NPC_TemplateCategory.AttackData
-                Return ResolverCadena(npc, category, getParsedNpc, resolveLvlnPick, firmaDe)
+                Return ResolverCadena(npc, category, getParsedNpc, resolveLvlnPick, firmaDe, plantillaDeLaRaiz)
             Case Else
                 Return New TraitsResolution With {.Outcome = MaterializeOutcome.UnsupportedCategory,
                                                   .LogFormID = npc.FormID, .LogEditorId = npc.EditorID,
@@ -250,7 +251,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
     ''' <para>⛔⛔ ES LA UNICA RESOLUCION DE CADENA DE LA APP (DECISIONES 14-sep, punto 11). Habia CINCO
     ''' caminantes con cinco respuestas distintas para la misma cadena: este, el del render
     ''' (`NpcStateResolver.ResolveTraitsStateFromNPC/ResolveInventoryStateFromNPC`, recursivo, con su propia
-    ''' regla de lista), `NpcStateResolver.TerminalDe`, el del panel de detalle
+    ''' regla de lista), `NpcStateResolver.TerminalDe` (borrado en pre-S7 paso 6 §3r con la ley que lo usaba), el del panel de detalle
     ''' (`RecordDetailsTree.ResolverNpcHeredado`, que tomaba la PRIMERA entrada de una lista), el del filtro
     ''' (`NpcFilterIndex.ResolveSource`, que ante un ciclo devolvia el ultimo antes de repetir) y el de los
     ''' nombres heredados (`MainForm.ResolveInheritedFullName`, que cortaba en el primer eslabon CON nombre
@@ -270,16 +271,17 @@ Friend NotInheritable Class NpcTemplateMaterializer
     ''' <param name="firmaDe">FormID -> firma del record o Nothing si no existe (`NpcTemplateHelpers.FirmaDeRecord`).
     ''' ⛔ OBLIGATORIO: separa el puntero a LVLN (se resuelve por hoja) del puntero ILEGIBLE (FO4: origen del bucket
     ''' anterior). Sin firma esas dos clases son indistinguibles y la ley del punto 8 no se puede aplicar.</param>
-    ''' <param name="hojaDeOtroBucket">⛔ RONDA 4 (rev-10): la hoja para la lista de un bucket ANTERIOR (FO4, punto 8), con
-    ''' el bucket que la pide. Es la politica de hoja de ESE bucket, no la de <paramref name="category"/>: el motor comparte
-    ''' la eleccion por LVLN entre buckets (`0x140309E4E`) pero el ancla y el rotulo son del bucket dueño del puntero.
-    ''' Nothing = <paramref name="resolveLvlnPick"/> para todos (los consumidores cuya politica no depende del bucket).</param>
+    ''' <param name="resolveLvlnPick">⛔⛔ pre-S7 paso 6d (rv6-09): LA POLITICA DE HOJA, (ranura, lista) -> hoja. La ranura es el
+    ''' bucket DUEÑO del puntero que pide la lista: <paramref name="category"/> para los eslabones de esta cadena, y el bucket
+    ''' anterior para la lista de un bucket anterior (FO4, punto 8; RONDA 4 rev-10). Con «Calc For Each Template» (ACBS bit 9) cada
+    ''' ranura tira aparte (0x140309E33..E44 / 0x140309F35..F44, P6-5), asi que la misma lista puede dar hojas distintas en dos ranuras:
+    ''' la hoja es la de ESA ranura. Antes era `Func(lista) -> hoja` mas un adaptador que daba la misma hoja a toda ranura.</param>
     Friend Shared Function ResolverCadena(npc As NPC_Data,
                                           category As NPC_TemplateCategory,
                                           getParsedNpc As Func(Of UInteger, NPC_Data),
-                                          resolveLvlnPick As Func(Of UInteger, UInteger),
+                                          resolveLvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger),
                                           firmaDe As Func(Of UInteger, String),
-                                          Optional hojaDeOtroBucket As Func(Of NPC_TemplateCategory, UInteger, UInteger) = Nothing) As TraitsResolution
+                                          Optional plantillaDeLaRaiz As UInteger = 0UI) As TraitsResolution
         Dim res As New TraitsResolution
         If firmaDe Is Nothing Then Throw New ArgumentNullException(NameOf(firmaDe),
             "La sede de cadena necesita la firma del record: sin ella un puntero a LVLN y uno ilegible son la misma clase.")
@@ -309,7 +311,10 @@ Friend NotInheritable Class NpcTemplateMaterializer
                 Return res
             End If
 
-            Dim srcFid = NpcTemplateHelpers.ResolveTemplateSourceFormID(current, category)
+            ' pre-S7 paso 6c (P-LTPT): the legendary template replaces the ROOT's template in every category (0x140309DD8..DE0); the bit
+            ' guard above still applies, because the copy looks at the root's bits (0x140309730, 0x140658282). 0 = the record's own.
+            Dim srcFid = If(plantillaDeLaRaiz <> 0UI AndAlso ReferenceEquals(current, npc), plantillaDeLaRaiz,
+                            NpcTemplateHelpers.ResolveTemplateSourceFormID(current, category))
             ' ⛔ `next_` Nothing al salir de este bloque = EL PUNTERO MURIO: bit sin TPLT/TPTA, record
             ' ilegible, lista sin hoja o hoja que no parsea. Las tres formas son UNA clase y se contestan
             ' juntas mas abajo -- se fueron arreglando de a una y cada vez volvia la que faltaba.
@@ -338,7 +343,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                     ' PIN one leaf and keep walking from it: the leaf may itself inherit Traits, in which case
                     ' the real source is further down the chain.
                     Dim pick As UInteger = 0UI
-                    If resolveLvlnPick IsNot Nothing Then pick = resolveLvlnPick(srcFid)
+                    If resolveLvlnPick IsNot Nothing Then pick = resolveLvlnPick(category, srcFid)
                     If pick = 0UI Then
                         porQueMurio = $"el eslabon 0x{srcFid:X8} no resuelve (ilegible, o lista sin hoja)"
                     Else
@@ -367,11 +372,8 @@ Friend NotInheritable Class NpcTemplateMaterializer
             ' ⛔ Y SOLO con `punteroSinPlantilla` (8-acotado): un puntero a LVLN sin hoja NO toma el bucket anterior.
             If next_ Is Nothing AndAlso punteroSinPlantilla AndAlso Not EsSse(current.Record) Then
                 Dim previoDeLista As Boolean = False
-                Dim hojaPorBucket As Func(Of NPC_TemplateCategory, UInteger, UInteger) = hojaDeOtroBucket
-                If hojaPorBucket Is Nothing AndAlso resolveLvlnPick IsNot Nothing Then
-                    hojaPorBucket = Function(b As NPC_TemplateCategory, lista As UInteger) resolveLvlnPick(lista)
-                End If
-                Dim previo = OrigenDelBucketAnterior(current, category, getParsedNpc, hojaPorBucket, firmaDe, previoDeLista)
+                Dim previo = OrigenDelBucketAnterior(current, category, getParsedNpc, resolveLvlnPick, firmaDe, previoDeLista,
+                                                     If(ReferenceEquals(current, npc), plantillaDeLaRaiz, 0UI))
                 If previo IsNot Nothing Then
                     If Not seen.Add(previo.FormID) Then
                         res.Outcome = MaterializeOutcome.Unresolvable
@@ -423,7 +425,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
     ''' <para>MEDIDO (1-oct-2026, Base Data, orden de carga completo, `TemplateMaterializeProbe --censo-nombres-lista`):
     ''' SSE 3512 herederos, 731 con mas de una fuente (hasta 31); FO4 1913, 1072 (hasta 30). Ninguna cadena pregunta
     ''' mas de una lista; ninguna rama sin fuente.</para></summary>
-    ''' <param name="hojasDe">Lista -> sus hojas NPC_ en el orden del archivo (`NpcTemplateHelpers.HojasMemorizadas`).</param>
+    ''' <param name="hojasDe">Lista -> sus hojas NPC_ en el orden del archivo (the law at the names row's level, `LeveledListLaw.HojasPosiblesPorLista`, rv-92).</param>
     Friend Shared Function FuentesPosibles(npc As NPC_Data,
                                            category As NPC_TemplateCategory,
                                            getParsedNpc As Func(Of UInteger, NPC_Data),
@@ -447,7 +449,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                                    If libre = 0UI Then libre = lista
                                    Return hs(0)
                                End Function
-            Dim r = ResolverCadena(npc, category, getParsedNpc, hojaAsignada, firmaDe)
+            Dim r = ResolverCadena(npc, category, getParsedNpc, Function(b As NPC_TemplateCategory, l As UInteger) hojaAsignada(l), firmaDe)
             corridas += 1
             If libre <> 0UI Then
                 ' Al reves: la pila saca la ultima primero, y las fuentes salen en el orden del archivo.
@@ -516,7 +518,8 @@ Friend NotInheritable Class NpcTemplateMaterializer
                                                     getParsedNpc As Func(Of UInteger, NPC_Data),
                                                     resolveLvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger),
                                                     firmaDe As Func(Of UInteger, String),
-                                                    ByRef deLista As Boolean) As NPC_Data
+                                                    ByRef deLista As Boolean,
+                                                    Optional plantillaDelEslabon As UInteger = 0UI) As NPC_Data
         deLista = False
         Dim hasta = Array.IndexOf(OrdenDeCopiaFo4, category)
         If hasta < 0 Then Return Nothing
@@ -528,7 +531,8 @@ Friend NotInheritable Class NpcTemplateMaterializer
             ' no toca el origen. `ResolveTemplateSourceFormID` no mira el bit, asi que la guarda va aca.
             If Not NpcTemplateHelpers.HasTemplateFlag(eslabon.Record.ConfigurationTemplateFlags,
                                                       OrdenDeCopiaFo4(i)) Then Continue For
-            Dim ptr = NpcTemplateHelpers.ResolveTemplateSourceFormID(eslabon, OrdenDeCopiaFo4(i))
+            ' pre-S7 paso 6c (P-LTPT): the root's pointer of every bucket is the legendary template when it is chosen (0x140309DD8..DE0)
+            Dim ptr = If(plantillaDelEslabon <> 0UI, plantillaDelEslabon, NpcTemplateHelpers.ResolveTemplateSourceFormID(eslabon, OrdenDeCopiaFo4(i)))
             If ptr = 0UI Then Continue For
             Dim n = getParsedNpc(ptr)
             Dim viaLista = False
@@ -647,7 +651,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
     Friend Shared Function ResolveEffectiveSourceForEditor(npc As NPC_Data,
                                                             category As NPC_TemplateCategory,
                                                             getParsedNpc As Func(Of UInteger, NPC_Data),
-                                                            resolveLvlnPick As Func(Of UInteger, UInteger),
+                                                            resolveLvlnPick As Func(Of NPC_TemplateCategory, UInteger, UInteger),
                                                             firmaDe As Func(Of UInteger, String)) As NPC_Data
         If npc Is Nothing OrElse Not NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, category) Then Return npc
         Dim resolution = ResolverCadena(npc, category, getParsedNpc, resolveLvlnPick, firmaDe)
@@ -782,13 +786,10 @@ Friend NotInheritable Class NpcTemplateMaterializer
         Else
             d.QuitarSubrecord("QNAM")
         End If
-        If s.PesoDelCuerpo(0).HasValue OrElse s.PesoDelCuerpo(1).HasValue OrElse s.PesoDelCuerpo(2).HasValue Then
-            d.PonerPesoDelCuerpo(0, s.PesoDelCuerpo(0))
-            d.PonerPesoDelCuerpo(1, s.PesoDelCuerpo(1))
-            d.PonerPesoDelCuerpo(2, s.PesoDelCuerpo(2))
-        Else
-            d.QuitarSubrecord("MWGT")
-        End If
+        ' MWGT TAL CUAL (pre-S7 paso 11, revisor ronda 11-2 rev11-04, decision del usuario del 14-dic): los tres floats crudos de la fuente,
+        ' el centinela incluido, o sin el subregistro si la fuente no lo trae. Antes, un 7F7FFFFF x3 («Default»: el motor sortea,
+        ' 0x14065A525..53A) se leia como «sin valor» y el destino quedaba SIN MWGT (el motor: el 1/3 del constructor, 0x14064ED33..5B).
+        d.CopiarPesoCrudo(s)
         d.PonerPartesDeCabeza(s.PartesDeCabeza())
         d.PonerMorfosDeCara(s.MorfosDeCara())
         CopiarCapasDeTinte(d, s)
@@ -814,10 +815,13 @@ Friend NotInheritable Class NpcTemplateMaterializer
         ' Object Template (OBTS) — las combinaciones de mods de los robots. NO la posee el overlay (nunca las
         ' toca). El editor de Object Template las reescribe DESPUES de que MakeCategoryOwn vuelve.
         d.ReemplazarCombinations(s.CombinacionesDelNpc())
-        ' APPR (Attach Parent Slots) — viaja por la cadena de Traits junto con OBTS y alimenta el filtro del
-        ' pool de enganches en ObjectTemplateResolver, asi que soltarlo dejaria al robot con combinaciones que
-        ' ya no puede filtrar. MEDIDO: 0 NPC pierden un valor en los dos load orders de vanilla (los
-        ' templateados duplican APPR en su propio record); se materializa por el mismo motivo que OBTS.
+        ' APPR (Attach Parent Slots) — viaja por la cadena de Traits: el motor COPIA el BGSAttachParentArray
+        ' entero de la hoja de la ranura 0 (Fallout4.exe 0x140658482..49A: NPC+0x220 <- hoja+0x220 con
+        ' CopyComponent 0x14024E9E0, que pisa el arreglo), junto con el OBJT (0x14065849D..4B8) y la raza
+        ' (0x1406582F1..2FC). Alimenta la semilla de ObjectTemplateResolver.SemillaNpc, que le suma la APPA de
+        ' la raza de la hoja (0x140657D80). MEDIDO (re\paso3\semilla\medir_semilla.txt): en 209 pares
+        ' (NPC, hoja) la semilla del NPC propio (su APPR y su raza) no es la de la hoja (p. ej. DLC01LvlMechBot
+        ' dlcrobot.esm:001A83 trae eyebot_eyebotzapper; sus hojas, ap_bot_botcore/botlegs por la raza).
         d.PonerRanurasDeEnganche(s.RanurasDeEnganche())
     End Sub
 
@@ -1186,7 +1190,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
 
     ''' <summary>El juego, deducido del RECORD y no de un global: `NpcSSE` y `NpcFO4` son las dos
     ''' clases concretas, y el materializador ya baja a ellas con `TryCast` en otros cuatro sitios.</summary>
-    Private Shared Function EsSse(r As Canon.INpc) As Boolean
+    Friend Shared Function EsSse(r As Canon.INpc) As Boolean
         Return TypeOf r Is Canon.NpcSSE
     End Function
 

@@ -74,6 +74,10 @@ Public Module FaceGenBuilder
         ''' <summary>First texture-bake failure reason (exception type + message + slot/size/format, or the
         ''' bail reason). Representative message for the user-facing summary. Empty when TextureSlotsFailed=0.</summary>
         Public Property TextureFailureDetail As String = ""
+        ''' <summary>pre-S7 paso 6d (propuesta §2.10.4, rv-83): the bake's notices for its log, in English (BakeAllRunner writes them after
+        ''' the NPC's line). Today: in SSE, a slot whose leveled list gives no actor at the bake's List level (the game deletes the reference,
+        ''' 0x1401DCEE0; LeveledListLaw.HojaPorDefecto gives 0): the chain goes on with its last resolved template.</summary>
+        Public ReadOnly Property Avisos As New List(Of String)
 
         ''' <summary>Sueltos que ESTE bake dejo FUERA del layout por NPC y que su NIF referencia, como
         ''' rutas relativas a Data. Hoy: el clon de UV vanilla de la nuca de gul
@@ -313,8 +317,9 @@ Public Module FaceGenBuilder
         ("skin-blend", ParityAxis.VectorVsScalar, AddressOf SkinningHelper.SkinningSimdSelfTest)
     }
     ' `skin-blend`: corre la funcion REAL SkinningHelper.BlendBoneMatrices por sus dos caminos (con paleta
-    ' plana ⇒ vectorial, sin paleta ⇒ escalar) y los compara bit a bit. El bake usa esa misma ley
-    ' (SkinBakeMath / FaceGenBuildPipeline), asi que una divergencia ahi saldria a los vertices horneados.
+    ' plana ⇒ vectorial, sin paleta ⇒ escalar) y los compara bit a bit. Desde pre-S7 paso 12 el bake de Fallout 4 NO la usa (mezcla
+    ' con la ley del Creation Kit, CkBakeVertex.SkinBlend, juzgada por ParityGate engine-compositor [ec-bake-vertex]); queda aca porque
+    ' es el unico sitio donde corre en el proceso del usuario para los demas consumidores de BlendBoneMatrices (la vista CPU, el exportador).
     ' El comentario va ACA y no adentro del inicializador: VB no acepta una linea de comentario entre los
     ' elementos de un `From { ... }` (BC30201) — cuesta un build entero descubrirlo.
 
@@ -790,7 +795,8 @@ Public Module FaceGenBuilder
 
         ' Toma el contexto GL para ESTE bake antes de cualquier operacion GL. El "contexto actual" de
         ' OpenTK es por HILO y a nivel proceso, y coexisten varios PreviewControl (MainForm, EditFace,
-        ' EditBody...): el OnPaint de cualquiera hace MakeCurrent sobre el suyo y nos roba el contexto.
+        ' EditBody...): el cuadro de cualquiera hace MakeCurrent sobre el suyo y lo deja asi. Lo dibuja el lazo de
+        ' mensajes (su OnPaint solo lo pide: PreviewControl.DrawRequestedFrame), o sea antes de este bake.
         ' Sin este guard las operaciones GL del bake apuntan al contexto que quedo activo.
         ' El gate es WriteGPUSandboxOutput (el flag que realmente corre GL), NO DebugMode: sin GL el
         ' bake es 100 % CPU y puede correr en un thread de fondo, donde MakeCurrent FALLARIA porque el
@@ -832,6 +838,15 @@ Public Module FaceGenBuilder
         Dim npcData = horneado.Datos
         Dim state As MainForm.NPCVisualState = horneado.Estado
         Dim result As New BuildResult()
+        ' pre-S7 paso 6d (propuesta §2.10.4: «en SSE, una lista sin actor posible sin pantalla da 0 y ResolverCadena sigue con el ultimo
+        ' eslabon ... con una linea en ingles en el log del horneado»): a slot of the bake's state whose leveled list (a readable LVLN) gave
+        ' leaf 0 - SSE's «no actor» (0x1401DCEE0, LeveledListLaw.HojaPorDefecto) at the bake's List level (1 without a screen).
+        If state IsNot Nothing AndAlso LeveledListLaw.JuegoDeLaSesion() = LeveledListLaw.Juego.SkyrimSE AndAlso
+           state.HojasPorRanura.Values.Any(Function(h) h.Hoja = 0UI AndAlso h.Lista <> 0UI AndAlso
+                                                     pluginManager.GetRecord(h.Lista)?.Header.Signature = "LVLN") Then
+            result.Avisos.Add($"{NpcManagerFormat.DescribeNpc(npcData)}: the leveled list gives no actor at list level {Math.Max(1, state.NivelDeLista)}; " &
+                              "baked from the last resolved template.")
+        End If
 
         Dim originPlugin = pluginManager.GetOriginatingPluginName(npcFormID)
         If String.IsNullOrEmpty(originPlugin) Then
@@ -939,13 +954,23 @@ Public Module FaceGenBuilder
         ' Shapes con `_faceBones` cargado pero sin ninguna shape que matchee ⇒ se escriben SIN morphear.
         ' Se cuenta y se loguea (FormID + shape) para que la caída no sea silenciosa.
         Dim shapesFbnsUnmatched As Integer = 0
-        ' FO4 sin `_faceBones`, morpheada por el fallback de chargen-morphs. El radio esperado es chico
-        ' (cabezas infantiles): un número grande acá es señal de alarma, no de éxito.
+        ' FO4 sin insumo `_faceBones` (sin archivo, o raza sin «Has Facial Rig»: MeshPathHelpers.FaceBonesDeHeadPart), morpheada por
+        ' vértice como el modelo B del CK. El radio esperado es chico (cabezas infantiles y esas razas): un número grande acá es señal de alarma.
         Dim shapesFo4NoFbnsMorphed As Integer = 0
         ' FO4, shape SIN _faceBones y SIN bakeState => escrita NEUTRA. Es la caida silenciosa que QUEDA
         ' despues del fix; se cuenta y se reporta en el Summary por el mismo motivo que shapesFbnsUnmatched:
         ' si solo vive en el log, un batch con logging apagado canta exito.
         Dim shapesFo4NoFbnsNoMorph As Integer = 0
+        ' pre-S7 paso 12, ronda 12 (rev12-02): shapes the CK would NOT bake (FaceGenBuildPipeline.MotivoSinHornear: a new bone missing from
+        ' the scene, a bone CreateCustomizationRemap does not find, the reads past the data the user decided not to bake, rev12-04...): they
+        ' are written as the plain NIF, without the chargen morph. Counted per reason and logged ([FACEGEN-CK], by the pipeline), like
+        ' shapesFbnsUnmatched: never a silent fall.
+        Dim shapesCkSinHornear As New SortedDictionary(Of FaceGenBuildPipeline.MotivoSinHornear, Integer)
+        ' CustomizationRemapData of a length other than 12 per vertex that is baked anyway (longer: the CK reads the first 12 n bytes and only
+        ' warns, CK 0x142B7E486..4AB), and coordinates written with the CK's half conversion (CkBakeVertex.HalfDelCk) where it differs from
+        ' round-to-nearest-even: both go to the summary.
+        Dim shapesRemapDeLargoDistinto As Integer = 0
+        Dim coordenadasConvertidasComoElCk As Integer = 0
         ' El bake de texturas FaceCustomization (FO4) es PER-NPC y no per-shape: los 3 DDS se llaman
         ' <formID>_d/_msn/_s y no llevan nada de la shape, asi que este flag lo corre una sola vez.
         Dim fo4FaceTexturesBaked As Boolean = False
@@ -980,7 +1005,8 @@ Public Module FaceGenBuilder
         ' veces --`EstadoDelHorneado` y esta-- y cada caminata re-parsea, sondea y copia el record.
         Dim bakeState As FaceGenBuildPipeline.BakeState =
             FaceGenBuildPipeline.BuildBakeState(npcFormID, pluginManager, appliedPresets, regionsFile,
-                                                Nothing, npcDataResuelto:=npcData)
+                                                Nothing, npcDataResuelto:=npcData,
+                                                cadenaDeHeadParts:=HeadPartResolver.BakeShapeChain(state.RaceFormID, state.IsFemale, state.HeadPartFormIDs, resHeadParts))
         ' Names of every bone the actor's face + body skeletons expose. Used below
         ' to drop source shapes whose skin references a bone outside this set
         ' (CK-equivalent filter — see the call site for the rationale).
@@ -1035,9 +1061,9 @@ Public Module FaceGenBuilder
             ' empíricamente — 11/11 shapes en Alijo — que el bake de CK usa la bone palette
             ' del ORIGINAL, no la del _facebones. El _facebones agrega face bones al skin
             ' partition para soporte runtime de FMRS pero CK al bakear los descarta.
-            ' (faceBonesKey solo se usa para diagnóstico three-way; no se carga para clonar.)
+            ' faceBonesKey no se clona: es el insumo de BakeShape (el modelo A), y "" si no hay archivo o la raza no tiene «Has Facial Rig».
             Dim baseKey = MeshPathHelpers.NormalizeMeshKey(hdpt.ModelFileName)
-            Dim faceBonesKey = MeshPathHelpers.TryGetFaceBonesVariant(baseKey)
+            Dim faceBonesKey = MeshPathHelpers.FaceBonesDeHeadPart(bakeState?.Race, baseKey)
             Dim sourceKey = baseKey
 
             Dim srcNif As Nifcontent_Class_Manolo = Nothing
@@ -1142,8 +1168,10 @@ Public Module FaceGenBuilder
                 If actorBoneNames IsNot Nothing AndAlso actorBoneNames.Count > 0 Then
                     Try
                         Dim sti = TryCast(srcShape, NiflySharp.Blocks.BSTriShape)
-                        If sti IsNot Nothing AndAlso sti.SkinInstanceRef IsNot Nothing AndAlso sti.SkinInstanceRef.Index >= 0 Then
-                            Dim skBlk = srcNif.Blocks(sti.SkinInstanceRef.Index)
+                        ' skin sin huesos (user decision of 18-dec-2026): the one test of the engine's skin (EngineSkinLaw.HasSkin: a link to no
+                        ' block of the file is no skin, not an exception) and the block by GetBlock
+                        If sti IsNot Nothing AndAlso EngineSkinLaw.HasSkin(srcNif, sti) Then
+                            Dim skBlk = srcNif.GetBlock(sti.SkinInstanceRef)
                             ' Nombres de hueso del skin, POR JUEGO. FO4 = BSSkin::Instance;
                             ' SSE = NiSkinInstance / BSDismemberSkinInstance (hereda de NiSkinInstance).
                             ' Antes este sitio SÓLO hacía TryCast a BSSkin_Instance ⇒ en un bake SSE el
@@ -1482,17 +1510,16 @@ Public Module FaceGenBuilder
                         ' CK reference NIF — that's the only honest "what's on disk vs CK"
                         ' comparison.
 
-                        ' --- ITERATION 3: bake the shape. Load the matching FBNS source on
-                        ' demand, hand it (and the cloned ORIG) to FaceGenBuildPipeline.BakeShape
-                        ' which (a) computes v_world by skinning the FBNS shape with the FMRS
-                        ' pose-applied face skel + body skel (= what the runtime renderer
-                        ' produces), then (b) writes v_baked = inv(Mtot_orig) × v_world into
-                        ' the cloned ORIG so its body-only skin partition lands each vertex at
-                        ' the same world position the renderer's FBNS skin path would.
+                        ' --- ITERATION 3: bake the shape as the FO4 Creation Kit does (pre-S7 paso 12, F1-5). Load the
+                        ' matching _faceBones source on demand and hand it, with the cloned plain shape, to
+                        ' FaceGenBuildPipeline.BakeShape: model A (the _faceBones shape with the chargen morphs and the FMRS
+                        ' pose of the face and body skeletons) gives ONE palette, the source's (CK 0x142B7E854 -> 0x142B81F90);
+                        ' each vertex is blended with the source record and that palette and brought back with the remap record
+                        ' and the same palette, inverted (CK ApplyCustomizationRemap 0x142B7E7F0, CkBakeVertex.VerticeDelHorneado,
+                        ' float32), and written into the cloned plain shape as the CK's halves (CkBakeVertex.HalfDelCk).
                         '
-                        ' The FBNS NIF is loaded only when present (HDPTs without _facebones
-                        ' variant fall back to the cloned ORIG-bind vertices, no further math).
-                        ' Chargen TRI morphs are folded into v_world inside ComputeWorldVerticesForShape.
+                        ' faceBonesKey is "" without a _faceBones file or when the race has no «Has Facial Rig» (FaceBonesDeHeadPart): those
+                        ' shapes are morphed by the ElseIf below. A shape the CK would not bake is written as the plain NIF and counted per reason.
                         If bakeState IsNot Nothing AndAlso faceBonesKey <> "" Then
                             Dim fbnsNif As Nifcontent_Class_Manolo = Nothing
                             If Not loadedSources.TryGetValue(faceBonesKey, fbnsNif) Then
@@ -1568,10 +1595,18 @@ Public Module FaceGenBuilder
                                         Logger.LogLazy(Function() $"[FACEGEN-FBNS] tier3 (single-shape fallback, NO tiene contraparte en el CK) npc=0x{npcFormID:X8} shape='{shNameT3}' fbns='{faceBonesKey}'")
                                     End If
                                     Dim tMs = Stopwatch.GetTimestamp()
-                                    Dim baked = FaceGenBuildPipeline.BakeShape(bakeState, nif, cloned, fbnsNif, fbnsShape, hdpt.ArchivoDeDeformacion(2UI), srcNif:=srcNif, srcShape:=srcShape, raceMorphTriPath:=hdpt.ArchivoDeDeformacion(0UI))
+                                    Dim informe As New FaceGenBuildPipeline.InformeDelHorneado
+                                    Dim baked = FaceGenBuildPipeline.BakeShape(bakeState, nif, cloned, fbnsNif, fbnsShape, hdpt.ArchivoDeDeformacion(2UI), raceMorphTriPath:=hdpt.ArchivoDeDeformacion(0UI), informe:=informe)
                                     PhaseAdd(BakePhase.MorphSkin, tMs)
+                                    If informe.RemapDeLargoDistinto Then shapesRemapDeLargoDistinto += 1
+                                    coordenadasConvertidasComoElCk += informe.CoordenadasConvertidasComoElCk
                                     If baked Then
                                         shapesMorphed += 1
+                                    Else
+                                        ' The pipeline logged the reason ([FACEGEN-CK]); here it is counted for the summary.
+                                        Dim nMot As Integer = 0
+                                        shapesCkSinHornear.TryGetValue(informe.Motivo, nMot)
+                                        shapesCkSinHornear(informe.Motivo) = nMot + 1
                                     End If
                                 Else
                                     ' CAÍDA SILENCIOSA — ya no. El FBNS cargó pero ninguna de sus shapes matcheó,
@@ -1589,8 +1624,8 @@ Public Module FaceGenBuilder
                         ElseIf bakeState IsNot Nothing Then
                             ' Morph por vertice del mesh neutro. Entran LOS DOS JUEGOS: SSE no tiene rig
                             ' _faceBones / FMRS / skin-rebind, asi que su cabeza es un morph puro y la rama
-                            ' BakeShape de arriba nunca corre; FO4 entra cuando la shape no tiene _faceBones.nif
-                            ' (p.ej. las cabezas infantiles). ⛔ Sin esto se escribia NEUTRA en silencio y el
+                            ' BakeShape de arriba nunca corre; FO4 entra cuando no hay insumo: la shape no tiene _faceBones.nif
+                            ' (p.ej. las cabezas infantiles) o la raza no tiene «Has Facial Rig» (FaceBonesDeHeadPart). ⛔ Sin esto se escribia NEUTRA en silencio y el
                             ' batch la contaba como exito.
                             ' El mesh-tri es el SkinnyMorph (morph de PESO del actor) y su fuente autoritativa y
                             ' UNICA es HDPT NAM0=1: el CK lo aplica solo si el record lo declara. ⛔ No adivinarlo
@@ -2108,9 +2143,19 @@ Public Module FaceGenBuilder
         If shapesFo4NoFbnsNoMorph > 0 Then
             result.Summary &= $" | WARNING: {shapesFo4NoFbnsNoMorph} FO4 shape(s) with no _faceBones and no bakeState — written WITHOUT morphing, see [FACEGEN-FBNS] log"
         End If
+        If shapesCkSinHornear.Count > 0 Then
+            result.Summary &= $" | WARNING: {shapesCkSinHornear.Values.Sum()} shape(s) the Creation Kit would not bake — written WITHOUT the chargen morph (" &
+                              String.Join(", ", shapesCkSinHornear.Select(Function(kv) $"{kv.Value} {kv.Key}")) & "), see [FACEGEN-CK] log"
+        End If
+        If shapesRemapDeLargoDistinto > 0 Then
+            result.Summary &= $" | WARNING: {shapesRemapDeLargoDistinto} shape(s) with a CustomizationRemapData size mismatch, baked with its first 12 bytes per vertex as the CK does, see [FACEGEN-CK] log"
+        End If
+        If coordenadasConvertidasComoElCk > 0 Then
+            result.Summary &= $" | {coordenadasConvertidasComoElCk} baked coordinate(s) written with the CK's half conversion (different from round-to-nearest-even), see [FACEGEN-CK] log"
+        End If
         If shapesFo4NoFbnsMorphed > 0 AndAlso Logger.Enabled Then
             Dim nMorphedNoFbns = shapesFo4NoFbnsMorphed
-            Logger.LogLazy(Function() $"[FACEGEN-FBNS] FO4 sin _faceBones: {nMorphedNoFbns} shape(s) morpheadas por el fallback de chargen-morphs (npc=0x{npcFormID:X8})")
+            Logger.LogLazy(Function() $"[FACEGEN-FBNS] FO4 sin insumo _faceBones (sin archivo, o raza sin «Has Facial Rig»): {nMorphedNoFbns} shape(s) con los morphs de vértice de la malla plana (npc=0x{npcFormID:X8})")
         End If
         If shapesFailed > 0 Then
             result.Summary &= $" | WARNING: {shapesFailed} shape(s) DROPPED by an exception — see [FACEBAKE] log"
@@ -2202,6 +2247,14 @@ Public Module FaceGenBuilder
     ''' pieza al equipar, así que el caller NO aplica oclusión de pelo/barba y prefiere under-hide. Ojo: una
     ''' ARMO determinista SÍ aporta sus slots aunque OTROS items sean LVLI.</para>
     ''' <para>Sin RNG: sólo mira los items DIRECTOS del outfit, no samplea ni expande listas.</para></summary>
+#If DEBUG Then
+    ''' <summary>Costura de arnes (EstadoAbGate --variant-guardar, hl-01): los slots de cabeza del atuendo con los que el horneado decide que pelo,
+    ''' barba y boca tapa (<see cref="ResolveOutfitHeadwearSlots"/>, la misma llamada que BuildCharGen).</summary>
+    Friend Function SlotsDeCabezaDelAtuendoParaArnes(npcData As NPC_Data, pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
+        Return ResolveOutfitHeadwearSlots(npcData, pluginManager)
+    End Function
+#End If
+
     Private Function ResolveOutfitHeadwearSlots(npcData As NPC_Data,
                                                 pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
         Dim slots As UInteger = 0UI
@@ -2241,32 +2294,20 @@ Public Module FaceGenBuilder
                         End Function
         Dim effectiveArmorRaces = NpcRenderContext.WalkArmorRaceChain(
             npcData.Record.Race, Function(fid As UInteger) pluginManager.GetRecord(fid), parseRace)
-        Dim paKywdFid As UInteger = MainForm.FindArmorTypePowerKeywordFid(pluginManager)
-        Dim raceIsPa As Boolean = False
-        If paKywdFid <> 0UI AndAlso npcData.Record.Race <> 0UI Then
-            Dim raceRec = pluginManager.GetRecord(npcData.Record.Race)
-            If raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE" Then
-                raceIsPa = MainForm.IsPowerArmorRaceData(parseRace(raceRec), paKywdFid, parseArmo)
-            End If
-        End If
-
-        ' Contexto de la ley única para el bake: los mismos resolvers de arriba (sin NpcRenderContext) y el
-        ' gate PA ya calculado. RENDER == BAKE: de acá sale EXACTAMENTE el mismo footprint que en el render.
+        ' Contexto de la ley única para el bake: los mismos resolvers de arriba (sin NpcRenderContext). RENDER == BAKE: de acá sale
+        ' EXACTAMENTE el mismo footprint que en el render (servoarmadura §11.4: la ley ya no descarta piezas de servoarmadura; el horneado
+        ' sigue la regla del CK para qué tapa el pelo, no la del juego en marcha).
         ' ArmoResolver/ArmaResolver viven en EquipResolver (Records\, no se toca) y siguen pidiendo el
         ' modelo *_Data legado: se puentea acá con los mismos parseArmo/parseArma de arriba. Nota: este
         ' inicializador NO admite comentarios intercalados entre sus miembros — el VB de este proyecto
-        ' los desarma en cuanto uno de los miembros es un lambda multilínea (IsPowerArmorArmo más abajo).
+        ' los desarma en cuanto uno de los miembros es un lambda multilínea.
         Dim eqCtx As New EquipResolver.EquipContext With {
             .PluginManager = pluginManager,
             .RaceFormID = npcData.Record.Race,
             .IsFemale = npcData.Record.ConfigurationFlagsFemale,
             .EffectiveArmorRaces = effectiveArmorRaces,
             .ArmoResolver = parseArmo,
-            .ArmaResolver = parseArma,
-            .IsPowerArmorArmo = Function(fid As UInteger, vista As Canon.IArmo)
-                                    Return vista IsNot Nothing AndAlso MainForm.IsPowerArmorArmoData(vista, paKywdFid)
-                                End Function,
-            .IsPowerArmorRace = raceIsPa}
+            .ArmaResolver = parseArma}
 
         For Each itemFID In otft.Prendas()
             If itemFID = 0UI Then Continue For
@@ -2439,10 +2480,12 @@ Public Module FaceGenBuilder
     ''' inventar una sería peor que no tener ninguna. <b>La LEY sigue en pie</b> (se verificó por conducta,
     ''' no por esta VA); lo que se retira es la cita.</para>
     ''' <para>Consumidores: el bake de FaceGen y el export a NIF. Ver 30-fo4-material-vs-nif.</para></summary>
+    ''' <param name="wetnessAsDrawn">Sólo el export: la humedad que dibuja la vista (Save_To_Shader). El bake escribe la del CK.</param>
     Friend Sub TranscribeResolvedMaterialToShader(nif As Nifcontent_Class_Manolo,
                                                   shape As INiShape,
                                                   mat As FO4UnifiedMaterial_Class,
-                                                  skinTintAlpha As Single)
+                                                  skinTintAlpha As Single,
+                                                  Optional wetnessAsDrawn As Boolean = False)
         If nif Is Nothing OrElse shape Is Nothing OrElse mat Is Nothing Then Return
         Dim shad = nif.GetShader(shape)
         If shad Is Nothing Then
@@ -2472,7 +2515,7 @@ Public Module FaceGenBuilder
                 ' value is NPC-level, not a BGSM field, so the app provides it (same split as the skin
                 ' tone COLOR which the resolver puts in HairTintColor and the library writes).
                 mat.SkinTintAlpha = skinTintAlpha
-                mat.Save_To_Shader(nif, shape, bsls, slot5Path, transcription:=True)
+                mat.Save_To_Shader(nif, shape, bsls, slot5Path, transcription:=True, wetnessAsDrawn:=wetnessAsDrawn)
                 ' CK al bakear el FaceGen deja shad.Name vacío en el shader inline (no
                 ' linkea al BGSM external). Replicamos eso para que el .nif sea standalone
                 ' (todos los datos del material viven embedded en el shader, sin depender

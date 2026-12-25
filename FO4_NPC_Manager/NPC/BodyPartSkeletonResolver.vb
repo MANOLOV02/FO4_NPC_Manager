@@ -29,18 +29,8 @@ Public Module BodyPartSkeletonResolver
 
         Dim raceRec = pluginManager.GetRecord(raceFormID)
         If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return Nothing
-        Dim race = Canon.CanonRecords.Race(raceRec, pluginManager)
-        If race Is Nothing OrElse race.BodyPartData = 0UI Then
-            Return Nothing
-        End If
-
-        Dim bptdRec = pluginManager.GetRecord(race.BodyPartData)
-        If bptdRec Is Nothing OrElse bptdRec.Header.Signature <> "BPTD" Then
-            Return Nothing
-        End If
-
-        Dim bptd = Canon.CanonRecords.Bptd(bptdRec, pluginManager)
-        If String.IsNullOrEmpty(bptd.ModelFileName) Then
+        Dim bptd = ConnectPointTreeLaw.BptdDeLaRaza(Canon.CanonRecords.Race(raceRec, pluginManager), pluginManager)
+        If bptd Is Nothing OrElse String.IsNullOrEmpty(bptd.ModelFileName) Then
             Return Nothing
         End If
 

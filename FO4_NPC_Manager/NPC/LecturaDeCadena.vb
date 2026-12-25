@@ -19,20 +19,32 @@ Public NotInheritable Class LecturaDeCadena
     ''' <summary>FormID -> NPC. Nothing = el parse del plugin (<see cref="Resuelta"/>).</summary>
     Public Leer As Func(Of UInteger, NPC_Data)
 
-    ''' <summary>Raiz de la cadena -> resolvedor de hoja de lista nivelada. Nothing (o que devuelva Nothing) = la politica
-    ''' sin pantalla (<see cref="Resuelta"/>).</summary>
-    Public HojaPara As Func(Of UInteger, Func(Of UInteger, UInteger))
+    ''' <summary>Raiz de la cadena -> resolvedor de hoja de lista nivelada, (ranura, lista) -> hoja (pre-S7 paso 6d, rv6-09: la ranura
+    ''' en la clave). Nothing (o que devuelva Nothing) = la politica sin pantalla (<see cref="Resuelta"/>).</summary>
+    Public HojaPara As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger))
 
-    ''' <summary>⛔ LA UNICA SEDE DE LOS DEFAULTS: el lector y la hoja con los que se camina la cadena de
-    ''' <paramref name="raiz"/>.</summary>
-    Friend Function Resuelta(raiz As UInteger) As (Leer As Func(Of UInteger, NPC_Data), Hoja As Func(Of UInteger, UInteger))
+    ''' <summary>pre-S7 paso 6d (rv-82, RENDER == BAKE, decision del usuario del 5-dic; propuesta §2.10.4 «El horneado, el guardado y los
+    ''' tintes con la misma eleccion que la vista»): raiz -> las elecciones de la vista con las que se camina su cadena (la hoja de cada
+    ''' ranura y el List level, la legendaria anclada, la combinacion del Object Template con su contexto y la ropa), como el ancla inmutable
+    ''' que ya las lleva (<see cref="NpcStateResolver.LeveledLeafPin"/>, armada por <c>LeveledLeafPin.DelEstado</c> desde el estado
+    ''' publicado). Nothing (o que devuelva Nothing) = sin pantalla: la ley con los valores por omision (List level 1, sin legendaria).
+    ''' La legendaria de la propuesta (`LegendariaPara`) es el campo <c>Legendaria</c> de esta misma ancla: un solo dueño.</summary>
+    Friend EleccionesPara As Func(Of UInteger, NpcStateResolver.LeveledLeafPin)
+
+    ''' <summary>⛔ LA UNICA SEDE DE LOS DEFAULTS: el lector, la hoja y las elecciones con los que se camina la cadena de
+    ''' <paramref name="raiz"/>. <c>Elecciones</c> Nothing = sin pantalla; <c>Legendaria</c> = la LTPT anclada (0 = sin legendaria, y
+    ''' siempre 0 sin pantalla: la legendaria es una variante que solo se elige a mano, P-LTPT).</summary>
+    Friend Function Resuelta(raiz As UInteger) As (Leer As Func(Of UInteger, NPC_Data), Hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger),
+                                                   Legendaria As UInteger, Elecciones As NpcStateResolver.LeveledLeafPin)
         Dim pm = PluginManager
         Dim lector As Func(Of UInteger, NPC_Data) = Leer
         If lector Is Nothing Then lector = Function(f As UInteger) NpcRecordOverlay.GetParsedNpc(f, pm)
-        Dim hoja As Func(Of UInteger, UInteger) = Nothing
+        Dim hoja As Func(Of NPC_TemplateCategory, UInteger, UInteger) = Nothing
         If HojaPara IsNot Nothing Then hoja = HojaPara(raiz)
         If hoja Is Nothing Then hoja = NpcTemplateHelpers.HojaSinPantalla(pm)
-        Return (lector, hoja)
+        Dim elecciones As NpcStateResolver.LeveledLeafPin = Nothing
+        If EleccionesPara IsNot Nothing Then elecciones = EleccionesPara(raiz)
+        Return (lector, hoja, If(elecciones Is Nothing, 0UI, elecciones.Legendaria), elecciones)
     End Function
 
 End Class

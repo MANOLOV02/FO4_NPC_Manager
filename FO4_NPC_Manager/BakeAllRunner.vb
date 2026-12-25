@@ -605,14 +605,13 @@ Friend Module BakeAllRunner
                     ' probado y no le cuesta nada al usuario. Igual NO se confia en esto: el auto-test de abajo
                     ' es el que decide.
                     '
-                    ' EL ORDEN DE ESTAS LINEAS ES LOAD-BEARING (medido, con stack): el Form se muestra y se
-                    ' realiza ANTES de crear y colgar el PreviewControl. Al reves fallaba asi:
-                    '   Controls.Add -> layout -> Control.OnSizeChanged -> PreviewControl.OnResize ->
-                    '   ApplyResize -> EnsureContextCurrent -> GLControl.MakeCurrent -> EnsureCreated -> THROW
-                    '   "Failed to create GLControl ... before its containing form has been fully created".
-                    ' O sea: el control intenta hacer current su contexto DURANTE el layout, cuando todavia no
-                    ' hay handle de padre. Y `.Dock = Fill` lo garantizaba, porque fuerza un resize inmediato.
-                    ' Con el padre ya realizado, el hijo crea handle y contexto al agregarse y el resize es sano.
+                    ' EL ORDEN DE ESTAS LINEAS: el Form se muestra y se realiza ANTES de crear y colgar el
+                    ' PreviewControl. Con el padre ya realizado, el hijo crea handle y contexto al agregarse, que es lo
+                    ' que piden las lineas de abajo (Handle, MakeCurrent, el auto-test). Al reves, GLControl no puede
+                    ' crear el suyo: "Failed to create GLControl ... before its containing form has been fully created".
+                    ' OnResize ya no es quien lo dispara: con handle solo pide el cuadro, y el tamano lo aplica
+                    ' RenderScene; sin handle lo aplica en el acto, y si no hay contexto EnsureContextCurrent responde
+                    ' False y ApplyResize no toca el viewport.
                     glForm.Show()
                     ' Sin Application.Run no hay bomba de mensajes; estos DoEvents son el pump minimo para que
                     ' se procesen los mensajes de creacion de la ventana.
@@ -1056,6 +1055,12 @@ Friend Module BakeAllRunner
                                 failed += 1 : failures.Add($"0x{t.Fid:X8} {t.Name}: {r.Summary}")
                             End SyncLock
                             logSync($"{head} — FAIL: {r.Summary}")
+                        End If
+                        ' pre-S7 paso 6d (propuesta §2.10.4): the bake's notices go to its log, after the NPC's line
+                        If r IsNot Nothing Then
+                            For Each av In r.Avisos
+                                logSync($"{head}   {av}")
+                            Next
                         End If
                     Catch ex As Exception
                         ' Red de seguridad: BuildCharGen ya tiene su propio Catch arriba, asi que aca solo

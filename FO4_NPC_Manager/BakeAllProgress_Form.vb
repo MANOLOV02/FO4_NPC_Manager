@@ -30,6 +30,7 @@ Friend Class BakeAllProgress_Form
     End Sub
 
     Private Async Sub BakeAllProgress_Form_Shown(sender As Object, e As EventArgs) Handles MyBase.Shown
+        UniversoDeLaCarga.Tocado("BakeAllProgress_Form.BakeAllProgress_Form_Shown")
         FlushTimer.Start()
 
         ' Marshal-free sinks: the worker appends to a buffer / stores the latest progress tuple, and the

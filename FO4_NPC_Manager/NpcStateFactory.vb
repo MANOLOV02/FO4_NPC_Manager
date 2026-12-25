@@ -127,6 +127,38 @@ Friend NotInheritable Class NpcStateFactory
         Return valor
     End Function
 
+    ''' <summary>pre-S7 paso 5 (5.4, rev-04, rev-20): THE one caller of <see cref="RaceBehaviorResolver.Resolver"/> from an NPC's traits - the
+    ''' race, bit 0 and bit 19 of the same traits NPC_ (<see cref="CreateOwnTraitsState"/> seeds them; <see cref="ProyectarEstado"/> copies
+    ''' them into the state). The animation bar (the project, the list) and PrepareSkeleton (the rig) read the behavior it gives; the 3D
+    ''' skeleton (the ANAM) and the face skeleton keep the raw sex.</summary>
+    ''' <summary>Servoarmadura (re.md §4): THE race a thing of the view reads when it is the race the game «sees» - Actor vt+0x488 (0x140CA72B0) gives the
+    ''' ExtraPowerArmor's race, else the base's: the 3D skeleton (0x140510340), the project, rig and clips (0x140E14680 / 0x140E14690), the sex of the
+    ''' animations (0x140C5D950), the race height (0x1404FF88D -> 0x14065A450) and the BPTD (0x140249F12). The skin, the ARMA that counts, the head
+    ''' slots, the hair and the face read the base race (RaceFormID).</summary>
+    Friend Shared Function RazaDeLaVista(st As MainForm.NPCVisualState) As UInteger
+        If st Is Nothing Then Return 0UI
+#If DEBUG Then
+        ' mutant pa-raza-de-base (CierreEnLoteNpcGate --pa entrada, [pa-race]): everything with the base race
+        If NpcGateMutant.Activo("pa-raza-de-base") Then Return st.RaceFormID
+#End If
+        Return If(st.RazaQueSeVe <> 0UI, st.RazaQueSeVe, st.RaceFormID)
+    End Function
+
+    Friend Shared Function ParaLosRasgos(st As MainForm.NPCVisualState, pm As PluginManager) As ResolvedRaceBehavior
+        If st Is Nothing OrElse pm Is Nothing Then Return Nothing
+#If DEBUG Then
+        ' EstadoAbGate --poses-raza's directed mutant: the behavior from the state's ROOT NPC_ record (its own race and bits), not from the
+        ' traits NPC the state's sort chose (dies in [prl-del-sorteado]: a chain that ends in a leveled list).
+        If NpcGateMutant.Activo("prl-rasgos-de-la-raiz") Then
+            Dim rec = pm.GetRecord(st.RootNpcFormID)
+            Dim raiz = If(rec Is Nothing OrElse rec.Header.Signature <> "NPC_", Nothing, Canon.CanonRecords.Npc(rec, pm))
+            If raiz IsNot Nothing Then Return RaceBehaviorResolver.Resolver(raiz.Race, raiz.ConfigurationFlagsFemale, RaceBehaviorResolver.AnimacionesDelOtroSexo(raiz), st.PalabrasClave, pm)
+        End If
+#End If
+        ' servoarmadura: the project, rig, clips and sex of the animations are the race the view uses (RazaDeLaVista, re.md §4)
+        Return RaceBehaviorResolver.Resolver(RazaDeLaVista(st), st.IsFemale, st.AnimacionesDelOtroSexo, st.PalabrasClave, pm)
+    End Function
+
     ''' <param name="pm">⛔ OBLIGATORIO en los DOS juegos (gd-12 §14.3, gd12-23). En Skyrim SE el QNAM del estado es el que CARGA
     ''' el juego, y para un record sin QNAM eso necesita recorrer las versiones anteriores del FormID en el orden de carga
     ''' (<c>SseFaceTintComposer.QnamCargadoPorElJuego</c>). En Fallout 4 no se usa, pero un llamador que pasara Nothing sería un
@@ -139,11 +171,12 @@ Friend NotInheritable Class NpcStateFactory
         Dim state As New MainForm.TraitsState With {
             .SourceFormID = npc.FormID,
             .IsFemale = npc.Record.ConfigurationFlagsFemale,
+            .AnimacionesDelOtroSexo = RaceBehaviorResolver.AnimacionesDelOtroSexo(npc.Record),
             .RaceFormID = npc.Record.Race,
             .SkinFormID = npc.Record.Skin,
-            .WeightThin = npc.Record.PesoDelCuerpo(0),
-            .WeightMuscular = npc.Record.PesoDelCuerpo(1),
-            .WeightFat = npc.Record.PesoDelCuerpo(2),
+            .WeightThin = npc.Record.PesoQueLeeElMotor(0),
+            .WeightMuscular = npc.Record.PesoQueLeeElMotor(1),
+            .WeightFat = npc.Record.PesoQueLeeElMotor(2),
             .HeadTextureFormID = npc.Record.HeadTexture,
             .HairColorFormID = npc.Record.HairColor,
             .FacialHairColorFormID = npc.Record.ColorDeBarba()
@@ -162,7 +195,6 @@ Friend NotInheritable Class NpcStateFactory
         ' [TEST: TPLT-traits-bucket] OBTE/OBTS rides the Traits walk (measured: inherited via Use Traits,
         ' never Use Model/Animation — see TraitsState). Own OBTS for a non-inheriting NPC; the chain walk
         ' replaces it with the template source's when Use Traits is set (e.g. Mr Gutsy rank variants).
-        state.ObjectTemplateOMODFormIDs.AddRange(npc.Record.OmodsDeLaPrimeraCombinacion())
         state.ObjectTemplateCombinations.AddRange(npc.Record.CombinacionesDelNpc())
         state.HasObjectTemplate = npc.Record.TieneCombinaciones()
         state.AttachParentSlotFormIDs.AddRange(npc.Record.RanurasDeEnganche())
@@ -255,8 +287,103 @@ Friend NotInheritable Class NpcStateFactory
         ' Fallbacks de raza del motor (WNAM=0 -> RACE.SkinFormID, partes/textura/pelo -> defaults de la
         ' raza, centinela de MWGT). ⛔ Con el `traits` de LA PROYECCION, no con uno recalculado.
         NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, pluginManager)
+        EleccionesDelHorneado(proy.Estado, npcFormID, lectura, pluginManager)
+#If DEBUG Then
+        ' mutant horneado-atuendo-del-terminal (§3s, rev6-32, EstadoAbGate --g16 G16-c): the bake takes the outfit from the record of the
+        ' Inventory terminal of its own chain (the same walk as the render's FuenteDelRender: the bucket's bit, then the chain seat with this
+        ' reading's leaf policy) instead of the own record; G16-c has to go red exactly in the outfit populations
+        If NpcGateMutant.Activo("horneado-atuendo-del-terminal") Then
+            Dim pol = lectura.Resuelta(npcFormID)
+            Dim raiz = pol.Leer(npcFormID)
+            If raiz IsNot Nothing AndAlso raiz.Record IsNot Nothing AndAlso
+               NpcTemplateHelpers.HasTemplateFlag(raiz.Record.ConfigurationTemplateFlags, NPC_TemplateCategory.Inventory) Then
+                Dim r = NpcTemplateMaterializer.ResolverCadena(raiz, NPC_TemplateCategory.Inventory, pol.Leer, pol.Hoja,
+                                                               NpcTemplateHelpers.FirmaDeRecord(pluginManager), plantillaDeLaRaiz:=pol.Legendaria)
+                If r.Source IsNot Nothing Then
+                    Dim inv = CreateOwnInventoryState(r.Source)
+                    proy.Estado.DefaultOutfitFormID = inv.DefaultOutfitFormID
+                    proy.Estado.SleepOutfitFormID = inv.SleepOutfitFormID
+                End If
+            End If
+        End If
+#End If
         Return (npcData, proy.Estado, proy.Traits)
     End Function
+
+    ''' <summary>⛔⛔ pre-S7 paso 6d (rv-82, RENDER == BAKE, decision del usuario del 5-dic; propuesta §2.10.4 «El horneado, el guardado y los
+    ''' tintes con la misma eleccion que la vista»): el estado del horneado lleva las MISMAS elecciones que la vista, de la misma politica
+    ''' (<see cref="LecturaDeCadena.Resuelta"/>):
+    ''' <list type="bullet">
+    ''' <item>con pantalla (<c>MainForm.LecturaDeHorneado</c>, el NPC en pantalla): las del estado publicado, copiadas (la hoja de cada
+    ''' ranura, el List level, la legendaria, la combinacion con su contexto, la ropa con su contexto);</item>
+    ''' <item>sin pantalla (Bake All, la CLI, un NPC que no esta en pantalla): la ley con los valores por omision: List level 1, sin
+    ''' legendaria; la hoja de cada ranura que pide una lista, la de la politica sin pantalla (<c>NpcTemplateHelpers.HojaSinPantalla</c>);
+    ''' el contexto del selector, el de la cadena de la ranura 0 (el primer camino en profundidad hasta su hoja, como el ancla del render,
+    ''' sin palabra epica: sin pantalla no hay tirada; 0x140309F6C..F7E), y la combinacion y «Don't Use All», la primera candidata en el
+    ''' orden del motor (<c>ObjectTemplateSelectorLaw.ElegirSinPantallaNpc</c>). Sin ropa: el horneado no viste (0 usos de la
+    ''' ropa en FaceGenBuilder / FaceGenBuildPipeline).</item></list>
+    ''' El horneado no LEE la combinacion (0 usos en FaceGenBuilder, FaceGenBuildPipeline, BakeAllRunner, FaceTintLayerBuilder y
+    ''' NpcRecordOverlay; solo el render la usa): las elecciones viajan en el estado para que la vista anclada al horneado (EstadoAbGate G16,
+    ''' [render-igual-bake]) sea la misma, no para cambiar bytes horneados.
+    ''' <para>§3q (rev6-18 del revisor, orden del 13-oct «chequeos de gate no en Release»): el consumidor de PRODUCCION de cada campo,
+    ''' censado (FaceGenBuilder, FaceGenBuildPipeline, BakeAllRunner, FaceTintLayerBuilder, NpcRecordOverlay, NpcOverrideSaver, la CLI):
+    ''' la hoja de cada ranura y el List level los lee el aviso del horneado SSE «sin actor» (<c>FaceGenBuilder.BuildCharGen</c>, :843-845),
+    ''' asi que se calculan en Debug y en Release; la combinacion y su contexto, la ropa y su contexto y la legendaria del estado no los lee
+    ''' ningun consumidor de produccion (solo EstadoAbGate G16 y [render-igual-bake]): se calculan solo en Debug.</para></summary>
+    Private Shared Sub EleccionesDelHorneado(st As MainForm.NPCVisualState, raizFormID As UInteger, lectura As LecturaDeCadena,
+                                             pm As PluginManager)
+        Dim politica = lectura.Resuelta(raizFormID)
+        Dim e = politica.Elecciones
+        st.HojasPorRanura.Clear()
+        st.EleccionesDeRopa.Clear()
+        st.ContextoLlkcDeRopa.Clear()
+        If e IsNot Nothing Then
+            st.NivelDeLista = Math.Max(1, e.NivelDeLista)
+            For Each kv In e.HojasPorRanura
+                st.HojasPorRanura(kv.Key) = kv.Value
+            Next
+#If DEBUG Then
+            st.Legendaria = e.Legendaria
+            st.ObjectTemplateEleccion = e.OtEleccion
+            st.ObjectTemplateContexto = If(e.Contexto, ObjectTemplateSelectorLaw.Contexto.Vacio)
+            For Each kv In e.EleccionesDeRopa
+                st.EleccionesDeRopa(kv.Key) = kv.Value
+            Next
+            For Each kv In e.ContextoLlkcDeRopa
+                st.ContextoLlkcDeRopa(kv.Key) = kv.Value
+            Next
+#End If
+            Return
+        End If
+        st.NivelDeLista = 1
+        st.Legendaria = 0UI
+        Dim raiz = politica.Leer(raizFormID)
+        If raiz Is Nothing OrElse raiz.Record Is Nothing Then Return
+        For Each kv In NpcTemplateHelpers.HojasPorRanuraDe(raiz, politica.Hoja, politica.Leer, pm)
+            st.HojasPorRanura(kv.Key) = kv.Value
+        Next
+#If DEBUG Then
+        If st.ObjectTemplateCombinations.Count = 0 Then
+            st.ObjectTemplateEleccion = Nothing
+            st.ObjectTemplateContexto = ObjectTemplateSelectorLaw.Contexto.Vacio
+            Return
+        End If
+        Dim ctx = ObjectTemplateSelectorLaw.Contexto.Vacio
+        Dim r0 As (Lista As UInteger, Hoja As UInteger)
+        If st.HojasPorRanura.TryGetValue(0, r0) AndAlso r0.Hoja <> 0UI AndAlso
+           r0.Hoja <> LeveledListLaw.HojaPorDefecto(pm, LeveledListLaw.JuegoDeLaSesion()) Then
+            Dim camino = NpcTemplateHelpers.CaminoHasta(r0.Lista, r0.Hoja, pm, Nothing, New HashSet(Of UInteger)())
+            If camino.Count > 0 Then
+                ctx = ObjectTemplateSelectorLaw.Contexto.DeLaCadena(
+                    camino.Select(Function(l) DirectCast(ObjectTemplateSelectorLaw.LlkcDe(pm.GetRecord(l), pm), IEnumerable(Of (Palabra As UInteger, Chance As UInteger)))),
+                    1UI, Array.Empty(Of UInteger)())
+            End If
+        End If
+        st.ObjectTemplateContexto = ctx
+        st.ObjectTemplateEleccion = ObjectTemplateSelectorLaw.ElegirSinPantallaNpc(st.ObjectTemplateCombinations, st.AttachParentSlotFormIDs,
+                                                                                   st.RaceFormID, ctx, pm)
+#End If
+    End Sub
 
     ''' <param name="baseArmadaDesde">⛔⛔ LA FECHA DE LA BASE, y viaja por el MISMO camino OBLIGATORIO que la
     ''' base por el mismo motivo: son una cosa. Es la instancia de parse del record PROPIO de la que se derivo
@@ -294,6 +421,8 @@ Friend NotInheritable Class NpcStateFactory
             .BaseArmadaDesdeTerminal = baseArmadaDesdeTerminal,
             .RootNpcFormID = root.FormID,
             .IsFemale = traits.IsFemale,
+            .AnimacionesDelOtroSexo = traits.AnimacionesDelOtroSexo,
+            .PalabrasClave = npcData.Record.PalabrasClave(),
             .RaceFormID = traits.RaceFormID,
             .SkinFormID = traits.SkinFormID,
             .HeadTextureFormID = traits.HeadTextureFormID,
@@ -312,7 +441,6 @@ Friend NotInheritable Class NpcStateFactory
                                   If(presetDeDibujo Is Nothing, Nothing, presetDeDibujo.SkinToneOffset))
         }
         st.HeadPartFormIDs.AddRange(traits.HeadPartFormIDs)
-        st.ObjectTemplateOMODFormIDs.AddRange(traits.ObjectTemplateOMODFormIDs)
         st.ObjectTemplateCombinations.AddRange(traits.ObjectTemplateCombinations)
         st.HasObjectTemplate = traits.HasObjectTemplate
         st.AttachParentSlotFormIDs.AddRange(traits.AttachParentSlotFormIDs)

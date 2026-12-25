@@ -419,6 +419,7 @@ Public Class HeadPartPicker_Form
     End Sub
 
     Private Sub HeadPartPicker_Form_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("HeadPartPicker_Form.HeadPartPicker_Form_Shown")
         If _preview Is Nothing OrElse _preview.IsDisposed Then
             _preview = New PreviewControl() With {.Dock = DockStyle.Fill}
             _preview.Intent.DrawEngineSkippedForEditing = True   ' a picker / a record editor: a piece view (C2 v3 L5)

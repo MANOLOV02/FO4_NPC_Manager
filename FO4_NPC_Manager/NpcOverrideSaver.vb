@@ -167,7 +167,7 @@ Public Module NpcOverrideSaver
         ''' de Traits de un heredero que pasa por una lista.
         ''' <para>Opcional: con Nothing la sede de cadena corta la lista como en carga (FO4 bucket anterior, SSE
         ''' ultimo eslabon resuelto), que es lo que ya hacen los arneses sin UI.</para></summary>
-        Public HojaDeListaPara As Func(Of UInteger, Func(Of UInteger, UInteger)) = Nothing
+        Public HojaDeListaPara As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger)) = Nothing
         ''' <summary>⛔ R4 (ronda 2): FormID -> NPC de LA SESION (en produccion `NpcRenderContext.GetParsedNpc`, la cache
         ''' que el NPC Editor edita y que la materializacion/el guardado usan). Lo consume
         ''' <see cref="SexoEfectivoParaGuardado"/>: con un parse FRESCO del plugin, una plantilla a la que el usuario le

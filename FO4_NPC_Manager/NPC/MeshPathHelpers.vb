@@ -39,15 +39,30 @@ Public Module MeshPathHelpers
     ''' Vanilla FO4 ships every face mesh in two flavours:
     '''   <c>&lt;mesh&gt;.nif</c>           — skinned to body bones only.
     '''   <c>&lt;mesh&gt;_facebones.nif</c> — same mesh skinned to face bones (Jaw/Cheek/Eyelid/etc.).
-    ''' The engine at runtime (and CK at bake time) prefers the _facebones variant when it
-    ''' exists, because that's what makes FMRS bone deformation possible.
-    ''' Returns the sibling key if present in FilesDictionary, empty otherwise.</summary>
+    ''' Neither the engine nor the CK draws the second one: it is the input of the vertices of the first.
+    ''' This only answers whether the FILE is there (its key, or ""); whether it is used is the caller's rule:
+    ''' a head part's <see cref="FaceBonesDeHeadPart"/>, a garment's «Has FaceBones Model» (NpcMeshCollector).</summary>
     Public Function TryGetFaceBonesVariant(meshKey As String) As String
         If String.IsNullOrEmpty(meshKey) Then Return ""
         If Not meshKey.EndsWith(".nif", StringComparison.OrdinalIgnoreCase) Then Return ""
         Dim candidate = String.Concat(meshKey.AsSpan(0, meshKey.Length - 4), "_facebones.nif")
         If FilesDictionary_class.Dictionary.ContainsKey(candidate) Then Return candidate
         Return ""
+    End Function
+
+    ''' <summary>The <c>_faceBones</c> that feeds a head part of an NPC of <paramref name="raza"/>, or "": the CK builds model A (the
+    ''' <c>_faceBones</c> head with the FMRS) only when the race has Flags 2 bit 18 «Has Facial Rig» (CK <c>0x140AB404E..405A</c> -&gt;
+    ''' <c>0x140AB418F</c>); without it the exporter gets a null source (CK <c>0x140AB42D9..E9</c>) and the head stays as model B, the plain mesh
+    ''' with the chargen morphs (CK <c>0x140ED85F0</c> applies them to both models: <c>0x140ED8899..8AD</c> does not read the flag of A). The one
+    ''' place of that rule, for the view, the bake and the CLI. Garments do not ask it (<c>AttachSkinnedObject</c>, FO4 <c>0x14035EA12..A4B</c>).</summary>
+    Public Function FaceBonesDeHeadPart(raza As Canon.IRace, meshKey As String) As String
+        Dim r = TryCast(raza, Canon.RaceFO4)
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode facebones [head-no-rig] directed mutant: the race's flag ignored (the code of before 23-dec-2026)
+        If r IsNot Nothing AndAlso NpcGateMutant.Activo("fb-rig-flag-ignored") Then Return TryGetFaceBonesVariant(meshKey)
+#End If
+        If r Is Nothing OrElse Not r.DataFlags2HasFacialRig Then Return ""
+        Return TryGetFaceBonesVariant(meshKey)
     End Function
 
     ''' <summary>Load the bytes for an already-normalized FilesDictionary key. Returns Nothing if the

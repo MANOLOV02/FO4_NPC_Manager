@@ -102,10 +102,6 @@ Public Class AnimationPicker_Form
         Rebuild()
     End Sub
 
-    Private Sub CheckShow1stPerson_CheckedChanged(sender As Object, e As EventArgs) Handles CheckShow1stPerson.CheckedChanged
-        Rebuild()
-    End Sub
-
     Private Sub TreeClips_DoubleClick(sender As Object, e As EventArgs) Handles TreeClips.DoubleClick
         If SelectedClip IsNot Nothing Then
             DialogResult = DialogResult.OK
@@ -131,7 +127,7 @@ Public Class AnimationPicker_Form
         ' CheckedChanged → Rebuild() ANTES de que el ctor asigne _all. El build real corre en Shown.
         If _all Is Nothing Then Return
         Dim terms = TextFilter.Text.Split(New Char() {" "c}, StringSplitOptions.RemoveEmptyEntries)
-        Dim shown = _all.Where(Function(c) PassesGender(c) AndAlso PassesPerspective(c) AndAlso MatchesAll(c, terms)).ToList()
+        Dim shown = _all.Where(Function(c) PassesGender(c) AndAlso MatchesAll(c, terms)).ToList()
         Dim shownNormal = shown.Where(Function(c) String.IsNullOrEmpty(c.Category)).ToList()
         Dim shownGesture = shown.Where(Function(c) Not String.IsNullOrEmpty(c.Category)).ToList()
 
@@ -216,12 +212,6 @@ Public Class AnimationPicker_Form
         If Not CheckFilterGender.Checked Then Return True
         If _isFemale Then Return True
         Return Not c.RequiresFemale
-    End Function
-
-    ' 1ª persona: con el checkbox OFF (default) ocultamos los clips alcanzables SOLO vía subgraphs de 1ª persona
-    ' (cámara/viewmodel, brazos del player). ON = mostrar todo.
-    Private Function PassesPerspective(c As ResolvedAnimationClip) As Boolean
-        Return CheckShow1stPerson.Checked OrElse Not c.Is1stPersonOnly
     End Function
 
     Private Shared Function MatchesAll(c As ResolvedAnimationClip, terms As String()) As Boolean

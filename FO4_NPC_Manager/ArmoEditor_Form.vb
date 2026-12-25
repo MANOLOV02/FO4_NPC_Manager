@@ -1941,7 +1941,7 @@ Public Class ArmoEditor_Form
                                         arma.SlotMaskDe().ToString("X"),
                                         maleFlags.ToString(CultureInfo.InvariantCulture),
                                         femaleFlags.ToString(CultureInfo.InvariantCulture),
-                                        arma.MaleSkinTexture.ToString("X"), arma.FemaleSkinTexture.ToString("X")})
+                                        arma.MaleSkinTexture.ToString("X"), arma.FemaleSkinTexture.ToString("X"), AlternateTextureLaw.Signature(arma)})
         End If
         Return a.ArmaFormID.ToString("X8") & "#" & a.AddonIndex.ToString(CultureInfo.InvariantCulture) & "@" & mswpSig & "~" & armaSig
     End Function
@@ -2265,6 +2265,7 @@ Public Class ArmoEditor_Form
     End Sub
 
     Private Async Sub PreviewDebounce_Tick(sender As Object, e As EventArgs) Handles _previewDebounce.Tick
+        UniversoDeLaCarga.Tocado("ArmoEditor_Form.PreviewDebounce_Tick")
         _previewDebounce.Stop()
         ' A render is still in flight: re-arm and retry rather than committing now and dropping this edit
         ' (RenderPreviewAsync would early-return on _previewInProgress, losing the update with no reschedule).

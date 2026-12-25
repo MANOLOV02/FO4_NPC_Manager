@@ -7,6 +7,9 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 ''' "FaceGeom en memoria": entrega, como <b>geometría BASE pre-skin</b> del shape PLANO, las mismas
 ''' posiciones que el bake de FaceGen escribiría a disco. Es lo que hace que el preview dibuje lo que
 ''' dibuja el juego.
+''' <para><b>Dos clases de forma, dos leyes.</b> Una head part de una raza con «Has Facial Rig» lleva el cálculo del CK
+''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>); una prenda cuya ARMA tiene «Has FaceBones Model» lleva el del juego al
+''' vestirla (<see cref="FaceGenBuildPipeline.VerticesDeLaPrenda"/>), que no se hornea a disco.</para>
 '''
 ''' <para><b>El bug que cierra.</b> Ni <c>Fallout4.exe</c> ni el CK dibujan la malla <c>_faceBones</c>:
 ''' la usan como INSUMO de <c>ApplyCustomizationRemap</c> para calcular las posiciones de la malla
@@ -43,6 +46,8 @@ Public Class HeadBakeService
         ''' <summary>NIF <c>_faceBones</c>, insumo del cálculo. Se carga una vez y se reusa.</summary>
         Public FbnsNif As Nifcontent_Class_Manolo
         Public FbnsShape As INiShape
+        ''' <summary>A garment: the tree of its own <c>_faceBones</c>, one per NIF (FaceGenBuildPipeline.VerticesDeLaPrenda). Nothing: a head part.</summary>
+        Public ArbolDeLaPrenda As SkeletonInstance
         ''' <summary>Copia pristina de los vértices del <c>_faceBones</c>: el bake los MUTA in place
         ''' (<c>ApplyChargenMorphsInPlace</c>), así que hay que restaurarlos antes de cada horneada.</summary>
         Public FbnsPristine As List(Of System.Numerics.Vector3)
@@ -121,7 +126,7 @@ Public Class HeadBakeService
     ''' FO4 lee de <c>NpcData</c> EXACTAMENTE: <c>RaceFormID</c>, <c>IsFemale</c>, <c>MorphValues</c>,
     ''' <c>FaceMorphs</c>, <c>FacialMorphIntensity</c>, <c>BodyMorphRegionValues</c>,
     ''' <c>Weight{Thin,Muscular,Fat}</c> (grep sobre <c>BuildBakeState</c> + <c>FaceBonePoseBuilder</c> +
-    ''' <c>NpcMorphResolver.BuildFaceMorphPlan</c> + <c>BuildBakeBodyWeightPose</c>). Los campos
+    ''' <c>NpcMorphResolver.BuildFaceMorphPlan</c> + <c>MapaDePesoDelHorneado</c>). Los campos
     ''' <c>Nam/NamaRaw/SseCustomMorphs/SseSculpt*</c> son SSE-only y el head-bake es FO4-only ⇒ no entran.
     ''' Todos los demás están abajo. Si alguna vez el bake lee un campo nuevo de <c>NpcData</c>, HAY que
     ''' agregarlo acá o su slider queda muerto en el preview.</para></summary>
@@ -139,9 +144,10 @@ Public Class HeadBakeService
             ' FMIN (FacialMorphIntensity): multiplicador lineal de la pose FMRS — lo lee el bake en
             ' FaceBonePoseBuilder. Va en la firma o el slider de FMIN quedaría muerto en el head-bake.
             sb.Append("|fmin=").Append(Fmt(npcData.Record.IntensidadDeMorfoFacial()))
-            ' MWGT + MRSV (body-weight)
-            sb.Append("|w=").Append(FmtN(npcData.Record.PesoDelCuerpo(0))).Append(",").
-               Append(FmtN(npcData.Record.PesoDelCuerpo(1))).Append(",").Append(FmtN(npcData.Record.PesoDelCuerpo(2)))
+            ' MWGT + MRSV (body-weight), como lo lee el bake (pre-S7 paso 12: PesoQueLeeElCk, crudo como la carga del Creation Kit de Fallout 4
+            ' CK 0x140A90CB7..CD3; sin MWGT, el 1/3 de su constructor CK 0x140A8EE43..6B)
+            sb.Append("|w=").Append(FmtN(npcData.Record.PesoQueLeeElCk(0))).Append(",").
+               Append(FmtN(npcData.Record.PesoQueLeeElCk(1))).Append(",").Append(FmtN(npcData.Record.PesoQueLeeElCk(2)))
             sb.Append("|mrsv=")
             For Each v In npcData.Record.ValoresDeRegionCorporal() : sb.Append(Fmt(v)).Append(",") : Next
             ' Morphs de chargen (sliders) — orden estable por key.
@@ -180,7 +186,7 @@ Public Class HeadBakeService
     ''' <paramref name="fbnsNif"/>/<paramref name="fbnsShape"/> son el insumo del cálculo.</summary>
     Public Sub Register(flatNif As Nifcontent_Class_Manolo, flatShape As INiShape,
                         fbnsNif As Nifcontent_Class_Manolo, fbnsShape As INiShape,
-                        chargenTriPath As String, raceMorphTriPath As String)
+                        chargenTriPath As String, raceMorphTriPath As String, arbolDeLaPrenda As SkeletonInstance)
         If flatShape Is Nothing OrElse flatNif Is Nothing Then Return
         If fbnsNif Is Nothing OrElse fbnsShape Is Nothing Then Return
         SyncLock _gate
@@ -202,6 +208,7 @@ Public Class HeadBakeService
             .FbnsNif = fbnsNif,
             .FbnsShape = fbnsShape,
             .FbnsPristine = pristine,
+            .ArbolDeLaPrenda = arbolDeLaPrenda,
             .ChargenTriPath = If(chargenTriPath, ""),
             .RaceMorphTriPath = If(raceMorphTriPath, "")
         }
@@ -263,8 +270,9 @@ Public Class HeadBakeService
         Return True
     End Function
 
-    ''' <summary>Restaura el rest pristino del `_faceBones` y corre el MISMO cálculo que el bake de disco
-    ''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>) — una sola implementación.</summary>
+    ''' <summary>Restaura el rest pristino del `_faceBones` y calcula la forma: una head part con el MISMO cálculo que el bake de disco
+    ''' (<see cref="FaceGenBuildPipeline.ComputeBakedVertices"/>), una prenda con el del juego al vestirla
+    ''' (<see cref="FaceGenBuildPipeline.VerticesDeLaPrenda"/>).</summary>
     Private Function Bake(e As Entry) As List(Of System.Numerics.Vector3)
         Dim st As FaceGenBuildPipeline.BakeState
         Dim applyChargen As Boolean
@@ -282,9 +290,10 @@ Public Class HeadBakeService
         End Try
 
         Try
+            If e.ArbolDeLaPrenda IsNot Nothing Then Return FaceGenBuildPipeline.VerticesDeLaPrenda(st, e.FlatNif, e.FlatShape, e.FbnsNif, e.FbnsShape, e.ArbolDeLaPrenda)
             Return FaceGenBuildPipeline.ComputeBakedVertices(
                 st, e.FlatNif, e.FlatShape, e.FbnsNif, e.FbnsShape,
-                If(applyChargen, e.ChargenTriPath, ""), srcNif:=e.FlatNif, srcShape:=e.FlatShape,
+                If(applyChargen, e.ChargenTriPath, ""),
                 raceMorphTriPath:=e.RaceMorphTriPath)
         Catch ex As Exception
             Return Nothing

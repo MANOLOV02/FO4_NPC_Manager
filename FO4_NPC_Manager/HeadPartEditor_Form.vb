@@ -350,6 +350,7 @@ Public Class HeadPartEditor_Form
     ''' chico, y el cartel de <c>Processing_Status</c> —que pasa <c>uScreenSize</c> = el tamaño REAL— sale
     ''' encogido.</para></para></summary>
     Private Sub HeadPartEditor_Form_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("HeadPartEditor_Form.HeadPartEditor_Form_Shown")
         CrearPreview()
         ' ⛔ EL RE-GATEO ES PARTE DEL ARREGLO, no un extra. El volcado inicial
         ' (`EmpezarEnBlanco`/`AdoptarBorrador`/`CargarComoOverride`) corre en el CONSTRUCTOR, o sea ahora
@@ -1071,8 +1072,8 @@ Public Class HeadPartEditor_Form
     ''' <summary>Mira las DOS mallas del head part: la del <c>MODL</c> y su hermana
     ''' <c>_facebones.nif</c> si existe. Las dos importan y por caminos distintos — la del
     ''' <c>MODL</c> es la que el motor usa al armar la cabeza en runtime, la <c>_facebones</c> es la
-    ''' entrada del horneado (<c>FaceGenBuilder</c> la resuelve con el mismo
-    ''' <see cref="MeshPathHelpers.TryGetFaceBonesVariant"/>) — y una puede estar en precisión
+    ''' entrada del horneado de las razas con «Has Facial Rig» (<see cref="MeshPathHelpers.FaceBonesDeHeadPart"/>;
+    ''' acá no hay raza, así que se mira el archivo si existe) — y una puede estar en precisión
     ''' completa sin la otra. El rótulo NOMBRA cuál de las dos, porque son dos archivos que el usuario
     ''' arregla por separado.</summary>
     Private Function CalcularAvisoDePrecision(claveDeMalla As String) As String

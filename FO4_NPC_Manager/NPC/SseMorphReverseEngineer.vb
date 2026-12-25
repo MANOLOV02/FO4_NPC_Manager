@@ -159,8 +159,9 @@ Public Module SseMorphReverseEngineer
         ' cadena por su cuenta. Sin resolvedor de hoja --esta herramienta no tiene pantalla-- rige la
         ' primera hoja, que es la regla declarada en la sede.
         Dim datosRe = NpcRecordOverlay.ResolveOverlaidNpcData(npcFormID, pluginManager, lectura, zeroMap)
+        ' pre-S7 paso 12e: Nothing as the head part list - the Fallout 4 CK's cloth of model A is not part of a Skyrim SE head.
         Dim state = FaceGenBuildPipeline.BuildBakeState(npcFormID, pluginManager, zeroMap, Nothing,
-                                                        Nothing, datosRe)
+                                                        Nothing, datosRe, Nothing)
         If state Is Nothing OrElse state.NpcData Is Nothing Then
             res.Message = "Could not build the BakeState (NPC or RACE did not resolve)." : Return res
         End If

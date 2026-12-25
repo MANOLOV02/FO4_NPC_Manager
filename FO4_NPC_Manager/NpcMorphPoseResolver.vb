@@ -27,9 +27,14 @@ Friend NotInheritable Class NpcMorphPoseResolver
     ''' overlay contributes no layer (engine parity: GetTemplateByName null → ForEachOverlayBySlot skips,
     ''' OverlayInterface.cpp:443-448).</summary>
     Private ReadOnly _resolveOverlayTemplate As Func(Of String, Boolean, OverlayTemplate)
+    ''' <summary>pre-S7 paso 8 (F1-H5): the session's NpcRecordOverride of a root NPC (MainForm.TryGetNpcRecordOverride), Nothing without one:
+    ''' its Height Min / Max go over the drawn base (AlturaDelActor).</summary>
+    Private ReadOnly _overrideDeLaSesion As Func(Of UInteger, NpcRecordOverride)
     Friend Sub New(ctx As NpcRenderContext, overlay As Func(Of MainForm.NPCVisualState, NPC_Data), hostProvider As Func(Of NpcRenderHost),
                    appliedPresets As Dictionary(Of UInteger, LooksmenuLoader.LooksmenuPreset),
-                   resolveOverlayTemplate As Func(Of String, Boolean, OverlayTemplate))
+                   resolveOverlayTemplate As Func(Of String, Boolean, OverlayTemplate),
+                   overrideDeLaSesion As Func(Of UInteger, NpcRecordOverride))
+        _overrideDeLaSesion = overrideDeLaSesion
         _ctx = ctx
         _overlay = overlay
         _hostProvider = hostProvider
@@ -805,7 +810,7 @@ Friend NotInheritable Class NpcMorphPoseResolver
     ''' (desviacion 0,0000-0,0001 contra 0,068-0,290 del CK). Impacto: 83 de 377 shapes. Ningun FormID
     ''' hardcodeado: el trabajo lo hace la union de las tablas shipeadas.</para>
     ''' <para>⛔ SYNC: RENDER == BAKE. Es el unico punto de resolucion, usado por el render en vivo
-    ''' (<see cref="BuildFaceBoneTransforms"/>, <see cref="ResolveNeckNnamScale"/>) y por el bake offline
+    ''' (<see cref="BuildFaceBoneTransforms"/>, <see cref="NnamDelActor"/>) y por el bake offline
     ''' (FaceGenBuilder -> FaceGenBuildPipeline.BuildBakeState).</para>
     ''' <para>GAME-AWARE: los JSON de FacialBoneRegions son un mecanismo de FALLOUT 4. En SSE no existen (sus
     ''' morphs de cara vienen de RACE NAM9 / .tri), asi que las dos cargas fallan y esto devuelve Nothing sin
@@ -872,243 +877,169 @@ Friend NotInheritable Class NpcMorphPoseResolver
 
         ' NNAM ("Neck Fat Adjustments Scale") is NOT part of this FMRS face-bone pose anymore — it is
         ' a CK RUNTIME scale of the shared "Neck" bone applied to the live skeleton (head+body), now
-        ' threaded through BuildBodyWeightPose as Layer 2 (see ResolveNeckNnamScale).
+        ' pre-S7 paso 11: the scale array's input of the skins that take it (NnamDelActor, PonerArreglosDeEscala).
         Return FaceBonePoseBuilder.BuildFaceBoneTransforms(npcData, regionsFile)
     End Function
 
-    ''' <summary>Resolve the CK RUNTIME NNAM neck-bone scale for the NPC (the shared "Neck" bone
-    ''' scale the engine applies live to head+body — NEVER baked). Mirrors the resolution the FMRS
-    ''' wrapper does (overlay-applied NPC, cached RACE, race+gender regions JSON, RACE.{gender}NeckNNAMX/Y)
-    ''' and delegates the math to <see cref="FaceBonePoseBuilder.ComputeNeckNnamScale"/>. Returns
-    ''' (1,1) on any missing piece. Consumed by <see cref="BuildBodyWeightPose"/> (Layer 2).</summary>
-    Private Function ResolveNeckNnamScale(state As MainForm.NPCVisualState) As (ScaleY As Single, ScaleZ As Single)
-        If state Is Nothing Then Return (1.0F, 1.0F)
-
-        Dim modelNpcFormID = NpcStateFactory.FaceAppearanceSourceFormID(state)
-        Dim npcData = _overlay(state)
-        If npcData Is Nothing Then Return (1.0F, 1.0F)
-
-        Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
-        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return (1.0F, 1.0F)
-        Dim race = _ctx.ParseRaceCanonCached(raceRec)
-
-        ' Same FMRI resolution rule as BuildFaceBoneTransforms: merged both-gender table.
-        Dim regionsFile = GetFacialBoneRegionsForFmriResolution(race, state.IsFemale)
-        If regionsFile Is Nothing Then Return (1.0F, 1.0F)
-
-        ' NNAM (Neck Fat Adjustments Scale) es exclusivo de Fallout 4 — Skyrim no lo declara en RACE.
-        Dim raceFo4Neck = TryCast(race, Canon.RaceFO4)
-        Dim neckNnamX As Single = 0.0F
-        Dim neckNnamY As Single = 0.0F
-        If raceFo4Neck IsNot Nothing Then
-            If state.IsFemale Then
-                neckNnamX = raceFo4Neck.FemaleNeckFatAdjustmentsScaleX
-                neckNnamY = raceFo4Neck.FemaleNeckFatAdjustmentsScaleY
-            Else
-                neckNnamX = raceFo4Neck.MaleNeckFatAdjustmentsScaleX
-                neckNnamY = raceFo4Neck.MaleNeckFatAdjustmentsScaleY
-            End If
-        End If
-
-        Return FaceBonePoseBuilder.ComputeNeckNnamScale(npcData, regionsFile, neckNnamX, neckNnamY)
-    End Function
-
-    ''' <summary>POST-PASE de la compensacion NNAM anti-propagacion. Llamar JUSTO DESPUES de
-    ''' <c>ApplyBoneMorphPose</c> sobre el MISMO skeleton (BuildBodyWeightPose ya metio el scale del NNAM en el
-    ''' hueso "Neck"). Como <c>GetGlobalTransform</c> compone la cadena de padres, esa escala PROPAGARIA a los
-    ''' hijos (Neck -> HEAD_Offset -> HEAD -> cara), que es el bug de "cara adelante". Para cancelarla, a CADA
-    ''' hijo DIRECTO de "Neck" se le compone <c>comp = L_C^-1 . S^-1 . L_C</c> sobre su MorphDelta existente, asi
-    ''' que la escala queda SOLO en los verts pegados a "Neck" y los FMRS quedan intactos. <c>comp</c> puede
-    ''' tener SHEAR (hijos rotados), por eso se asigna DIRECTO a MorphDeltaTransform: PoseTransformData no
-    ''' representa shear.
-    ''' <para>GATEO AUTOMATICO: la S se LEE del MorphDeltaTransform del "Neck" (lo que realmente recibio), no se
-    ''' re-resuelve. Si el "Neck" no escalo (body-weight OFF, NNAM inactivo o suprimido) es Nothing y esto es
-    ''' NO-OP, asi que la compensacion nunca se aplica sin su S correspondiente en el padre.</para>
-    ''' <para>Idempotencia: re-correr tras cada ApplyBoneMorphPose, que resetea la capa de morph. No llamar dos
-    ''' veces sin re-aplicar la pose, o compone la compensacion dos veces.</para></summary>
-    Friend Sub ApplyNeckNnamCompensation(skeleton As SkeletonInstance)
-        If skeleton Is Nothing OrElse Not skeleton.HasSkeleton Then Return
-        Dim neckBone As HierarchiBone_class = Nothing
-        If Not skeleton.SkeletonDictionary.TryGetValue("Neck", neckBone) OrElse neckBone Is Nothing Then Return
-
-        ' S = lo que el "Neck" REALMENTE recibió en la capa morph (= la escala NNAM), leído del estado ya
-        ' aplicado por ApplyBoneMorphPose. Derivarlo de acá (en vez de re-resolver el NNAM) AUTO-GATEA la
-        ' comp con el scale: si el "Neck" NO escaló — body-weight OFF (el scale se emite solo dentro de la
-        ' rama bodyWeightEnabled/hasSculpt de BuildMergedNpcPose), NNAM inactivo, o suprimido → sin entry en
-        ' la pose → MorphDeltaTransform = Nothing → NO se compensa nada. Evita el bug de aplicar S⁻¹ a los
-        ' hijos sin la S correspondiente en el padre (encogería la cara con body-weight destildado).
-        Dim s = neckBone.MorphDeltaTransform
-        If s Is Nothing Then Return
-        Dim sInv = s.Inverse()
-
-        Dim applied As Integer = 0
-        For Each child In neckBone.Childrens
-            If child Is Nothing OrElse child.OriginalLocaLTransform Is Nothing Then Continue For
-            Dim lc = child.OriginalLocaLTransform
-            ' comp = L_C⁻¹ ∘ S⁻¹ ∘ L_C — cancela la propagación del morph del "Neck" al subárbol del hijo.
-            Dim comp = lc.Inverse().ComposeTransforms(sInv).ComposeTransforms(lc)
-            Dim existing = child.MorphDeltaTransform
-            ' MorphDelta_C' = comp ∘ (morph previo del hijo, p.ej. FMRS) — preserva su deformación.
-            child.MorphDeltaTransform = If(existing Is Nothing, comp, comp.ComposeTransforms(existing))
-            applied += 1
-        Next
-        Dim a = applied, ev = s.EffectiveScale
-        Logger.LogLazy(Function() $"[NNAM-COMP] post-pase: comp (S_efectiva={ev}) aplicado a {a} hijo(s) directo(s) de 'Neck' (∘ morph previo).")
-    End Sub
-
-    ''' <summary>Resolve the NPC's MWGT weights and the RACE's per-bone weight scale data for
-    ''' use by the skeleton resolver. Returns Nothing if the NPC has no MWGT or the RACE has
-    ''' no bone data for the NPC's gender.</summary>
-    Private Function ResolveBodyWeightData(state As MainForm.NPCVisualState, renderData As MainForm.PreviewResolutionResult) As (Wt As Single, Wm As Single, Wf As Single, GenderBlock As Canon.RaceFO4_BoneScaleData, MrsvValues As List(Of Single), ArmaDeltas As Dictionary(Of String, System.Numerics.Vector3), HayDatos As Boolean)
+    ''' <summary>pre-S7 paso 11 (F1-H4 unidad 5; B3 + B'1 «como el juego»): the NNAM the weight pass gives a skin of this actor, or Nothing
+    ''' (FO4_Base_Library.BoneScaleArray.NnamDelActor, the law: re\paso11\nnam_ley.md), from the overlay-applied NPC, the cached RACE and the
+    ''' race's regions table of the actor's RAW sex (the engine reads [race + sex*8 + 0x698]: one sex, not the merged table of the FMRI). Before
+    ''' (gone): FaceBonePoseBuilder.ComputeNeckNnamScale gave a factor 1 + X * FMIN * posZ for a pose of "Neck" with FMIN &lt;= 0 -&gt; 1, the
+    ''' first FMRI of the NPC whose region had a JSON boolean IsNeckRegion, and (1, 1) without one. Skyrim: Nothing (no NNAM).</summary>
+    Friend Function NnamDelActor(state As MainForm.NPCVisualState) As System.Numerics.Vector3?
         If state Is Nothing Then Return Nothing
-
-        Dim modelNpcFormID = NpcStateFactory.FaceAppearanceSourceFormID(state)
         Dim npcData = _overlay(state)
         If npcData Is Nothing Then Return Nothing
-
-        ' Use state.WeightX (resolved by ApplyRaceFallbacks) — these are post-sentinel-substitution
-        ' floats. Reading npcData.WeightX directly here would propagate the Single.MaxValue sentinel
-        ' for NPCs whose MWGT carries "Default" slots, which then explodes the body-weight bone
-        ' scales to infinity downstream.
-        Dim wt As Single = state.WeightThin
-        Dim wm As Single = state.WeightMuscular
-        Dim wf As Single = state.WeightFat
-        Dim armaDeltas = renderData?.ArmaBoneScaleDeltas
-        Dim hasMwgt = (wt + wm + wf) >= 0.001F
-        Dim hasArmaDeltas = (armaDeltas IsNot Nothing AndAlso armaDeltas.Count > 0)
-        If Not hasMwgt AndAlso Not hasArmaDeltas Then Return Nothing
-
         Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
         If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return Nothing
-        ' Bone Data (Weight Scale + Range Modifier) es exclusivo de Fallout 4 — Skyrim no lo declara.
-        ' Vacia, NO nula: el modelo anterior declaraba esta lista ya construida, asi que una raza que
-        ' no trae esos subrecords daba una lista sin elementos y lo de abajo no encontraba el bloque
-        ' del genero, que es el mismo resultado.
-        Dim raceFo4 = TryCast(_ctx.ParseRaceCanonCached(raceRec), Canon.RaceFO4)
-        Dim boneData As IReadOnlyList(Of Canon.RaceFO4_BoneScaleData) =
-            If(raceFo4 Is Nothing, New List(Of Canon.RaceFO4_BoneScaleData)(), raceFo4.BoneScaleData)
-
-        ' Log the FaceGen clamps for reference. TBD whether they apply to body BSMS output
-        ' or only to face slider*FMIN. Not applying any clamp formula without spec.
-        ' NNAM ("Neck Fat Adjustments Scale") is resolved separately (ResolveNeckNnamScale) and
-        ' threaded into BuildBodyWeightPose as Layer 2 — the CK RUNTIME scale of the shared "Neck"
-        ' bone (head+body), NOT a per-bone BSMS/MRSV body-weight input, so it is not part of this
-        ' RACE.BoneData resolution.
-
-        Dim targetGender As UInteger = If(state.IsFemale, 1UI, 0UI)
-        For Each bd In boneData
-            If bd.BoneWeightScaleDataWeightScaleTargetGender = targetGender Then
-                ' Dump archetype values for diagnostic bones to verify what the record actually says.
-                Dim diagBones As String() = {"LBreast_skin", "RBreast_skin", "LButtFat_skin", "RButtFat_skin",
-                                              "Belly_skin", "UpperBelly_skin", "Chest_skin", "Chest_Rear_Skin",
-                                              "LArm_ShoulderFat_skin", "LLeg_Calf_skin", "LLeg_Thigh_skin"}
-                For Each diagBone In diagBones
-                    Dim bbb = bd.BoneWeightScales.FirstOrDefault(Function(x) x.BoneWeightScaleSetName.Equals(diagBone, StringComparison.OrdinalIgnoreCase))
-                Next
-                If bd.BoneWeightScales.Count > 0 OrElse bd.BoneRangeModifiers.Count > 0 Then
-                    Return (wt, wm, wf, bd, npcData.Record.ValoresDeRegionCorporal(), armaDeltas, True)
-                End If
-                Exit For
-            End If
-        Next
-        ' Sin bloque de huesos del RACE pero con deltas de escultura del ARMA: la pose se arma
-        ' igual, sólo que la capa de peso queda en identidad. Lo dice HayDatos, no el bloque: el
-        ' bloque ahora ES el del record y no hay ninguno que representar vacío.
-        If hasArmaDeltas Then
-            Return (wt, wm, wf, Nothing, npcData.Record.ValoresDeRegionCorporal(), armaDeltas, True)
-        End If
-        Return Nothing
-    End Function
-
-    ''' <summary>Read race height (Male/Female Height from RACE.DATA) for the NPC's race. 1.0 if unknown.</summary>
-    Private Function GetRaceHeight(state As MainForm.NPCVisualState) As Single
-        If state Is Nothing OrElse state.RaceFormID = 0UI Then Return 1.0F
-        Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
-        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return 1.0F
         Dim race = _ctx.ParseRaceCanonCached(raceRec)
-        ' MaleHeight/FemaleHeight: mismo campo, cada juego lo declara con su propio subrecord/offset.
-        Dim h As Single
-        Dim nf = TryCast(race, Canon.RaceFO4)
-        If nf IsNot Nothing Then
-            h = If(state.IsFemale, nf.DataFemaleHeight, nf.DataMaleHeight)
-        Else
-            Dim nsse = TryCast(race, Canon.RaceSSE)
-            h = If(nsse Is Nothing, 0.0F, If(state.IsFemale, nsse.FemaleHeight, nsse.MaleHeight))
-        End If
-        If h <= 0 Then Return 1.0F
-        Return h
+        Dim raceFo4 = TryCast(race, Canon.RaceFO4)
+        If raceFo4 Is Nothing Then Return Nothing
+        Return BoneScaleArray.NnamDelActor(TryCast(npcData.Record, Canon.NpcFO4), raceFo4, state.IsFemale,
+                                           GetFacialBoneRegionsForRace(race, state.IsFemale))
     End Function
 
-    ''' <summary>Arma la pose mergeada del NPC: race-height + body-weight (MWGT x BSMS + MRSV + ARMA) + FMRS, en
-    ''' ese orden (top-down por la jerarquia del esqueleto).
-    ''' <para>Las tres fuentes escriben campos DISJUNTOS de <c>PoseTransformData</c> (race a Scale, body-weight a
-    ''' ScaleX/Y/Z, FMRS a T/R), asi que el merge por campo preserva el aporte de cada una aunque el mismo hueso
-    ''' aparezca en dos. <c>PoseMath.MergePoses</c> loguea si alguna vez colisionan: es un canario.</para>
-    ''' <para>⛔ Contrato con el caller: el esqueleto tiene que estar YA cargado y mergeado (cara/robot) antes de
-    ''' llamar, porque el paso de body-weight camina su jerarquia para mapear huesos a regiones MRSV.</para></summary>
+    ''' <summary>pre-S7 paso 11 (F1-H4 unidades 3 y 4; A2 de peso y A'' «como el juego»; revisor ronda 11, rev11-01): the actor's WEIGHT MAP
+    ''' (FO4_Base_Library.BoneScaleArray.MapaDePeso, the engine's 0x140651AC0: the race's Bone Data of the raw sex - the woman without her own
+    ''' weight rows takes the man's, 0x14068B240 -, the MRSV region by the bone's name), the input of every skin's scale array
+    ''' (FO4_Base_Library.BoneScaleArray). Never Nothing in Fallout 4: the five callers of the weight pass 0x140651E20 always pass a map
+    ''' (out\emu_bsa_para_propuesta.md §4); a race without weight Bone Data gives an EMPTY map (no table: it adds nothing but does not cut the
+    ''' array, so the NNAM and the sculpt still go - A''). The weights are the NPC's as stored (state.WeightThin/Muscular/Fat after the race
+    ''' fallback): the engine takes MWGT as it is unless it is the FLT_MAX "default" (0x14065A50A..555), with no threshold.
+    ''' <paramref name="pesoEnabled"/> = the view's «Apply body weight» (the app's toggle): off gives the empty map. Skyrim: Nothing (no array).</summary>
+    Friend Function MapaDePesoDelActor(state As MainForm.NPCVisualState, pesoEnabled As Boolean) As Dictionary(Of String, System.Numerics.Vector3)
+        If Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then Return Nothing
+        Dim vacio As New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase)
+        If state Is Nothing OrElse Not pesoEnabled Then Return vacio
+        Dim npcData = _overlay(state)
+        If npcData Is Nothing Then Return vacio
+        Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
+        If raceRec Is Nothing OrElse raceRec.Header.Signature <> "RACE" Then Return vacio
+        Dim raceFo4 = TryCast(_ctx.ParseRaceCanonCached(raceRec), Canon.RaceFO4)
+        If raceFo4 Is Nothing Then Return vacio
+        Return BoneScaleArray.MapaDePeso(raceFo4, state.IsFemale, state.WeightThin, state.WeightMuscular, state.WeightFat,
+                                         npcData.Record.ValoresDeRegionCorporal())
+    End Function
+
+    ''' <summary>pre-S7 paso 11 (F1-H4; propuesta_pre_s7.md §2.10.5): THE SCALE ARRAY OF EACH SKIN of the actor, as the weight pass of Fallout
+    ''' 4 leaves it ([skin+0x50], read by the palette 0x14182E190 - SkinningHelper.PaletaDelMotor): who receives what by
+    ''' FO4_Base_Library.BipedScaleTargets.Resolver (the declarant, the biped list, the rule per geometry), and each skin's array by
+    ''' FO4_Base_Library.BoneScaleArray.Construir with the actor's weight map, the NNAM (NnamDelActor) when the geometry takes it, and the
+    ''' declarant's sculpt map of the raw sex when the geometry takes it. Written on each shape by IRuntimeSkinOverride.PonerEscalaPorHueso;
+    ''' a shape without a skin or without an array gets Nothing. The one seat for the view, the bake and the tools.
+    ''' <para>The app's toggles (the view's checkboxes, not the engine): <paramref name="pesoEnabled"/> «Apply body weight» gates the weight
+    ''' map and the NNAM (as before: the NNAM went with that checkbox); <paramref name="sculptEnabled"/> «Apply sculpt» gates the sculpt.</para>
+    ''' Replaces the per-ARMA skeletons, the Morph layer of weight / NNAM / sculpt and the NNAM compensation of Neck's children.</summary>
+    Friend Sub PonerArreglosDeEscala(state As MainForm.NPCVisualState,
+                                     piezas As IReadOnlyList(Of BipedScaleTargets.PiezaPuesta),
+                                     formas As IReadOnlyList(Of (Forma As IRenderableShape, Pieza As Integer)),
+                                     pesoEnabled As Boolean, sculptEnabled As Boolean)
+        If formas Is Nothing OrElse formas.Count = 0 Then Return
+        Dim mapaPeso = MapaDePesoDelActor(state, pesoEnabled)
+        Dim sinArreglo = mapaPeso Is Nothing
+#If DEBUG Then
+        ' mutant peso-en-la-pose: the weight goes in the pose (BuildMergedNpcPose), no array
+        If NpcGateMutant.Activo("peso-en-la-pose") Then sinArreglo = True
+#End If
+        If sinArreglo Then
+            For Each f In formas
+                TryCast(f.Forma, IRuntimeSkinOverride)?.PonerEscalaPorHueso(Nothing)
+            Next
+            Return
+        End If
+        Dim nnam = If(pesoEnabled, NnamDelActor(state), CType(Nothing, System.Numerics.Vector3?))
+        Dim esMujer = state IsNot Nothing AndAlso state.IsFemale
+        Dim geos As New List(Of BipedScaleTargets.Geometria)(formas.Count)
+        For Each f In formas
+            geos.Add(New BipedScaleTargets.Geometria With {.Pieza = f.Pieza, .Nif = f.Forma?.NifContent, .Forma = f.Forma?.NifShape})
+        Next
+        Dim receptores = BipedScaleTargets.Resolver(piezas, geos, esMujer)
+        Dim sculptPorArma As New Dictionary(Of UInteger, Dictionary(Of String, System.Numerics.Vector3))
+        For i = 0 To formas.Count - 1
+            Dim dueno = TryCast(formas(i).Forma, IRuntimeSkinOverride)
+            If dueno Is Nothing Then Continue For
+            Dim rec = receptores(i)
+            If Not rec.Peso Then dueno.PonerEscalaPorHueso(Nothing) : Continue For
+            Dim sculpt As Dictionary(Of String, System.Numerics.Vector3) = Nothing
+            If sculptEnabled AndAlso rec.Sculpt IsNot Nothing AndAlso Not sculptPorArma.TryGetValue(rec.Sculpt.FormID, sculpt) Then
+                sculpt = BipedScaleTargets.SculptDelSexo(rec.Sculpt, esMujer)
+                sculptPorArma(rec.Sculpt.FormID) = sculpt
+            End If
+            Dim nombres = formas(i).Forma.ShapeBones.Select(Function(b) b?.Name?.String).ToList()
+            dueno.PonerEscalaPorHueso(BoneScaleArray.Construir(nombres, mapaPeso, If(rec.Nnam, nnam, Nothing), sculpt))
+        Next
+    End Sub
+
+    ''' <summary>pre-S7 paso 8 (F1-H5; propuesta_pre_s7.md 2.10.6): the drawn actor's scale - FO4_Base_Library.ActorHeightLaw.Factor (the law)
+    ''' over Height Min / Max chosen HERE, the app's part: the body editor's pending edit (the editor host's state,
+    ''' NPCVisualState.AlturaDelEditorMin / Max), over the session's NpcRecordOverride of the root NPC, over the drawn base
+    ''' (NPCVisualState.RecordBase, the Traits bucket already resolved by the template) - each side by itself, as the subrecord it will be
+    ''' in the plugin (NpcRecordOverrideApplier writes NAM6 / NAM4), then as the engine loads it (ActorHeightLaw.AlturasDelNpc). The race:
+    ''' the drawn one with the raw sex; the player is the root NPC 7; the reference's scale is 1 (NPC Manager draws the NPC base, no
+    ''' reference: propuesta 2.10.6, analisis_huesos 6.3).</summary>
+    Private Function AlturaDelActor(state As MainForm.NPCVisualState) As Single
+        Dim juego = If(Config_App.Current Is Nothing, Config_App.Game_Enum.Fallout4, Config_App.Current.Game)
+        If state Is Nothing Then Return ActorHeightLaw.Factor(Nothing, False, False, 1.0F, 1.0F, 1.0F, juego)
+        Dim race As Canon.IRace = Nothing
+        ' servoarmadura: the race height is the race the view uses (0x1404FF88D -> 0x14065A450, re.md §4: 1.0 inside, for both sexes)
+        Dim raza = NpcStateFactory.RazaDeLaVista(state)
+        If raza <> 0UI Then
+            Dim raceRec = _ctx.PluginManager.GetRecord(raza)
+            If raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE" Then race = _ctx.ParseRaceCanonCached(raceRec)
+        End If
+        Dim baseRec = state.RecordBase?.Record
+        Dim nam6 As Single? = If(baseRec IsNot Nothing AndAlso baseRec.TieneAltura(), baseRec.Altura(), CType(Nothing, Single?))
+        Dim nam4 As Single? = If(baseRec IsNot Nothing AndAlso baseRec.TieneAlturaMaxima(), baseRec.AlturaMaxima(), CType(Nothing, Single?))
+        Dim ov = _overrideDeLaSesion?.Invoke(state.RootNpcFormID)
+        If ov IsNot Nothing Then
+            If ov.HeightMin.HasValue Then nam6 = ov.HeightMin
+            If ov.HeightMax.HasValue Then nam4 = ov.HeightMax
+        End If
+        If state.AlturaDelEditorMin.HasValue Then nam6 = state.AlturaDelEditorMin
+        If state.AlturaDelEditorMax.HasValue Then nam4 = state.AlturaDelEditorMax
+        Dim h = ActorHeightLaw.AlturasDelNpc(nam6, nam4, juego)
+        Return ActorHeightLaw.Factor(race, state.IsFemale, state.RootNpcFormID = 7UI, h.Min, h.Max, 1.0F, juego)
+    End Function
+
+    ''' <summary>Arma la pose mergeada del NPC: la altura en la raiz (F1-H5), el FMRS de la cara y, en Skyrim, los node transforms de RaceMenu.
+    ''' pre-S7 paso 11 (F1-H4 unidad 4; A2 de peso, B3 + B'1, A'' «como el juego»): el peso, la NNAM y el sculpt del ARMA ya NO van en la pose
+    ''' (la capa Morph, que se heredaba a los hijos y pedia la compensacion de los hijos de Neck y un esqueleto por ARMA): son el arreglo de
+    ''' escala de cada skin en la paleta (<see cref="PonerArreglosDeEscala"/>), que ningun hijo hereda, como el motor (<c>0x14182E190</c>).
+    ''' <para>Las fuentes escriben campos DISJUNTOS de <c>PoseTransformData</c> (la altura a Scale de la raiz, el FMRS a T y Filas, los node
+    ''' transforms de SSE a su TRS); <c>PoseMath.MergePoses</c> loguea si alguna vez colisionan: es un canario.</para></summary>
     ''' <param name="faceMorphsEnabled">FO4: checkbox "Bone morphs (FMRS)" (y "sin gender override").</param>
     ''' <param name="nodeTransformsEnabled">SSE: el MISMO checkbox, que alla rotula "Node transforms (RaceMenu)"
-    ''' y gatea los node transforms de NiOverride, el unico canal de deformacion por nodo de ese juego. Va aparte
-    ''' de faceMorphsEnabled porque ese trae AND-eado el gender-override, que no aplica a una escala de nodo del
-    ''' cuerpo. Default True = sin gatear, para callers no-UI.</param>
+    ''' y gatea los node transforms de NiOverride. Default True = sin gatear, para callers no-UI.</param>
     Friend Function BuildMergedNpcPose(state As MainForm.NPCVisualState, renderData As MainForm.PreviewResolutionResult,
                                         faceMorphsEnabled As Boolean,
-                                        bodyWeightEnabled As Boolean,
                                         skeleton As SkeletonInstance,
-                                        Optional armaSculptOverride As Dictionary(Of String, System.Numerics.Vector3) = Nothing,
-                                        Optional suppressNeckNnam As Boolean = False,
                                         Optional nodeTransformsEnabled As Boolean = True) As Poses_class
-        Dim racePose = PoseMath.BuildRaceHeightPose(GetRaceHeight(state))
-
-        ' Body-weight (RACE.BSMS/MRSV) + ARMA sculpt. Sclpt y BW son toggles independientes:
-        ' weightLayersEnabled=bodyWeightEnabled gobierna RACE.BSMS/MRSV; la capa ARMA se aplica si hay
-        ' deltas (por eso el OrElse hasSculpt: un outfit con sculpt y BW=OFF igual arma la pose).
-        Dim bwPose As Poses_class = Nothing
-        Dim hasSculpt = (armaSculptOverride IsNot Nothing AndAlso armaSculptOverride.Count > 0)
-        If bodyWeightEnabled OrElse hasSculpt Then
-            Dim bwData = ResolveBodyWeightData(state, renderData)
-            If bwData.HayDatos Then
-                Dim sculpt = If(armaSculptOverride, New Dictionary(Of String, System.Numerics.Vector3)(StringComparer.OrdinalIgnoreCase))
-                bwPose = PoseMath.BuildBodyWeightPose(bwData.Wt, bwData.Wm, bwData.Wf,
-                                             bwData.GenderBlock, bwData.MrsvValues, sculpt,
-                                             skeleton, bodyWeightEnabled)
-            End If
-        End If
-
-        ' NNAM (neck-fat) — gateado SOLO por Apply Body Weight, INDEPENDIENTE de sculpt y de
-        ' MWGT/RACE.BoneData (antes heredaba esos couplings por compartir BuildBodyWeightPose). Es el
-        ' slider de cuello del chargen: block2 = FMRS PositionZ de la región IsNeckRegion × RACE.NNAM
-        ' (ResolveNeckNnamScale). Se emite como su propio entry del hueso "Neck"; la anti-propagación a
-        ' los hijos la hace el post-pase NpcMorphPoseResolver.ApplyNeckNnamCompensation (que lee esta S
-        ' del "Neck" aplicado → auto-gateada: si acá no se emite, no hay comp).
-        ' NO se afirma que sea el mecanismo del engine (consumidor del +0x50 nunca hallado); es la
-        ' compensación por-pose que da el resultado observable correcto (cara no se infla; escala solo
-        ' los verts pegados al "Neck").
-        Dim nnamPose As Poses_class = Nothing
-        If bodyWeightEnabled AndAlso Not suppressNeckNnam Then
-            Dim neckScale = ResolveNeckNnamScale(state)
-            If neckScale.ScaleY <> 1.0F OrElse neckScale.ScaleZ <> 1.0F Then
-                nnamPose = New Poses_class With {
-                    .Name = "NNAM Neck",
-                    .Source = Poses_class.Pose_Source_Enum.WardrobeManager,
-                    .Transforms = New Dictionary(Of String, PoseTransformData)(StringComparer.OrdinalIgnoreCase)
-                }
-                nnamPose.Transforms("Neck") = New PoseTransformData With {.ScaleX = 1.0F, .ScaleY = neckScale.ScaleY, .ScaleZ = neckScale.ScaleZ}
-            End If
-        End If
+        ' pre-S7 paso 8 (F1-H5): the actor's scale on the skeleton file's root (ActorHeightLaw.Pose), the 3D root where the engine writes it
+        Dim racePose = ActorHeightLaw.Pose(AlturaDelActor(state), skeleton?.NombreDeLaRaiz)
 
         Dim fmrsPose As Poses_class = Nothing
         If faceMorphsEnabled Then
             fmrsPose = BuildFaceBoneTransforms(state)
         End If
 
-        ' SSE RaceMenu NiOverride node transforms (body-scale sliders) — scale the named skeleton bones by the
-        ' per-node uniform scale (e.g. "NPC L Breast" → 1.15). SSE-only; FO4 leaves the carrier Nothing. Same
-        ' pose mechanism as NNAM (a PoseTransformData scale per bone), merged below. Gateado por el checkbox
-        ' "Node transforms (RaceMenu)" — el canal ApplyBoneMorphs bajo Skyrim.
-        Dim sseNodePose As Poses_class = If(nodeTransformsEnabled, BuildSseNodeScalePose(state), Nothing)
+        ' SSE RaceMenu NiOverride node transforms (body-scale sliders), gateado por el checkbox "Node transforms (RaceMenu)".
+        Dim sseNodePose As Poses_class = If(nodeTransformsEnabled, BuildSseNodeScalePose(state, renderData, skeleton), Nothing)
 
-        Return PoseMath.MergePoses(racePose, bwPose, nnamPose, fmrsPose, sseNodePose)
+#If DEBUG Then
+        ' mutant peso-en-la-pose (pre-S7 paso 16, the sweep over every race): the app before paso 11 for an actor without over-armor - the weight as the
+        ' pose's scale of each bone, which its children inherit, and no NNAM nor sculpt on its pieces
+        If NpcGateMutant.Activo("peso-en-la-pose") Then
+            Dim mapa = MapaDePesoDelActor(state, True)
+            If mapa IsNot Nothing Then
+                Dim pesoPose As New Poses_class With {.Name = "weight", .Source = Poses_class.Pose_Source_Enum.WardrobeManager, .Transforms = New Dictionary(Of String, PoseTransformData)(StringComparer.OrdinalIgnoreCase)}
+                For Each kv In mapa
+                    If skeleton IsNot Nothing AndAlso skeleton.SkeletonDictionary.ContainsKey(kv.Key) Then pesoPose.Transforms(kv.Key) = New PoseTransformData With {.ScaleX = 1.0F, .ScaleY = kv.Value.Y, .ScaleZ = kv.Value.Z}
+                Next
+                Return PoseMath.MergePoses(racePose, pesoPose, fmrsPose, sseNodePose)
+            End If
+        End If
+#End If
+        Return PoseMath.MergePoses(racePose, fmrsPose, sseNodePose)
     End Function
 
     ''' <summary>Build the SSE RaceMenu node-transform pose from the applied preset's SseNodeTransforms: one
@@ -1124,13 +1055,32 @@ Friend NotInheritable Class NpcMorphPoseResolver
     ''' razonado y no medido; el arreglo, si aparece, es un campo de matriz en <c>PoseTransformData</c>.</para> This matches
     ''' skee's Impl_UpdateNodeAllTransforms, which composes finalLocal = baseTransform · (pos·scale·rot) — the
     ''' render's MorphDeltaTransform layer is exactly that override transform. Nothing on FO4 / when no
-    ''' non-identity transforms.</summary>
-    Private Function BuildSseNodeScalePose(state As MainForm.NPCVisualState) As Poses_class
+    ''' non-identity transforms.
+    ''' <para>pre-S7 paso 13 (F1-H6; E1 «como el juego», 3-dec): skee writes the node once per event, and with a clip the engine's pose
+    ''' writer rewrites the rotation and translation of every bone of the rig on each pass and never the scale (Skyrim SE 0x140BDFA20): on
+    ''' an animated bone only this transform's scale survives. The pose session takes this layer into the base of its deltas
+    ''' (HkxPoseImportSession.ArmarPose, NodoConservado.Conservada); at rest, without a clip, the whole transform shows (rev-01, «Referencia,
+    ''' como hoy»).</para></summary>
+    Private Function BuildSseNodeScalePose(state As MainForm.NPCVisualState, renderData As MainForm.PreviewResolutionResult,
+                                           skeleton As SkeletonInstance) As Poses_class
         If state Is Nothing OrElse Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Skyrim Then Return Nothing
         Dim preset = NpcRecordOverlay.OverlayDeDibujo(state, _appliedPresets)
         If preset Is Nothing Then Return Nothing
         Dim nts = preset.SseNodeTransforms
         If nts Is Nothing OrElse nts.Count = 0 Then Return Nothing
+        ' pre-S7 paso 8 (user decision of 9-dic, «como RaceMenu»): a node takes the preset's transform only when skee finds its base - in the
+        ' race's skeleton file for the actor's sex or in an EXTN skeleton of the actor's 3D (FO4_Base_Library.SkeeNodeTransformLaw). The 3D's
+        ' objects: the skeleton file's nodes and, of each worn model, its root and the root's geometries (the attach unlinks the root's other
+        ' children, Skyrim SE 0x14021D504..55B).
+        Dim rutaDeLaRaza As String = Nothing
+        If state.RaceFormID <> 0UI Then
+            Dim raceRec = _ctx.PluginManager.GetRecord(state.RaceFormID)
+            Dim race = If(raceRec IsNot Nothing AndAlso raceRec.Header.Signature = "RACE", _ctx.ParseRaceCanonCached(raceRec), Nothing)
+            If race IsNot Nothing Then rutaDeLaRaza = If(state.IsFemale, race.FemaleSkeletalModel, race.MaleSkeletalModel)
+        End If
+        Dim extn = SkeeNodeTransformLaw.EsqueletosExtn(SkeeNodeTransformLaw.ObjetosDelActor(skeleton?.Skeleton,
+                                                       If(renderData?.CandidateNif?.Values, Enumerable.Empty(Of Nifcontent_Class_Manolo)())))
+        Dim cargar = Function(p As String) FilesDictionary_class.GetBytes(p)
         Dim pose As New Poses_class With {
             .Name = "SSE Node Transform",
             .Source = Poses_class.Pose_Source_Enum.WardrobeManager,
@@ -1140,6 +1090,11 @@ Friend NotInheritable Class NpcMorphPoseResolver
             If nt Is Nothing OrElse String.IsNullOrEmpty(nt.NodeName) Then Continue For
             ' Skip a node whose whole TRS is identity (1.0 scale / 0 offset / 0 rotation) — a no-op layer.
             If nt.IsIdentity Then Continue For
+            If Not SkeeNodeTransformLaw.TieneBase(nt.NodeName, rutaDeLaRaza, extn, cargar) Then
+                Dim nL = nt.NodeName
+                Logger.LogLazy(Function() $"[SKEE-BASE] node '{nL}': no base in the race's skeleton file nor in an EXTN skeleton - RaceMenu does not move it")
+                Continue For
+            End If
             Dim td As New PoseTransformData()
             If nt.HasScale Then td.Scale = nt.Scale                       ' uniform scale (key 30)
             If nt.HasPosition Then td.X = nt.PosX : td.Y = nt.PosY : td.Z = nt.PosZ   ' translation (key 31)

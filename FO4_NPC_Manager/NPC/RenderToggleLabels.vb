@@ -54,12 +54,12 @@ Public Module RenderToggleLabels
         SetLabel(bodyWeight,
                  If(sse, "Body weight (NAM7)", "Body weight (MWGT)"),
                  If(sse, "NPC_.NAM7 — actor weight: body LERP _0/_1 + 'SkinnyMorph' morph of the head/hair.",
-                         "NPC_.MWGT (Thin/Muscular/Fat) — bone-scaling via RACE.BSMS + MRSV, and the neck-fat NNAM."))
+                         "NPC_.MWGT (Thin/Muscular/Fat) — per-bone scale in the skin palette via RACE.BSMS + MRSV, and the neck-fat NNAM, as the game does."))
 
         SetLabel(sculpt,
                  If(sse, "Sculpt", "Sculpt (ARMA SCLP)"),
                  If(sse, "RaceMenu per-vertex sculpt (.jslot): free deltas over head/brows/eyes/mouth. Skyrim has no ARMA SCLP.",
-                         "ARMA SCLP (Bone Scale Delta) — per-bone scale deltas, over per-ARMA cloned skeletons."))
+                         "ARMA SCLP (Bone Scale Delta) — per-bone scale deltas in the skin palette of the shapes that receive it, as the game does."))
 
         SetLabel(bodyTri,
                  If(sse, "Body sliders (BodyMorph)", "Body Sliders (Tri)"),
@@ -78,7 +78,7 @@ Public Module RenderToggleLabels
         SetLabel(renderArmor,
                  If(sse, "Render accessories", "Render armor"),
                  If(sse, "Accessories and modular pieces: ring (36), shield (39), tail (40) and the mod-slots (44-49/52-61: capes, backpacks, SOS…). They don't occlude skin.",
-                         "[A] over-armor pieces (slots 41-45) + Pipboy (60)."))
+                         "[A] over-armor pieces (slots 41-45) + Pipboy (60), and every power armor piece, whatever its slot. An NPC with a power armor stand is shown inside it; off = the person without it (own skeleton, height, animations and outfit). The frame follows the drawn outfit: re-rolling the outfit or changing 'Outfit variant' can change it."))
 
         SetLabel(renderHeadwear, "Render headwear",
                  If(sse, "Head/face wear: head (30), hair (31), long hair (41), circlet (42), ears (43) and the amulet/necklace (35). Turning it off uncovers the occluded head parts (hair under helmet, etc.).",

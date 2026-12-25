@@ -999,13 +999,18 @@ Public Class OutfitPicker_Form
                             "Add item", MessageBoxButtons.OK, MessageBoxIcon.Warning)
             Return
         End If
+        ' decisión del usuario del 11-dic: con 255 entradas no deja agregar y avisa (LeveledListDraft.MaximoDeEntradas)
+        If Not d.PuedeAgregarEntrada() Then
+            MessageBox.Show(Me, d.AvisoDeListaLlena(), "Add item", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
         Dim addLvlName = StripLvlPrefix(d.Record.EditorID)
         Dim addTitle = $"Add '{ResolveRefDisplay(itemFid)}'  →  '{addLvlName}'"
         Using dlg As New LeveledEntryDialog_Form(addTitle)
             If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
             ' Estado de apertura ANTES de tocar el árbol: si el diálogo se cancela, vuelve a éste.
             SnapshotAntesDeMutar(d)
-            Dim en = d.Record.AgregarLeveledListEntries()
+            Dim en = d.AgregarEntrada()
             If en Is Nothing Then Return
             en.LeveledListEntryItem = itemFid
             en.LeveledListEntryLevel = dlg.LevelValue
@@ -1120,7 +1125,7 @@ Public Class OutfitPicker_Form
     ''' fila. Antes esta pestaña calculaba su propia máscara de conflicto (la unión de las ARMA de la
     ''' realización), que es lo que tachaba piezas que el render sí dibuja.</summary>
     Private Function BuildEquipUnits(Optional memo As Dictionary(Of String, EmisionArmo) = Nothing,
-                                     Optional ctxDeLaPasada As Func(Of UInteger, List(Of UInteger)) = Nothing) As List(Of EquipResolver.EquipItem)
+                                     Optional ctxDeLaPasada As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto) = Nothing) As List(Of EquipResolver.EquipItem)
         ' ⛔ UN EquipItem POR ARMO, no por fila - es EXACTAMENTE lo que hace el render: agrupa sus
         ' candidates por `SourceFormID` (el ARMO dueno), arma un `EquipItem` por grupo con el `Order`
         ' MINIMO del grupo, y recien despues expande el ganador. Aca habia uno por fila-terminal, asi que
@@ -1128,7 +1133,7 @@ Public Class OutfitPicker_Form
         ' que caen en la misma- metian dos unidades con la misma identidad: el torneo las hacia competir
         ' ENTRE SI, la ultima ganaba y la primera salia "eliminated" mientras el render la dibujaba.
         ' Esa segunda copia no existe en el motor: el ARMO se equipa UNA vez.
-        Dim conTerminales As New List(Of (Fid As UInteger, Ctx As List(Of UInteger), Fila As Object))
+        Dim conTerminales As New List(Of (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto, Fila As Object))
         ' ⛔ El mapa de la pasada lo trae el llamador cuando ya lo armó: el repintado lo construía y
         ' `BuildEquipUnits` lo volvía a construir, así que se recorrían las piezas DOS veces por
         ' repintado para obtener exactamente lo mismo. Sin llamador que lo pase, se arma acá.
@@ -1198,8 +1203,8 @@ Public Class OutfitPicker_Form
     ''' con la emision del contexto de la primera aparicion. Derivado UNA vez y consumido por los dos
     ''' carriles —el de <c>Compite</c> (el torneo) y el de <c>Dibuja</c> (la marca "no aplica")— para que
     ''' no puedan volver a divergir entre si.</para></summary>
-    Private Function ContextoDePasada() As Func(Of UInteger, List(Of UInteger))
-        Dim mapa As New Dictionary(Of UInteger, List(Of UInteger))
+    Private Function ContextoDePasada() As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto)
+        Dim mapa As New Dictionary(Of UInteger, ObjectTemplateSelectorLaw.Contexto)
         For Each p In _pieces.OrderBy(Function(x) x.Order)
             For Each t In PieceTerminals(p)
                 If t.Fid = 0UI OrElse mapa.ContainsKey(t.Fid) Then Continue For
@@ -1213,16 +1218,15 @@ Public Class OutfitPicker_Form
         ' otro atuendo. `Nothing` sobrevive solo para llamadores de AFUERA (el gate de la cache), donde
         ' preguntar "lo que diga el estado" si es la pregunta.
         Return Function(f)
-                   Dim ctx As List(Of UInteger) = Nothing
+                   Dim ctx As ObjectTemplateSelectorLaw.Contexto = Nothing
                    If mapa.TryGetValue(f, ctx) AndAlso ctx IsNot Nothing Then Return ctx
                    Return VACIO
                End Function
     End Function
 
-    ''' <summary>El contexto de una prenda que no paso por ningun LLKC. Compartido y de solo lectura por
-    ''' contrato: nadie le escribe. Existe para que "sin keywords" sea UN objeto y no una asignacion
-    ''' nueva por consulta.</summary>
-    Private Shared ReadOnly VACIO As New List(Of UInteger)
+    ''' <summary>El contexto de una prenda que no paso por ningun LLKC: el NULO (0x140508776..799: el atuendo trae el ARMO directo,
+    ''' 0x140502C70 con contexto nulo). pre-S7 paso 7d (rv-66): el contexto es el del selector, inmutable.</summary>
+    Private Shared ReadOnly VACIO As ObjectTemplateSelectorLaw.Contexto = ObjectTemplateSelectorLaw.Contexto.Nulo
 
     ''' <summary>EL agrupamiento del torneo del selector: UN <see cref="EquipResolver.EquipItem"/> por
     ''' ARMO, con el orden MÍNIMO de las filas que lo aportan y las máscaras que da el COLECTOR.
@@ -1248,8 +1252,8 @@ Public Class OutfitPicker_Form
     ''' <para>El <c>Tag</c> de cada unidad es la LISTA de filas que la aportan, para que el veredicto se
     ''' pueda mapear de vuelta a TODAS.</para></summary>
     Friend Shared Function AgruparPorArmo(
-            conTerminales As IEnumerable(Of (Fid As UInteger, Ctx As List(Of UInteger), Fila As Object)),
-            emision As Func(Of UInteger, List(Of UInteger), (Compite As Boolean, EquipMask As UInteger, GeometryMask As UInteger, OcclusionMask As UInteger))) _
+            conTerminales As IEnumerable(Of (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto, Fila As Object)),
+            emision As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto, (Compite As Boolean, EquipMask As UInteger, GeometryMask As UInteger, OcclusionMask As UInteger))) _
             As List(Of EquipResolver.EquipItem)
         Dim units As New List(Of EquipResolver.EquipItem)
         If conTerminales Is Nothing Then Return units
@@ -1302,15 +1306,15 @@ Public Class OutfitPicker_Form
 
     ''' <summary>Los ARMO que una pieza pone sobre el actor: una pieza concreta es ella misma; una leveled,
     ''' los terminales de su realización actual (vacía si el sorteo no dio nada — ChanceNone).</summary>
-    Private Function PieceTerminals(p As PieceEntry) As IEnumerable(Of (Fid As UInteger, Ctx As List(Of UInteger)))
-        If p Is Nothing Then Return Array.Empty(Of (Fid As UInteger, Ctx As List(Of UInteger)))()
+    Private Function PieceTerminals(p As PieceEntry) As IEnumerable(Of (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto))
+        If p Is Nothing Then Return Array.Empty(Of (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto))()
         If p.IsLeveled Then
             ' ⛔ NO SE APLANA. El pick trae las keywords que el terminal heredo del encadenado de LLKC, y
             ' ⛔ son las que deciden que combinacion OBTS aplica. Aplanarlo a `pk.ArmoFormID` las tiraba, asi
             ' ⛔ que la fila calculaba OTRA variante -y OTRA mascara- que el preview, que SI las publica por
             ' ⛔ `ProyeccionesDelBorrador`. No son especulativas: las trajo el sorteo REAL.
             Return If(p.Realization, New List(Of OutfitArmorPick)()).
-                   Select(Function(pk) (pk.ArmoFormID, New List(Of UInteger)(pk.ContextKeywords)))
+                   Select(Function(pk) (pk.ArmoFormID, pk.Camino.Contexto))
         End If
         ' ⛔ Una prenda concreta NO paso por ningun LLKC: su contexto es vacio DE VERDAD, no por omision.
         ' Es la misma lista vacia que le da el borrador en `ResolveDraftPicks`.
@@ -1320,7 +1324,7 @@ Public Class OutfitPicker_Form
         ' colapsaban en una. Lo alcanza un atuendo con una ARMO-con-plantilla directa MAS una lista que
         ' termina en la misma cadena. El INAM sigue guardando el hijo tal como se autoro; lo que resuelve
         ' el terminal es la CONSULTA. Ver `OutfitDraft.PicksSellados`.
-        Return New(Fid As UInteger, Ctx As List(Of UInteger))() {(TerminalMemo(p.FormID), New List(Of UInteger))}
+        Return New(Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto)() {(TerminalMemo(p.FormID), ObjectTemplateSelectorLaw.Contexto.Nulo)}
     End Function
 
     ''' <summary>El terminal de un ARMO, memoizado POR DIÁLOGO. Devuelve el propio FormID cuando la cadena
@@ -1391,7 +1395,7 @@ Public Class OutfitPicker_Form
     ''' de ARMO y el commit.
     ''' <para>⛔ `Friend Shared` y PURA, y recibe TUPLAS en vez de <c>PieceEntry</c> (que es `Private` de
     ''' este formulario) POR ESO: para que el gate la pueda CORRER. Con el volcado repetido en cada
-    ''' consumidor, el caso sólo puede comparar textos, y mutar `p.FormID` por `TerminalDe(p.FormID)` —que
+    ''' consumidor, el caso sólo puede comparar textos, y mutar `p.FormID` por el terminal de su cadena —que
     ''' cambia el conjunto que se manda a dibujar— lo deja verde. Misma razón por la que `PlanDeSembrado`
     ''' era `Friend Shared`.</para>
     ''' <para>⛔ Las realizaciones se escriben en la MISMA pasada que el INAM, no en un carril aparte:
@@ -1443,7 +1447,7 @@ Public Class OutfitPicker_Form
 
     ''' <summary>La llave anti-repetición del preview, DERIVADA del borrador ya armado.
     ''' <para>⛔ Sale del CONTENIDO del borrador y no de `_pieces`, para que no se pueda desincronizar de
-    ''' lo que se va a dibujar. Incluye las `ContextKeywords` de cada pick: dos sorteos que caen en los
+    ''' lo que se va a dibujar. Incluye el contexto de cada pick (pre-S7 paso 7d, rv-66: sus pares «palabra:chance»): dos sorteos que caen en los
     ''' mismos terminales por ramas distintas del LLKC resuelven combinaciones OBTS distintas, y con la
     ''' llave vieja el render se salteaba y dejaba la variante anterior en pantalla.</para>
     ''' <para>Las keywords se ORDENAN: el multiset viene en el orden del recorrido del LLKC, así que sin
@@ -1466,7 +1470,7 @@ Public Class OutfitPicker_Form
             Dim tok = fid.ToString("X")
             If picks IsNot Nothing Then
                 tok &= "=" & String.Join(",", picks.Select(Function(pk) pk.ArmoFormID.ToString("X") & "+" &
-                            String.Join("|", pk.ContextKeywords.OrderBy(Function(k) k).Select(Function(k) k.ToString("X")))))
+                            String.Join("|", pk.Camino.Pares.OrderBy(Function(e) e.Palabra).Select(Function(e) e.Palabra.ToString("X") & ":" & e.Chance.ToString(Globalization.CultureInfo.InvariantCulture)))))
             End If
             partes.Add(tok)
         Next
@@ -1679,9 +1683,9 @@ Public Class OutfitPicker_Form
     ''' <para>El memo es POR PASADA y lo trae el llamador: como campo sería una foto que se desincroniza,
     ''' que es el defecto que ya se cazó dos veces acá — con el signo para un lado y para el otro.</para></summary>
 
-    Private Function EmisionDe(fid As UInteger, Optional ctx As List(Of UInteger) = Nothing,
+    Private Function EmisionDe(fid As UInteger, Optional ctx As ObjectTemplateSelectorLaw.Contexto = Nothing,
                                Optional memo As Dictionary(Of String, EmisionArmo) = Nothing,
-                               Optional ctxDe As Func(Of UInteger, List(Of UInteger)) = Nothing) As EmisionArmo
+                               Optional ctxDe As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto) = Nothing) As EmisionArmo
         ' Nunca Nothing: los llamadores encadenan `.Dibuja` / `.Compite` sobre el resultado. Un cero
         ' contesta las dos preguntas con la verdad —no dibuja, no compite— sin obligar a cada llamador a
         ' su propia guarda de nulo.
@@ -1735,14 +1739,14 @@ Public Class OutfitPicker_Form
     ''' <para>⛔ Friend y no Private, por lo mismo que VolcarPiezasEn: para que el gate la pueda CORRER.
     ''' La clave del memo es una LEY -que dos contextos distintos no compartan respuesta- y medirla por
     ''' el texto deja reponer el defecto cambiando como se escribe.</para></summary>
-    Friend Shared Function ClaveDeEmision(fid As UInteger, ctx As List(Of UInteger)) As String
-        ' ⛔ Nothing y lista VACIA son DOS consultas distintas y no pueden compartir clave: con Nothing el
-        ' colector resuelve con el contexto que traiga el ESTADO, y con la lista vacia clona y resuelve
-        ' con contexto vacio. Pueden dar respuestas distintas, asi que colapsarlas hacia que la primera
-        ' le fijara la respuesta a la segunda.
+    Friend Shared Function ClaveDeEmision(fid As UInteger, ctx As ObjectTemplateSelectorLaw.Contexto) As String
+        ' ⛔ Nothing y el contexto NULO son DOS consultas distintas y no pueden compartir clave: con Nothing el colector resuelve con el
+        ' contexto que traiga el ESTADO, y con el nulo clona y resuelve sin contexto. pre-S7 paso 7d (rv-66): el contexto es el del
+        ' selector - el nivel, la marca epica y los pares (palabra, chance), una entrada por palabra (0x140316D28..38), ordenados por palabra.
         If ctx Is Nothing Then Return fid.ToString("X8") & "|estado"
-        If ctx.Count = 0 Then Return fid.ToString("X8") & "|vacio"
-        Return fid.ToString("X8") & "|" & String.Join(",", ctx.OrderBy(Function(k) k).Select(Function(k) k.ToString("X8")))
+        If ctx.EsNulo Then Return fid.ToString("X8") & "|nulo"
+        Return fid.ToString("X8") & "|" & ctx.Nivel.ToString(Globalization.CultureInfo.InvariantCulture) & "|" & If(ctx.Epica, "e", "") & "|" &
+               String.Join(",", ctx.Entradas.OrderBy(Function(e) e.Palabra).Select(Function(e) e.Palabra.ToString("X8") & ":" & e.Chance.ToString(Globalization.CultureInfo.InvariantCulture)))
     End Function
 
     ''' <summary>La respuesta del colector para UN ARMO: las dos preguntas y las TRES máscaras del
@@ -1779,7 +1783,7 @@ Public Class OutfitPicker_Form
     ''' concreta por su terminal. Sin esto, la misma prenda directa con plantilla se marcaba con el HIJO al
     ''' sembrar y con el TERMINAL al repintar: dos respuestas en la misma ventana, que es exactamente lo
     ''' que el párrafo de arriba prohíbe.</para></summary>
-    Private Function AplicaAEsteNpc(fid As UInteger, ctx As Func(Of UInteger, List(Of UInteger)),
+    Private Function AplicaAEsteNpc(fid As UInteger, ctx As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto),
                                     memo As Dictionary(Of String, EmisionArmo)) As Boolean
         Dim sujeto = fid
         If Not _mainForm.IsLeveledItem(fid) Then
@@ -2084,6 +2088,11 @@ Public Class OutfitPicker_Form
         End If
         Dim lvl = _mainForm.TryGetLeveledListDraft(target.FormID)
         If lvl Is Nothing Then Return
+        ' decisión del usuario del 11-dic: con 255 entradas no deja agregar y avisa (LeveledListDraft.MaximoDeEntradas)
+        If Not lvl.PuedeAgregarEntrada() Then
+            MessageBox.Show(Me, lvl.AvisoDeListaLlena(), "Add to lvl", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            Return
+        End If
         Dim itemCand As (FormID As UInteger, DisplayName As String, SlotMask As UInteger, Plugin As String) = Nothing
         Dim itemName As String = If(_itemCandidatesByFid.TryGetValue(itemFid, itemCand), itemCand.DisplayName, Nothing)
         Dim itemLabel = If(itemName, itemFid.ToString("X8"))
@@ -2092,7 +2101,7 @@ Public Class OutfitPicker_Form
             If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
             ' Estado de apertura ANTES de tocar el árbol: si el diálogo se cancela, vuelve a éste.
             SnapshotAntesDeMutar(lvl)
-            Dim en = lvl.Record.AgregarLeveledListEntries()
+            Dim en = lvl.AgregarEntrada()
             If en Is Nothing Then Return
             en.LeveledListEntryItem = itemFid
             en.LeveledListEntryLevel = dlg.LevelValue
@@ -2282,7 +2291,7 @@ Public Class OutfitPicker_Form
             ' esta en el mapa y se marcaba con contexto VACIO, mientras el torneo la resolvia con el del
             ' terminal. Dos respuestas para la misma prenda en la misma ventana. `PieceTerminals` es la
             ' misma puerta que usan el torneo, el sembrado y el volcado.
-            Dim dibujaTerminal = Function(t As (Fid As UInteger, Ctx As List(Of UInteger))) As Boolean
+            Dim dibujaTerminal = Function(t As (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto)) As Boolean
                                      Return EmisionDe(t.Fid, ctxRefresh(t.Fid), emisionMemo, ctxRefresh).Dibuja
                                  End Function
             For Each p In _pieces.OrderBy(Function(x) x.Order)
@@ -2442,7 +2451,7 @@ Public Class OutfitPicker_Form
     ''' entero, con una sola prenda.
     ''' <para>⛔ Va la pieza COMO LA AUTORÓ EL USUARIO (LVLI o ARMO) más su realización, y NO los terminales
     ''' pelados: aplanar tiraba las keywords del LLKC de cada `OutfitArmorPick`, y con el contexto vacío
-    ''' `ObjectTemplateResolver.ResolveCombinationList` ni entra a la rama de keywords — o sea la MISMA S3
+    ''' el selector (`ObjectTemplateSelectorLaw`, pre-S7 paso 6) no tiene la cadena de LVLI de la pieza — o sea la MISMA S3
     ''' que arregla `ArmarBorradorDeAtuendo`, por el otro carril. Este carril existe y v1 no lo veía.</para></summary>
     Private Async Function PreviewCreatePieceAsync(fid As UInteger) As Task
         Dim p = _pieces.FirstOrDefault(Function(x) x.FormID = fid)
@@ -3042,6 +3051,7 @@ Public Class OutfitPicker_Form
     End Function
 
     Private Sub OutfitPicker_Form_Shown(sender As Object, e As EventArgs) Handles Me.Shown
+        UniversoDeLaCarga.Tocado("OutfitPicker_Form.OutfitPicker_Form_Shown")
         If _preview Is Nothing OrElse _preview.IsDisposed Then
             _preview = New PreviewControl() With {.Dock = DockStyle.Fill}
             PreviewControlPanel.Controls.Add(_preview)

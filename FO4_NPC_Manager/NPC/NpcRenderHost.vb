@@ -1,4 +1,5 @@
 ﻿Imports System.Windows.Forms
+Imports System.Diagnostics
 Imports FO4_Base_Library
 
 ''' <summary>Per-PreviewControl bag of render-pipeline state for an NPC preview. Holds the
@@ -62,30 +63,10 @@ Friend Class NpcRenderHost
     ''' the render is using (no singleton dependency).</summary>
     Public Property LastSkeletonInstance As SkeletonInstance = Nothing
 
-    ''' <summary>Head skeleton built per NPC during the last render: SAME morph/FMRS pose as
-    ''' <see cref="LastSkeletonInstance"/> but WITHOUT the body-weight bone scaling (MWGT/MRSV/NNAM
-    ''' neck-fat). Head-part shapes (FaceGen head, hair, eyes, brows) are routed to this so the
-    ''' scaled "Neck" bone does not propagate down to Head/FaceBones and deform the head — matching
-    ''' the FaceGen bake, which excludes body weight from the head. Animation frames are applied to
-    ''' it too (same as the per-ARMA clones) so the head still follows played clips.</summary>
-    Public Property LastHeadSkeletonInstance As SkeletonInstance = Nothing
-
-    ''' <summary>Per-ARMA skeleton clones built during the last render. Indexed by
-    ''' ArmorAddonFormID. Persisted so the dropdown handler (RebuildAndApplyMergedPose) can
-    ''' reconstruct each clone's pose when the user changes armaModel without forcing a full
-    ''' re-render.</summary>
-    Public Property LastSkelByArma As New Dictionary(Of UInteger, SkeletonInstance)
-
-    ''' <summary>Per-ARMA sculpt deltas used when building each skeleton clone in
-    ''' <see cref="LastSkelByArma"/>. Indexed by ArmorAddonFormID. Used to re-derive the
-    ''' pose for each clone when armaModel changes.</summary>
-    Public Property LastSculptByArma As New Dictionary(Of UInteger, Dictionary(Of String, System.Numerics.Vector3))
-
     ''' <summary>Shape→SkeletonInstance map handed to MultiInstanceSkeletonResolver. The
     ''' resolver holds this by reference (IReadOnlyDictionary), so mutating entries here is
     ''' observed by the render pipeline on the next Pose dirty pass — without rebuilding the
-    ''' resolver. Used by RebuildAndApplyMergedPose to lazy-build per-ARMA skels when Sclpt
-    ''' is toggled ON post-render.</summary>
+    ''' resolver. (pre-S7 paso 11: no per-ARMA skeletons any more; the sculpt is each shape's scale array.)</summary>
     Public Property LastShapeToSkel As Dictionary(Of IRenderableShape, SkeletonInstance) = Nothing
 
     ''' <summary>Morph names available in the chargen TRI loaded for the face shape on the last
@@ -448,10 +429,26 @@ Friend Class NpcRenderHost
         End SyncLock
     End Sub
 
+    ''' <summary>Why <see cref="ApplyRenderToggleVisibility"/> hid each shape it hid (RenderHide), its reasons in its order; written there, read
+    ''' by the gates (CierreEnLoteNpcGate export-scene: the shapes the view does not draw, by reason). Debug only, and of the shapes on screen only:
+    ''' emptied at each pass, or it would keep every visited NPC's hidden shapes with their NIFs (N1 of 23-dec-2026).</summary>
+#If DEBUG Then
+    Friend ReadOnly MotivoDeOcultar As New Dictionary(Of IRenderableShape, String)(ReferenceEqualityComparer.Instance)
+#End If
+
+    ''' <summary>One reason of the shape being hidden, for <see cref="MotivoDeOcultar"/>: in Release neither the call nor its text exists.</summary>
+    <Conditional("DEBUG")>
+    Private Shared Sub AnotarMotivo(ByRef motivos As String, motivo As String)
+        motivos = If(motivos Is Nothing, motivo, motivos & "; " & motivo)
+    End Sub
+
     Public Sub ApplyRenderToggleVisibility()
         ' El guard dice lo que el método NECESITA. Ya no toca el control ni el modelo: sólo lee
         ' LastRenderData y escribe las máscaras de sus shapes. Exigir un Model cargado hacía que la ley
         ' no corriera —en silencio— hasta que hubiera upload.
+#If DEBUG Then
+        MotivoDeOcultar.Clear()
+#End If
         If LastRenderData Is Nothing OrElse LastRenderData.Shapes Is Nothing Then Return
         Dim renderArmor = Toggles.RenderArmor
         Dim renderUnderarmor = Toggles.RenderUnderarmor
@@ -673,33 +670,37 @@ Friend Class NpcRenderHost
             LastRenderData.ShapeMeatcap.TryGetValue(shape, meatcapCls)
 
             Dim hide As Boolean = False
+            Dim motivos As String = Nothing
             ' Render gore OFF → ocultar meatcap shapes (BSSubIndexTriShape sub-segments con
             ' userSlotID en SECTIONCAP/TORSOCAP del enum NIF o en el rango Gore 100/102/103 del
             ' .xrc de BS-OS). Geometría interna del corte que sólo se ve post-dismemberment. ON
             ' las muestra para inspección.
-            If Not renderGore AndAlso meatcapCls <> MainForm.MeatcapClassification.Normal Then hide = True
+            If Not renderGore AndAlso meatcapCls <> MainForm.MeatcapClassification.Normal Then hide = True : AnotarMotivo(motivos, $"Render gore off: a meatcap ({meatcapCls})")
             ' Render armor OFF → hide piezas [A] over-armor.
-            If Not renderArmor AndAlso cat = MainForm.ShapeRenderCategory.ArmorOver Then hide = True
+            If Not renderArmor AndAlso cat = MainForm.ShapeRenderCategory.ArmorOver Then hide = True : AnotarMotivo(motivos, "Render armor off: an over-armor piece")
             ' Render underarmor OFF → hide ropa que cubre body/hands desnudos: Underarmor (Outfit
             ' con BODY/[U]) + GloveOutfit (Outfit con hand bits). Apagar estos destapa el Skin
             ' subyacente, replicando el efecto in-game `unequipall`.
-            If Not renderUnderarmor AndAlso (cat = MainForm.ShapeRenderCategory.Underarmor OrElse cat = MainForm.ShapeRenderCategory.GloveOutfit) Then hide = True
+            If Not renderUnderarmor AndAlso (cat = MainForm.ShapeRenderCategory.Underarmor OrElse cat = MainForm.ShapeRenderCategory.GloveOutfit) Then hide = True : AnotarMotivo(motivos, "Render underarmor off")
             ' Render body OFF → hide cuerpo desnudo del NPC: body skin + naked hands + head parts.
             ' Aplica independientemente de si el motor carga o no la malla de la piel.
-            If Not renderBody AndAlso (cat = MainForm.ShapeRenderCategory.BodySkin OrElse cat = MainForm.ShapeRenderCategory.NakedHands OrElse cat = MainForm.ShapeRenderCategory.HeadPart) Then hide = True
+            If Not renderBody AndAlso (cat = MainForm.ShapeRenderCategory.BodySkin OrElse cat = MainForm.ShapeRenderCategory.NakedHands OrElse cat = MainForm.ShapeRenderCategory.HeadPart) Then hide = True : AnotarMotivo(motivos, "Render body off")
             ' Render headwear OFF → hide cualquier headwear (Outfit con bits cabeza/cara puros).
-            If Not renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.Headwear Then hide = True
+            If Not renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.Headwear Then hide = True : AnotarMotivo(motivos, "Render headwear off")
             ' Piel o worn item cuya malla el motor NO carga (desalojada, pisada, o sin slot compartido con su
             ' ARMO): no se dibuja, en los DOS juegos y sin mirar la categoría. Ver EntradaQueCargaElModelo.
             ' Los toggles siguen mandando por construcción: una prenda apagada no se adjunta, así que no le
             ' saca la entrada a la piel y la piel reaparece (el efecto `unequipall`).
-            If esAdjunto AndAlso Not modeloCargado Then hide = True
+            If esAdjunto AndAlso Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO)")
             ' HeadPart ocluido por headwear + Render headwear ON → hide (replica occlusion matrix
             ' vanilla pelo-bajo-casco, etc). Render headwear=OFF destapa el head part para mostrar
             ' lo que estaba debajo del casco/glasses/etc.
-            If occludedByHeadwear AndAlso renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True
+            If occludedByHeadwear AndAlso renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
 
             shape.RenderHide = hide
+#If DEBUG Then
+            If hide Then MotivoDeOcultar(shape) = motivos
+#End If
             If hide Then hidden += 1 Else shown += 1
 
             ' [OCCL-DEBUG] per-shape occlusion decision (gated; computes the predicted hidden-triangle
@@ -773,8 +774,10 @@ Friend Class NpcRenderHost
         If PreviewCtl IsNot Nothing Then PreviewCtl.RefreshRender()
     End Sub
 
-    ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE its meshes are built (MainForm.RenderCurrentStateAsync, ahead of
-    ''' PreviewControl.RenderShapes). Every decision the library fixes when it builds or extracts a mesh reads the assembly
+    ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE any worn law reads it (MainForm.BuildRenderPlan, as soon as
+    ''' the shapes exist). The plan's own reader is the whole models' mount (NpcMountingResolver.ApplyWholeMount -&gt; GameAttachLaw.MountWhole:
+    ''' written after the plan, every shape was still Loose there and no whole model was ever hung - a shield stayed at the actor's origin;
+    ''' synth roto r2, rev-synth-01; CierreEnLoteNpcGate [whole-hung]). Every decision the library fixes when it builds or extracts a mesh reads it too
     ''' (GameAttachLaw.IsActorPiece, user decision D-S5-19: ChainOriginOf, RootLoadOf, Fo4CullPathOf, RadiusCutsDrawnOf, OutsideAttachOf,
     ''' RestTraceOf, SkinningHelper.MountedSkin); written only after the load (ApplyRenderToggleVisibility, from RevealAllShapes) they were the loose
     ''' piece's for every NPC since F7f (CierreEnLoteNpcGate [npc-assembly-fixed]; the robobrain's left lightning gun cut by a stale skin root).
@@ -782,8 +785,8 @@ Friend Class NpcRenderHost
     Friend Sub EscribirEnsamblajeAntesDeCargar(rd As MainForm.PreviewResolutionResult)
         If rd Is Nothing OrElse rd.Shapes Is Nothing Then Return
 #If DEBUG Then
-        ' CierreEnLoteNpcGate --mode capture [npc-assembly-fixed] / [cp-npc-sphere] directed mutant: the assembly written only after the load (the
-        ' order before F7i).
+        ' CierreEnLoteNpcGate --mode capture [npc-assembly-fixed] / [cp-npc-sphere] and --mode bones [whole-hung] directed mutant: the assembly
+        ' written only after the load (the order before F7i; no whole model hung).
         If NpcGateMutant.Activo("assembly-after-extract") Then Return
 #End If
         Dim adj = ConstruirAdjuntos(rd)
@@ -853,6 +856,12 @@ Friend Class NpcRenderHost
             Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
             ensamblaje = ActorAssembly.Worn(If(entrada < 0, ActorAssembly.EntryNeverWalked, entrada))
         End If
+#If DEBUG Then
+        ' mutant puesto-en-actor-sin-escribir (rn-02, CierreEnLoteNpcGate --mode assembly [assembly-put-on]): the NIF is not told it is on an actor
+        If shape.NifContent IsNot Nothing AndAlso Not NpcGateMutant.Activo("puesto-en-actor-sin-escribir") Then shape.NifContent.PutOnAnActor = ensamblaje <> ActorAssembly.Loose
+#Else
+        If shape.NifContent IsNot Nothing Then shape.NifContent.PutOnAnActor = ensamblaje <> ActorAssembly.Loose      ' the same fact, for the laws that read only the NIF
+#End If
         If shape.ActorAssembly = ensamblaje Then Return False
         shape.ActorAssembly = ensamblaje
         Return True
@@ -897,8 +906,6 @@ Friend Class NpcRenderHost
         LastShapeToSkel = Nothing
         CurrentBaseState = Nothing
 
-        If LastSkelByArma IsNot Nothing Then LastSkelByArma.Clear()
-        If LastSculptByArma IsNot Nothing Then LastSculptByArma.Clear()
         If PristineDiffusePixels IsNot Nothing Then PristineDiffusePixels.Clear()
 
         ' HACER CURRENT EL CONTEXTO PROPIO ANTES DE BORRAR UN SOLO HANDLE GL.
