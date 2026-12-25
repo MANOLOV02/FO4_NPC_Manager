@@ -67,7 +67,7 @@ Public Module EditorIdField
         nameBox.Enabled = False
         nameBox.Text = If(keptEdid, "")
         previewLabel.Visible = True
-        previewLabel.Text = "Override — the record's EditorID is kept as-is."
+        previewLabel.Text = "The record's EditorID is kept as-is."
     End Sub
 
     ''' <summary>Refresh only the live preview from the current name box text (call from the name box's

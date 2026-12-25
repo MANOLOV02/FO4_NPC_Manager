@@ -44,6 +44,31 @@ Public Class OutfitPicker_Form
     ''' writes this straight to <c>preset.DefaultOutfitFormIDOverride</c>.</summary>
     Public Property SelectedOutfitOverride As UInteger?
 
+    ''' <summary>The user accepted without touching the outfit (nothing changed, or only the power armor): the caller keeps the one the NPC has,
+    ''' whatever <see cref="SelectedOutfitOverride"/> says.</summary>
+    Friend Property OutfitUntouched As Boolean = False
+
+    ''' <summary>The power armor choices of the NPC (MainForm.OpcionesDeServoarmadura; the dropdown shows them when there is more than one) and
+    ''' the one it opened with.</summary>
+    Private _servoarmaduras As List(Of MainForm.OpcionDeServoarmadura)
+    Private _servoarmaduraDeApertura As Integer = -1
+
+    ''' <summary>The power armor chosen in the window, the second result of the picker: Nothing = not changed. The caller applies it together
+    ''' with the outfit (MainForm.AplicarEditOutfit); nothing of the session changes while the window is open.</summary>
+    Friend ReadOnly Property SelectedPowerArmor As (Edicion As MainForm.EdicionDeServoarmadura, Mueble As UInteger)?
+        Get
+            If ComboBoxPowerArmor.SelectedIndex = _servoarmaduraDeApertura Then Return Nothing
+            Return ServoarmaduraElegida()
+        End Get
+    End Property
+
+    ''' <summary>The choice of the dropdown; Nothing without a dropdown.</summary>
+    Private Function ServoarmaduraElegida() As (Edicion As MainForm.EdicionDeServoarmadura, Mueble As UInteger)?
+        Dim o = TryCast(ComboBoxPowerArmor.SelectedItem, MainForm.OpcionDeServoarmadura)
+        If o Is Nothing Then Return Nothing
+        Return (o.Edicion, o.Mueble)
+    End Function
+
     ''' <summary>GLControl previewing the NPC wearing the selected outfit. Created in code-behind —
     ''' GLControl needs a live OpenGL context the Designer can't provide.</summary>
     Private _preview As PreviewControl
@@ -112,6 +137,9 @@ Public Class OutfitPicker_Form
     Private _pendingKey As String
     Private _pendingPieceOnly As Boolean
     Private _pendingDraft As OutfitDraft
+    ''' <summary>The last preview asked for is still the wanted one (<see cref="ClearPreview"/> takes it away): what a change of the power armor
+    ''' draws again, whatever the tab.</summary>
+    Private _hayPedido As Boolean
 
     ' === Create tab state ===
     ''' <summary>The NPC's current effective outfit FormID — used to pre-fill the Create tab when the
@@ -181,6 +209,10 @@ Public Class OutfitPicker_Form
     ''' <summary>When the user committed an Override, the FormID + EditorID to keep.</summary>
     Private _overrideTargetFormID As UInteger = 0UI
     Private _overrideTargetEditorID As String = ""
+    ''' <summary>The Create tab as the window opened (<see cref="LlaveDeCreate"/>).</summary>
+    Private _createDeApertura As String = Nothing
+    ''' <summary>The outfit the user asked to override with the button (<see cref="OnActionOverrideOutfit"/>); 0 = none.</summary>
+    Private _overridePedido As UInteger = 0UI
 
     Private Class PieceEntry
         Public FormID As UInteger
@@ -327,9 +359,10 @@ Public Class OutfitPicker_Form
         ' Las otras tres son listas de CONSULTA: ahi ordenar es util y no significa nada.
         SortableListView.Attach(ListViewMyOutfits)
 
-        ' First open: default to OVERRIDE of the NPC's current outfit (your plugin replaces it) — the usual
-        ' intent when editing what the NPC already wears. Pre-fill its pieces and keep its EDID (read-only). The
-        ' user can switch to "New outfit" explicitly. With no current outfit → stay in the New mode set above.
+        ' First open: the target is the NPC's current outfit, its pieces pre-filled and its EDID kept (read-only) — the usual
+        ' intent when editing what the NPC already wears. Nothing is created while it stays as it opened (CreateSinTocar); a
+        ' change makes it an OVERRIDE (your plugin replaces it), and the banner says which of the two it is. The user can switch
+        ' to "New outfit" explicitly. With no current outfit → stay in the New mode set above.
         If _currentEffectiveOutfitFID <> 0UI Then
             _overrideTargetFormID = _currentEffectiveOutfitFID
             _overrideTargetEditorID = _mainForm.GetOutfitDisplayName(_currentEffectiveOutfitFID)
@@ -338,8 +371,43 @@ Public Class OutfitPicker_Form
             RefreshOutfitEdidField(_overrideTargetFormID, _overrideTargetEditorID)
             PrefillPiecesFromOutfit(_currentEffectiveOutfitFID)
         End If
+        _createDeApertura = LlaveDeCreate()   ' before the banner, which compares with it
         UpdateCreateBanner()
         RefreshMyOutfitDrafts()
+        CargarServoarmadura()
+    End Sub
+
+    ''' <summary>The «Power armor» dropdown at the left of OK / Cancel: the NPC's own stand, the others and None (MainForm.OpcionesDeServoarmadura,
+    ''' none outside Fallout 4), shown only when there is something to choose.</summary>
+    Private Sub CargarServoarmadura()
+        Dim o = _mainForm.OpcionesDeServoarmadura(_visualState)
+        If o.Opciones.Count < 2 Then Return
+        _servoarmaduras = o.Opciones
+        _servoarmaduraDeApertura = o.Elegida
+        For Each x In _servoarmaduras : ComboBoxPowerArmor.Items.Add(x) : Next
+        ComboBoxPowerArmor.SelectedIndex = o.Elegida
+        Dim texto = "The power armor stand of this NPC: its own, another stand with plates, or None. The preview shows the NPC in it. " &
+                    "OK applies it together with the outfit, and saving writes it as the NPC's power armor (PFRN)."
+        _pieceReorderTip.SetToolTip(ComboBoxPowerArmor, texto)
+        _pieceReorderTip.SetToolTip(LabelPowerArmor, texto)
+        PowerArmorLayout.Visible = True
+        AddHandler ComboBoxPowerArmor.SelectedIndexChanged, AddressOf OnPowerArmorChanged
+    End Sub
+
+    ''' <summary>The width of the dropdown (once the window is scaled): every name whole; in a narrower window it shrinks with the row, and its
+    ''' list opens with the whole names (the counts of the main bar's dropdowns).</summary>
+    Private Sub OutfitPicker_Form_Load(sender As Object, e As EventArgs) Handles Me.Load
+        If _servoarmaduras Is Nothing Then Return
+        ' a ComboBox keeps only the width of its MaximumSize and its specified height becomes 0: docked in its cell (an anchored one would be
+        ' centered by that 0 and fall under the row)
+        ComboBoxPowerArmor.MaximumSize = New Size(MainForm.AnchoParaElTextoEntero(ComboBoxPowerArmor), 0)
+        MainForm.AbrirConElTextoEntero(ComboBoxPowerArmor)
+    End Sub
+
+    ''' <summary>Another power armor chosen: the preview on screen is drawn again with it (the outfit selected or being assembled, on any tab;
+    ''' «Render selected piece only» shows the piece alone, so nothing changes there).</summary>
+    Private Async Sub OnPowerArmorChanged(sender As Object, e As EventArgs)
+        If _hayPedido Then Await RequestPreviewAsync(_pendingOverride, _pendingKey, _pendingPieceOnly, _pendingDraft)
     End Sub
 
     Private Sub BuildCandidates(rawRecordOutfitFID As UInteger)
@@ -472,14 +540,17 @@ Public Class OutfitPicker_Form
         _pendingKey = key
         _pendingPieceOnly = pieceOnly
         _pendingDraft = draft
+        _hayPedido = True
         If _previewInProgress Then Return   ' the in-flight loop will consume the latest pending request
         _previewInProgress = True
         Try
             While _pendingHasValue
                 Dim reqOverride = _pendingOverride
-                Dim reqKey = _pendingKey
                 Dim reqPieceOnly = _pendingPieceOnly
                 Dim reqDraft = _pendingDraft
+                ' the power armor is part of the request: the chosen one with the whole outfit, none with a single piece (only the piece)
+                Dim reqServoarmadura = If(reqPieceOnly, (MainForm.EdicionDeServoarmadura.Sacada, 0UI), ServoarmaduraElegida())
+                Dim reqKey = _pendingKey & If(reqPieceOnly, "", "|power armor " & ComboBoxPowerArmor.SelectedIndex.ToString(Globalization.CultureInfo.InvariantCulture))
                 _pendingHasValue = False
                 If reqKey = _lastPreviewKey Then Continue While   ' nothing changed since the last render
                 If _host Is Nothing OrElse _preview Is Nothing OrElse _preview.IsDisposed Then Return
@@ -519,7 +590,7 @@ Public Class OutfitPicker_Form
                 ApplyPreviewToggles(reqPieceOnly)
                 Dim gen = _previewGeneration
                 Try
-                    Await _mainForm.PreviewOutfitInHostAsync(_host, _npcFormID, reqOverride)
+                    Await _mainForm.PreviewOutfitInHostAsync(_host, _npcFormID, reqOverride, reqServoarmadura)
                     ' ⛔ EL REPINTADO QUE VUELVE TARDE SE DESCARTA. Si mientras se resolvía el `Await`
                     ' alguien llamó a `ClearPreview` —deseleccionar en Browse (`OnListSelectionChanged`),
                     ' o quedarse sin pieza seleccionada en modo «una prenda» (`RefreshCreatePreview`):
@@ -574,6 +645,7 @@ Public Class OutfitPicker_Form
         _previewGeneration += 1
         _lastPreviewKey = Nothing
         _pendingHasValue = False
+        _hayPedido = False
         Try
             _preview?.RenderShapes(New List(Of IRenderableShape))
         Catch
@@ -584,6 +656,15 @@ Public Class OutfitPicker_Form
         ' OK dispatches by the active tab (Browse picks an existing/draft outfit; Create commits the
         ' assembled draft). ButtonOk has DialogResult.OK in the Designer, so setting DialogResult.None
         ' inside a handler is how we VETO the auto-close (validation failure).
+        ' The outfit as it is: accepted with the one the NPC has, without making a draft of it or asking for one. From Create, with nothing of it
+        ' touched (the user's decision, 25-dec-2026); from a list with nothing selected, when only the power armor changed.
+        Dim atuendoSinTocar = If(TabsMain.SelectedTab Is TabPageCreate, CreateSinTocar(), SelectedPowerArmor.HasValue AndAlso ListViewParts.SelectedItems.Count = 0)
+        If atuendoSinTocar Then
+            OutfitUntouched = True
+            DialogResult = DialogResult.OK
+            Close()
+            Return
+        End If
         If TabsMain.SelectedTab Is TabPageCreate Then
             CommitCreate()
             ' On success CommitCreate closes; on a validation veto it doesn't — keep the My-outfits list current
@@ -1445,6 +1526,19 @@ Public Class OutfitPicker_Form
         Return d
     End Function
 
+    ''' <summary>What the Create tab would commit: its target, the name and the pieces with their draws (<see cref="LlaveDelBorrador"/>).</summary>
+    Private Function LlaveDeCreate() As String
+        Return _overrideTargetFormID.ToString("X8") & "|" & TextBoxEdid.Text & "|" & LlaveDelBorrador(ArmarBorradorDeAtuendo(OutfitDraft.PreviewDraftFormID, "(preview)"))
+    End Function
+
+    ''' <summary>The Create tab is as it opened: nothing of its outfit touched, no override asked for with its button, and no leveled list opened for
+    ''' editing in this window. What OK does with it (<see cref="OnOk"/>) and what the banner says of it (<see cref="UpdateCreateBanner"/>).</summary>
+    Private Function CreateSinTocar() As Boolean
+        If _overridePedido <> 0UI AndAlso _overridePedido = _overrideTargetFormID Then Return False
+        Return _lvlNavStack.Count = 0 AndAlso Not _lvlDirtyResample AndAlso _lvliRegistradasPorMi.Count = 0 AndAlso
+               _lvliSnapshotDeApertura.Count = 0 AndAlso _lvliPromovidasPorMi.Count = 0 AndAlso LlaveDeCreate() = _createDeApertura
+    End Function
+
     ''' <summary>La llave anti-repetición del preview, DERIVADA del borrador ya armado.
     ''' <para>⛔ Sale del CONTENIDO del borrador y no de `_pieces`, para que no se pueda desincronizar de
     ''' lo que se va a dibujar. Incluye el contexto de cada pick (pre-S7 paso 7d, rv-66: sus pares «palabra:chance»): dos sorteos que caen en los
@@ -2058,9 +2152,12 @@ Public Class OutfitPicker_Form
                     ' Adoptada: no es nuestra. A ningún libro.
             End Select
             RefreshItemCandidates()
+            ' A list the outfit already uses, itself or inside another, edited here: the same law as «Add to lvl». Accepted as it was, it keeps its draw.
+            If dlg.ResultCambiada Then ReMuestrearListas(d.FormID)
             ' Auto-add the new (empty) leveled list as a piece, then select it so "Add to lvl" is enabled
             ' immediately — the user creates the list and starts filling it without an extra "Add" step.
             AddItemFidAsPiece(d.FormID)
+            RefreshPieces()   ' a list the outfit already had adds no piece, and nothing else repaints
             SelectPieceByFormID(d.FormID)
         End Using
     End Sub
@@ -2183,8 +2280,8 @@ Public Class OutfitPicker_Form
 
     ''' <summary>Aplica <see cref="PlanDeReMuestreo"/> sobre <c>_pieces</c>: vuelve a sortear las realizaciones
     ''' que dependen de <paramref name="listaEditada"/> y deja el preview pidiendo redibujo.
-    ''' <para>⛔ UNA sola puerta para los tres gestos que invalidan un sorteo (la edición de raíz, la vuelta del
-    ''' drill-down y el commit): con tres bucles copiados, el día que la ley cambie se arregla en uno.</para></summary>
+    ''' <para>⛔ UNA sola puerta para los cuatro gestos que invalidan un sorteo (la edición de raíz, el editor de «New LVL…», la vuelta del
+    ''' drill-down y el commit): con cuatro bucles copiados, el día que la ley cambie se arregla en uno.</para></summary>
     Private Sub ReMuestrearListas(listaEditada As UInteger)
         Dim tuplas = _pieces.Select(Function(p) (Fid:=p.FormID, EsLeveled:=p.IsLeveled)).ToList()
         For Each i In PlanDeReMuestreo(tuplas, listaEditada, AddressOf _mainForm.ElSorteoDependeDe)
@@ -2220,6 +2317,7 @@ Public Class OutfitPicker_Form
         ' below byte-identical when at the outfit root.
         If Not IsAtTopLevel() Then
             RenderLeveledLevel()
+            UpdateCreateBanner()
             ' ⛔ El preview TAMBIÉN se despacha acá: ver `DespacharPreviewSiCorresponde`.
             Await DespacharPreviewSiCorresponde()
             Return
@@ -2403,6 +2501,7 @@ Public Class OutfitPicker_Form
         If eliminatedCount > 0 Then statusText &= $"  ·  {eliminatedCount} eliminated by slot conflict"
         If rolledNothingCount > 0 Then statusText &= $"  ·  {rolledNothingCount} rolled nothing"
         LabelCreateStatus.Text = statusText
+        UpdateCreateBanner()   ' the pieces, their order, their draws and the lists opened: every change of them ends here
 
         ' Preview only when the Create tab is active and the host exists (skipped during construction,
         ' where the active tab is Browse and _host has not been created yet). The list repaint above ran
@@ -2629,6 +2728,7 @@ Public Class OutfitPicker_Form
                             "Edit Outfit", MessageBoxButtons.OK, MessageBoxIcon.Information)
             Return
         End If
+        _overridePedido = target
         _overrideTargetFormID = target
         _overrideTargetEditorID = _mainForm.GetOutfitDisplayName(target)
         ' ⛔ EL OBJETIVO DECIDE, no un `False` literal: `ResolveOverrideTarget` devuelve lo que esté elegido en
@@ -2647,9 +2747,11 @@ Public Class OutfitPicker_Form
         UpdateCreateBanner()
     End Sub
 
-    ''' <summary>Persistent Create-tab status banner: states EXACTLY the outfit target + what Save will do.
-    ''' OVERRIDE (real OTFT replaced, with source plugin) / Editing draft (a draft target) / NEW outfit (a new
-    ''' FormID). Called after every target/EditorID change.</summary>
+    ''' <summary>Persistent Create-tab status banner: states EXACTLY the outfit target + what OK will do with it.
+    ''' Current (a real OTFT as the tab opened, <see cref="CreateSinTocar"/>: OK creates nothing) / OVERRIDE (real OTFT
+    ''' replaced, with source plugin) / Editing draft (a draft target) / NEW outfit (a new FormID). Called after every change of
+    ''' the target, the EditorID, or what CreateSinTocar looks at (<see cref="RefreshPieces"/>). It only writes the text; the
+    ''' one of Current is narrower than the one of OVERRIDE, so that passing from one to the other never moves the lists below.</summary>
     Private Sub UpdateCreateBanner()
         If LabelCreateBanner Is Nothing Then Return
         If _overrideTargetFormID <> 0UI Then
@@ -2658,8 +2760,13 @@ Public Class OutfitPicker_Form
                 LabelCreateBanner.Text = $"Editing draft — {edid} (new)"
             Else
                 Dim plug = If(_mainForm.GetOutfitPluginName(_overrideTargetFormID), "")
-                Dim tail = If(String.IsNullOrEmpty(plug), "", $" · {plug} → your plugin replaces it")
-                LabelCreateBanner.Text = $"OVERRIDE — {edid} [0x{_overrideTargetFormID:X8}]{tail}"
+                If CreateSinTocar() Then
+                    Dim origen = If(String.IsNullOrEmpty(plug), "", $" · {plug}")
+                    LabelCreateBanner.Text = $"Current — {edid} [0x{_overrideTargetFormID:X8}]{origen} · no edits, nothing created"
+                Else
+                    Dim tail = If(String.IsNullOrEmpty(plug), "", $" · {plug} → your plugin replaces it")
+                    LabelCreateBanner.Text = $"OVERRIDE — {edid} [0x{_overrideTargetFormID:X8}]{tail}"
+                End If
             End If
         Else
             Dim suffix = TextBoxEdid.Text.Trim()

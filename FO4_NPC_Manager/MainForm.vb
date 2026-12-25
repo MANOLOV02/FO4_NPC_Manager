@@ -1347,7 +1347,7 @@ Public Class MainForm
     ''' NPC, from the host's base state (its anchors: the outfit and the plates are kept). Without a stand it only hides or shows pieces.</summary>
     Friend Async Sub AlCambiarLaCasillaDeArmadura(host As NpcRenderHost)
         If host Is Nothing Then Return
-        If MuebleSinLaCasilla(host.CurrentBaseState) = 0UI Then
+        If MuebleSinLaCasilla(host.CurrentBaseState, host) = 0UI Then
             host.ApplyRenderToggleVisibility()
             Return
         End If
@@ -3849,7 +3849,7 @@ Public Class MainForm
     ''' answers from the full-list cache when it's already populated. Cached per (race, gender) so the
     ''' render-complete button gate doesn't re-scan. Drives <see cref="UpdateEditOutfitEnabled"/> so
     ''' the button reflects real availability instead of being lit for every NPC.</summary>
-    Private Function HasAnyOutfitCandidate(npcRaceFID As UInteger, isFemale As Boolean) As Boolean
+    Friend Function HasAnyOutfitCandidate(npcRaceFID As UInteger, isFemale As Boolean) As Boolean
         Dim cacheKey = (npcRaceFID, isFemale)
         Dim cachedBool As Boolean
         If _outfitAvailabilityCache.TryGetValue(cacheKey, cachedBool) Then Return cachedBool
@@ -4837,11 +4837,15 @@ Public Class MainForm
     ''' picker es lo que produce el render.
     ''' <paramref name="overrideValue"/>: Nothing → respeta el DOFT crudo · Some(0) → desnudo · Some(fid) → OTFT.
     ''' El override es HOST-SCOPED: no toca <see cref="_appliedPresets"/>, así que navegar outfits no ensucia
-    ''' el estado commiteado y Cancel no necesita restaurar nada.</summary>
-    Friend Async Function PreviewOutfitInHostAsync(host As NpcRenderHost, npcFormID As UInteger, overrideValue As UInteger?) As Task
+    ''' el estado commiteado y Cancel no necesita restaurar nada.
+    ''' <paramref name="servoarmadura"/>: the power armor candidate of the window, host-scoped the same way (Nothing = the NPC's, with the
+    ''' session's edit).</summary>
+    Friend Async Function PreviewOutfitInHostAsync(host As NpcRenderHost, npcFormID As UInteger, overrideValue As UInteger?,
+                                                   Optional servoarmadura As (Edicion As EdicionDeServoarmadura, Mueble As UInteger)? = Nothing) As Task
         If host Is Nothing Then Return
         host.OutfitPreviewActive = True
         host.OutfitPreviewOverride = overrideValue
+        host.PowerArmorPreview = servoarmadura
         Await RenderInHostAsync(host, npcFormID)
     End Function
 
@@ -7112,8 +7116,7 @@ Public Class MainForm
             ' protection as the model's (rev6e-10): logged, the bar shows nothing to choose, the publication goes on
             Logger.Log($"[Variant] the bar could not be laid out: {ex}")
             _modeloDeVariant = Nothing
-            For Each c As Control In {LabelVariantSlot, ComboBoxVariantSlot, LabelVariant, ComboBoxVariant, LabelOutfitVariant, ComboBoxOutfitVariant,
-                                      LabelPowerArmor, ComboBoxPowerArmor}
+            For Each c As Control In {LabelVariantSlot, ComboBoxVariantSlot, LabelVariant, ComboBoxVariant, LabelOutfitVariant, ComboBoxOutfitVariant}
                 c.Visible = False
             Next
         Finally
@@ -7146,8 +7149,6 @@ Public Class MainForm
         Dim outfit = If(m Is Nothing, Nothing, m.OutfitVariant)
         LlenarDesplegableDeVariant(ComboBoxOutfitVariant, outfit)
         MostrarEnLaBarra(LabelOutfitVariant, ComboBoxOutfitVariant, multi)
-        LlenarDesplegableDeServoarmadura(multi)
-        MostrarEnLaBarra(LabelPowerArmor, ComboBoxPowerArmor, multi)
         Dim textoMulti As String = If(multi, TextoDeVariantEnMultiseleccion, Nothing)
 #If DEBUG Then
         ' mutant variant-tooltip-en-el-combo (rev6e-08, CierreEnLoteNpcGate --variant-elegir [variant-multiseleccion]): the text goes on the
@@ -7158,7 +7159,7 @@ Public Class MainForm
         End If
 #End If
         ToolTipVariant.SetToolTip(PanelVariant, textoMulti)
-        For Each l In {LabelVariantSlot, LabelVariant, LabelOutfitVariant, LabelPowerArmor}
+        For Each l In {LabelVariantSlot, LabelVariant, LabelOutfitVariant}
             ToolTipVariant.SetToolTip(l, textoMulti)
         Next
     End Sub
@@ -7270,7 +7271,7 @@ Public Class MainForm
     Private Const FormatoDeEntrada As TextFormatFlags = FormatoDeMedida Or TextFormatFlags.EndEllipsis
 
     ''' <summary>THE ONE COUNT of the width of an entry's whole text (the closed combo, <see cref="AnchoParaElTextoEntero"/>, and the open
-    ''' list, <see cref="LlenarDesplegableDeVariant"/>).</summary>
+    ''' list, <see cref="AbrirConElTextoEntero"/>).</summary>
     Private Shared Function AnchoDelTextoDeLaEntrada(item As Object, cerrado As Boolean, fuente As Font) As Integer
         Dim formato = FormatoDeMedida
 #If DEBUG Then
@@ -7302,6 +7303,16 @@ Public Class MainForm
         Return d.Tooltip & Environment.NewLine & TextoDeLaEntrada(d.Opciones(d.Elegida), False)
     End Function
 
+    ''' <summary>THE ONE COUNT of the width a combo's list opens with: as wide as its longest WHOLE entry (<see cref="TextoDeLaEntrada"/>, open; the
+    ''' closed combo may be narrower) - the text, the list's vertical scroll bar and its border (system metrics).</summary>
+    Friend Shared Sub AbrirConElTextoEntero(cb As ComboBox)
+        Dim ancho = 0
+        For Each it In cb.Items
+            ancho = Math.Max(ancho, AnchoDelTextoDeLaEntrada(it, False, cb.Font))
+        Next
+        cb.DropDownWidth = Math.Max(1, ancho + SystemInformation.VerticalScrollBarWidth + 2 * SystemInformation.BorderSize.Width)
+    End Sub
+
     Private Sub LlenarDesplegableDeVariant(cb As ComboBox, d As DesplegableDeVariant)
         cb.BeginUpdate()
         Try
@@ -7309,13 +7320,7 @@ Public Class MainForm
             If d IsNot Nothing Then
                 For Each o In d.Opciones : cb.Items.Add(o) : Next
                 cb.SelectedIndex = d.Elegida
-                ' the list opens as wide as its longest WHOLE entry (TextoDeLaEntrada, open; the closed combo shares the row with the others):
-                ' the text, the list's vertical scroll bar and its border (system metrics)
-                Dim ancho = 0
-                For Each o In d.Opciones
-                    ancho = Math.Max(ancho, AnchoDelTextoDeLaEntrada(o, False, cb.Font))
-                Next
-                cb.DropDownWidth = Math.Max(1, ancho + SystemInformation.VerticalScrollBarWidth + 2 * SystemInformation.BorderSize.Width)
+                AbrirConElTextoEntero(cb)
             End If
         Finally
             cb.EndUpdate()
@@ -7346,7 +7351,7 @@ Public Class MainForm
     End Sub
 
     ''' <summary>Servoarmadura (propuesta_servoarmadura.md §9, decision of the user of 18-dec: by hand, from the list of the stands with plates;
-    ''' §11.2: taking it off is an edit too): one entry of the bar's «Power armor» dropdown.</summary>
+    ''' §11.2: taking it off is an edit too): one entry of «Edit Outfit»'s «Power armor» dropdown.</summary>
     Friend NotInheritable Class OpcionDeServoarmadura
         Public ReadOnly Edicion As EdicionDeServoarmadura
         Public ReadOnly Mueble As UInteger
@@ -7372,79 +7377,159 @@ Public Class MainForm
 
     ''' <summary>The power armor edit of <paramref name="raiz"/> goes (the Reset of the NPC; the Save, once its PFRN is written).</summary>
     Private Sub OlvidarEdicionDeServoarmadura(raiz As UInteger)
+        PonerEdicionDeServoarmadura(raiz, (EdicionDeServoarmadura.SinTocar, 0UI))
+    End Sub
+
+    ''' <summary>THE ONE WRITER of the power armor edits (<see cref="_servoarmaduraEditada"/>); SinTocar = no entry.</summary>
+    Private Sub PonerEdicionDeServoarmadura(raiz As UInteger, edicion As (Edicion As EdicionDeServoarmadura, Mueble As UInteger))
         SyncLock _servoarmaduraEditada
-            _servoarmaduraEditada.Remove(raiz)
+            If edicion.Edicion = EdicionDeServoarmadura.SinTocar Then
+                _servoarmaduraEditada.Remove(raiz)
+            Else
+                _servoarmaduraEditada(raiz) = edicion
+            End If
         End SyncLock
     End Sub
 
-    ''' <summary>Servoarmadura (§9, §11.2, §11.3): THE ONE PLACE the user's power armor edit of <paramref name="raiz"/> is set - another stand
-    ''' (OtroMueble, <paramref name="mueble"/>), taken off (Sacada) or back to the NPC's own (SinTocar: the edit goes). OtroMueble and Sacada mark
-    ''' the NPC pending (§11.3: only those two; looking, the draws and the «Armor» box mark nothing). The caller renders.</summary>
-    Friend Function ElegirServoarmadura(raiz As UInteger, edicion As EdicionDeServoarmadura, mueble As UInteger) As String
-        If raiz = 0UI Then Return Nothing
-        If edicion = EdicionDeServoarmadura.SinTocar Then
-            OlvidarEdicionDeServoarmadura(raiz)
-            Return Nothing
-        End If
-        ' §11.2: an NPC that inherits its Inventory gets PFRN from that bucket (0x14065818D): the edit detaches it by THE door of the detachment,
-        ' the same as an outfit edit (the warning lists what the bucket copies; No = nothing changes and nothing will be written)
-        Dim actual = NpcRecordOverlay.OverlayDeAutoria(raiz, _appliedPresets)
-        Dim fallo = AutorearOverlay(raiz, actual, actual, cambioExtraDeInventario:="Power armor (PFRN)")
-        If fallo IsNot Nothing Then Return fallo
-        SyncLock _servoarmaduraEditada
-            _servoarmaduraEditada(raiz) = (edicion, If(edicion = EdicionDeServoarmadura.OtroMueble, mueble, 0UI))
-        End SyncLock
-        MarkNpcDirty(raiz, _renderHost)
-        Return Nothing
+    ''' <summary>The entries of «Edit Outfit»'s «Power armor» dropdown for the published state <paramref name="st"/> (Fallout 4 only; PFRN is not in
+    ''' Skyrim's schema; none for a state without an actor): «None», the NPC's own stand (even with no plates, such as Ingram's) and every stand
+    ''' with plates (<see cref="LeyDeServoarmadura.MueblesConPlacas"/>), with the index of the one the NPC is shown in. Loose plates are not
+    ''' offered (propuesta_servoarmadura.md §11.4, decision of 18-dec).</summary>
+    Friend Function OpcionesDeServoarmadura(st As NPCVisualState) As (Opciones As List(Of OpcionDeServoarmadura), Elegida As Integer)
+        Dim opciones As New List(Of OpcionDeServoarmadura)
+        If st Is Nothing OrElse _pluginManager Is Nothing OrElse Config_App.Current Is Nothing OrElse
+           Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 OrElse NpcStateResolver.SinActor(st) Then Return (opciones, -1)
+        Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
+        If obj.KeywordDeArmadura = 0UI Then Return (opciones, -1)
+        Dim propio = MuebleDelNpc(st)
+        Dim nombre = Function(f As UInteger)
+                         Dim r = _pluginManager.GetRecord(f)
+                         Return If(r IsNot Nothing AndAlso Not String.IsNullOrEmpty(r.EditorID), $"{r.EditorID} ({f:X8})", f.ToString("X8"))
+                     End Function
+        opciones.Add(New OpcionDeServoarmadura(If(propio <> 0UI, EdicionDeServoarmadura.Sacada, EdicionDeServoarmadura.SinTocar), 0UI, "None"))
+        If propio <> 0UI Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.SinTocar, propio, nombre(propio) & " - own"))
+        For Each f In LeyDeServoarmadura.MueblesConPlacas(_pluginManager, obj.KeywordDeArmadura)
+            If f <> propio Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.OtroMueble, f, nombre(f)))
+        Next
+        Dim enUso = MuebleSinLaCasilla(st, _renderHost)
+        Return (opciones, Math.Max(0, opciones.FindIndex(Function(o) o.Mueble = enUso)))
     End Function
 
-    ''' <summary>The «Power armor» dropdown of the published NPC of the main view (Fallout 4 only; PFRN is not in Skyrim's schema): «None», the
-    ''' NPC's own stand (even with no plates, such as Ingram's) and every stand with plates (<see cref="LeyDeServoarmadura.MueblesConPlacas"/>),
-    ''' the one the view uses selected. Loose plates are not offered (§11.4, decision of 18-dec).</summary>
-    Private Sub LlenarDesplegableDeServoarmadura(multi As Boolean)
-        ComboBoxPowerArmor.BeginUpdate()
-        Try
-            ComboBoxPowerArmor.Items.Clear()
-            Dim st = If(_renderHost Is Nothing, Nothing, _renderHost.LastRenderedState)
-            If st Is Nothing OrElse _pluginManager Is Nothing OrElse Config_App.Current Is Nothing OrElse
-               Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 OrElse NpcStateResolver.SinActor(st) Then Return
-            Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
-            If obj.KeywordDeArmadura = 0UI Then Return
-            Dim propio = MuebleDelNpc(st)
-            Dim nombre = Function(f As UInteger)
-                             Dim r = _pluginManager.GetRecord(f)
-                             Return If(r IsNot Nothing AndAlso Not String.IsNullOrEmpty(r.EditorID), $"{r.EditorID} ({f:X8})", f.ToString("X8"))
-                         End Function
-            Dim opciones As New List(Of OpcionDeServoarmadura) From {
-                New OpcionDeServoarmadura(If(propio <> 0UI, EdicionDeServoarmadura.Sacada, EdicionDeServoarmadura.SinTocar), 0UI, "None")}
-            If propio <> 0UI Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.SinTocar, propio, nombre(propio) & " - own"))
-            For Each f In LeyDeServoarmadura.MueblesConPlacas(_pluginManager, obj.KeywordDeArmadura)
-                If f <> propio Then opciones.Add(New OpcionDeServoarmadura(EdicionDeServoarmadura.OtroMueble, f, nombre(f)))
-            Next
-            Dim enUso = MuebleSinLaCasilla(st)
-            Dim elegida = opciones.FindIndex(Function(o) o.Mueble = enUso)
-            For Each o In opciones : ComboBoxPowerArmor.Items.Add(o) : Next
-            ComboBoxPowerArmor.SelectedIndex = Math.Max(0, elegida)
-        Finally
-            ComboBoxPowerArmor.EndUpdate()
-        End Try
-        ToolTipVariant.SetToolTip(ComboBoxPowerArmor,
-            "The power armor stand the NPC is shown in: its own, another stand with plates, or None. Choosing another stand or None is an edit: saving writes the NPC's power armor (PFRN). The frame follows the drawn outfit.")
-    End Sub
+    ''' <summary>What «Edit Outfit» applied to an NPC (<see cref="AplicarEditOutfit"/>): the outfit, the power armor, or both, with the way back.</summary>
+    Friend NotInheritable Class EdicionDeEditOutfit
+        Public Raiz As UInteger
+        ''' <summary>Why nothing was applied (the detachment refused or impossible); Nothing = applied.</summary>
+        Public Fallo As String
+        Public CambioElAtuendo As Boolean
+        Public CambioLaServoarmadura As Boolean
+        ''' <summary>The power armor went back to the NPC's own and it was the only pending change: nothing of the NPC is edited any more.</summary>
+        Public SinEdiciones As Boolean
+        ''' <summary>Leaves the NPC as it was before the edit: record, detachment, overlay and power armor, together.</summary>
+        Public Deshacer As Action
+        ''' <summary>The way back of the detachment this edit made; Nothing = it detached nothing.</summary>
+        Public DeshacerDesprendimiento As Action
+    End Class
 
-    Private Sub ComboBoxPowerArmor_SelectionChangeCommitted(sender As Object, e As EventArgs) Handles ComboBoxPowerArmor.SelectionChangeCommitted
-        If _armandoVariant OrElse CargaEnCurso Then Return
-        Dim o = TryCast(ComboBoxPowerArmor.SelectedItem, OpcionDeServoarmadura)
-        Dim st = If(_renderHost Is Nothing, Nothing, _renderHost.LastRenderedState)
-        If o Is Nothing OrElse st Is Nothing Then Return
-        UniversoDeLaCarga.Tocado("MainForm.ComboBoxPowerArmor_SelectionChangeCommitted")
-        Dim fallo = ElegirServoarmadura(st.RootNpcFormID, o.Edicion, o.Mueble)
-        If fallo IsNot Nothing Then
-            SetStatus($"Power armor not changed: {fallo}")
-            RearmarVariant()
+    ''' <summary>«Edit Outfit»'s OK, without the render: THE ONE PLACE the outfit (DOFT, over the overlay) and the user's power armor edit (§11.2:
+    ''' another stand, taken off, or back to the NPC's own) of <paramref name="raiz"/> are applied, together. An NPC that inherits its Inventory
+    ''' gets the outfit and PFRN from that bucket (0x14065819B, 0x14065818D): either edit detaches it by THE door of the detachment
+    ''' (<see cref="AutorearOverlay"/>), one question for both; No or a failure changes neither. The caller renders, and then marks
+    ''' (<see cref="MarcarEditOutfit"/>) or goes back (<see cref="EdicionDeEditOutfit.Deshacer"/>).</summary>
+    ''' <param name="atuendoBase">The outfit the NPC has without an override (its Inventory source's DOFT).</param>
+    ''' <param name="atuendo">The outfit override: Nothing = the record's own.</param>
+    ''' <param name="servoarmadura">The power armor chosen; Nothing = not touched in the window.</param>
+    Friend Function AplicarEditOutfit(raiz As UInteger, atuendoBase As UInteger, atuendo As UInteger?,
+                                      servoarmadura As (Edicion As EdicionDeServoarmadura, Mueble As UInteger)?) As EdicionDeEditOutfit
+        Dim r As New EdicionDeEditOutfit With {.Raiz = raiz}
+        Dim overlayAntes = NpcRecordOverlay.OverlayDeAutoria(raiz, _appliedPresets)
+        Dim atuendoAntes As UInteger? = If(overlayAntes Is Nothing, Nothing, overlayAntes.DefaultOutfitFormIDOverride)
+        ' "Did the NPC change?" = "did the effective outfit change?". The picker's "Edit armor..." authors
+        ' ARMA/ARMO DRAFTS without changing which outfit is worn; those drafts persist via their own IsDirty,
+        ' so an unchanged pick must NOT mark the NPC dirty -- but it still re-renders, because drafts are
+        ' read live and a draft edit changes how the SAME outfit looks.
+        r.CambioElAtuendo = If(atuendoAntes, atuendoBase) <> If(atuendo, atuendoBase)
+        Dim servoAntes = EdicionDeServoarmaduraDe(raiz)
+        Dim servoNueva = servoAntes
+        If servoarmadura.HasValue Then
+            servoNueva = (servoarmadura.Value.Edicion, If(servoarmadura.Value.Edicion = EdicionDeServoarmadura.OtroMueble, servoarmadura.Value.Mueble, 0UI))
+        End If
+        r.CambioLaServoarmadura = servoNueva.Edicion <> servoAntes.Edicion OrElse servoNueva.Mueble <> servoAntes.Mueble
+
+        ' ⛔⛔ POR LA PUERTA, como Load y Paste. Aca se escribia el override directo sobre el overlay: un
+        ' heredero de Inventory quedaba con el bit arriba y el motor le pisaba el atuendo al cargar. La
+        ' puerta pregunta, resuelve la cadena una vez, materializa, congela la foto y devuelve el deshacer.
+        ' Se trabaja sobre un CLON del overlay: el anterior queda intacto para que el rollback lo reponga.
+        Dim deLaPuerta As Action = Nothing
+        Dim editaLaServoarmadura = r.CambioLaServoarmadura AndAlso servoNueva.Edicion <> EdicionDeServoarmadura.SinTocar
+        If r.CambioElAtuendo OrElse editaLaServoarmadura Then
+            Dim overlayNuevo = overlayAntes
+            If r.CambioElAtuendo Then
+                overlayNuevo = If(overlayAntes Is Nothing, New LooksmenuLoader.LooksmenuPreset(), LooksmenuLoader.ClonePreset(overlayAntes))
+                overlayNuevo.DefaultOutfitFormIDOverride = atuendo
+            End If
+            Dim desprendio As Boolean = False
+            r.Fallo = AutorearOverlay(raiz, overlayNuevo, overlayAntes, desprendio, deLaPuerta,
+                                      cambioExtraDeInventario:=If(editaLaServoarmadura, "power armor (PFRN)", Nothing))
+            If r.Fallo IsNot Nothing Then Return r   ' the door already put the overlay back
+            If desprendio Then r.DeshacerDesprendimiento = deLaPuerta
+        End If
+
+        ' back to the NPC's own power armor, and the only thing pending of it was that edit: its detachment goes back too
+        Dim rehacer As Action = Nothing
+        Dim suya As (Npc As NPC_Data, DeshacerDesprendimiento As Action) = Nothing
+        If r.CambioLaServoarmadura AndAlso Not editaLaServoarmadura AndAlso Not r.CambioElAtuendo AndAlso
+           _marcaDeLaServoarmadura.TryGetValue(raiz, suya) AndAlso suya.Npc Is _ctx.GetParsedNpc(raiz) Then
+            r.SinEdiciones = True
+            If suya.DeshacerDesprendimiento IsNot Nothing Then
+                Dim npc = suya.Npc, recordAntes = npc.Record
+                Dim overrideAntes = TryGetNpcRecordOverride(raiz)
+                Dim copiaDelOverride = If(overrideAntes Is Nothing, Nothing, overrideAntes.ClonarParaDeshacer())
+                suya.DeshacerDesprendimiento()
+                rehacer = Sub()
+                              npc.Record = recordAntes
+                              SetNpcRecordOverride(raiz, copiaDelOverride)
+                              RestaurarOverlay(raiz, overlayAntes)
+                          End Sub
+            End If
+        End If
+
+        If r.CambioLaServoarmadura Then PonerEdicionDeServoarmadura(raiz, servoNueva)
+        ' ⛔⛔ El rollback COMPLETO: si la puerta desprendio, su deshacer repone record, bit, override y
+        ' overlay juntos. Reponer solo el overlay dejaba al NPC desprendido y sin su atuendo.
+        r.Deshacer = Sub()
+                         If deLaPuerta IsNot Nothing Then
+                             deLaPuerta()
+                         ElseIf r.CambioElAtuendo Then
+                             RestaurarOverlay(raiz, overlayAntes)
+                         End If
+                         If rehacer IsNot Nothing Then rehacer()
+                         If r.CambioLaServoarmadura Then PonerEdicionDeServoarmadura(raiz, servoAntes)
+                     End Sub
+        Return r
+    End Function
+
+    ''' <summary>The pending mark of what «Edit Outfit» applied (<see cref="AplicarEditOutfit"/>), once it is rendered: put only when the outfit or
+    ''' the power armor changed, and taken off when the power armor went back to the NPC's own and nothing else was pending. An NPC with a sidecar
+    ''' row stays marked, as with the Reset (<see cref="DescartarCambiosEnMemoriaAsync"/>).</summary>
+    Friend Sub MarcarEditOutfit(r As EdicionDeEditOutfit)
+        If r Is Nothing OrElse r.Fallo IsNot Nothing OrElse Not (r.CambioElAtuendo OrElse r.CambioLaServoarmadura) Then Return
+        Dim npc = _ctx.GetParsedNpc(r.Raiz)
+        If r.SinEdiciones Then
+            If _sidecarBackedNpcs.Contains(r.Raiz) Then
+                _marcaDeLaServoarmadura(r.Raiz) = (npc, Nothing)
+            Else
+                ClearNpcDirty(r.Raiz)
+            End If
             Return
         End If
-        RenderOnDemandAsync(Interlocked.Increment(_previewRequestVersion))
+        Dim suya As (Npc As NPC_Data, DeshacerDesprendimiento As Action) = Nothing
+        Dim eraSuya = _marcaDeLaServoarmadura.TryGetValue(r.Raiz, suya) AndAlso suya.Npc Is npc
+        Dim nueva = MarcarPendiente(r.Raiz, _renderHost)
+        If Not r.CambioElAtuendo AndAlso (nueva OrElse eraSuya) AndAlso
+           EdicionDeServoarmaduraDe(r.Raiz).Edicion <> EdicionDeServoarmadura.SinTocar Then
+            _marcaDeLaServoarmadura(r.Raiz) = (npc, If(suya.DeshacerDesprendimiento, r.DeshacerDesprendimiento))
+        End If
+        If nueva Then RefreshTreeAfterDirtyChange()
     End Sub
 
     ''' <summary>A choice in a dropdown: a gesture that is not a draw (propuesta §2.10.4 «Elegir»). A list of section 2: its leaf is the
@@ -7676,6 +7761,12 @@ Public Class MainForm
     ''' saving writes nothing); OtroMueble = a stand chosen by hand (saving writes that PFRN); Sacada = taken off by hand (saving writes PFRN empty).</summary>
     Private ReadOnly _servoarmaduraEditada As New Dictionary(Of UInteger, (Edicion As EdicionDeServoarmadura, Mueble As UInteger))
 
+    ''' <summary>The NPC whose pending mark is the power armor edit's ALONE, with the way back of the detachment that edit made (Nothing = none).
+    ''' Written by <see cref="MarcarEditOutfit"/>; any other mark on the NPC takes it out (<see cref="MarcarPendiente"/>, THE ONE ENTRANCE of the
+    ''' mark: another editor, «Mark as changed»), and so does the exit of the mark. It is what lets «- own» leave the NPC as it was: the mark by
+    ''' itself does not say who put it. UI thread only.</summary>
+    Private ReadOnly _marcaDeLaServoarmadura As New Dictionary(Of UInteger, (Npc As NPC_Data, DeshacerDesprendimiento As Action))
+
 #If DEBUG Then
     ''' <summary>Costura de arnes (EstadoAbGate --pa, Skyrim SE): how many times the power armor entry ran (VestirServoarmadura).</summary>
     Friend Shared EntradasDeServoarmaduraParaArnes As Integer
@@ -7707,17 +7798,19 @@ Public Class MainForm
         If NpcGateMutant.Activo("pa-casilla-solo-dibujo") Then laCasilla = False
 #End If
         If laCasilla AndAlso host IsNot Nothing AndAlso host.Toggles IsNot Nothing AndAlso Not host.Toggles.RenderArmor Then Return 0UI
-        Return MuebleSinLaCasilla(state)
+        Return MuebleSinLaCasilla(state, host)
     End Function
 
-    ''' <summary>The stand of <see cref="MuebleQueSeVe"/> before the «Armor» box: the one chosen by hand, none when taken off, else the NPC's own.</summary>
-    Private Function MuebleSinLaCasilla(state As NPCVisualState) As UInteger
+    ''' <summary>The stand of <see cref="MuebleQueSeVe"/> before the «Armor» box: the one chosen by hand, none when taken off, else the NPC's own.
+    ''' The candidate of an editor's <paramref name="host"/> (NpcRenderHost.PowerArmorPreview, «Edit Outfit») takes the place of the session's
+    ''' edit in that host only.</summary>
+    Private Function MuebleSinLaCasilla(state As NPCVisualState, host As NpcRenderHost) As UInteger
         If state Is Nothing Then Return 0UI
 #If DEBUG Then
         ' mutant pa-sin-entrada (CierreEnLoteNpcGate --pa entrada, [pa-entry]; the barrido): the code of before - no NPC enters its power armor
         If NpcGateMutant.Activo("pa-sin-entrada") Then Return 0UI
 #End If
-        Dim e = EdicionDeServoarmaduraDe(state.RootNpcFormID)
+        Dim e = If(host?.PowerArmorPreview, EdicionDeServoarmaduraDe(state.RootNpcFormID))
         If e.Edicion <> EdicionDeServoarmadura.SinTocar Then
             If e.Edicion = EdicionDeServoarmadura.Sacada Then Return 0UI
             If e.Edicion = EdicionDeServoarmadura.OtroMueble Then Return e.Mueble
@@ -10220,6 +10313,8 @@ Public Class MainForm
     Private Function MarcarPendiente(npcFormID As UInteger, host As NpcRenderHost) As Boolean
         If npcFormID = 0UI Then Return False
         Dim nuevo = _dirtyNpcs.Add(npcFormID)
+        ' the mark is no longer the power armor edit's alone (MarcarEditOutfit writes it back when it is)
+        _marcaDeLaServoarmadura.Remove(npcFormID)
         If host IsNot Nothing Then
             Dim h = HostQueMuestra(npcFormID, host)
             If h IsNot Nothing Then AnotarVista(h.LastRenderedState, h)
@@ -10231,6 +10326,7 @@ Public Class MainForm
     ''' a record dropped by the Save), so an anchor never lives without the mark. True if the NPC was marked.</summary>
     Private Function QuitarMarcaDePendiente(npcFormID As UInteger) As Boolean
         Dim estaba = _dirtyNpcs.Remove(npcFormID)
+        _marcaDeLaServoarmadura.Remove(npcFormID)
         ' servoarmadura (§11.2): the power armor edit is part of the pending edit (written by the Save, reverted by the Reset)
         OlvidarEdicionDeServoarmadura(npcFormID)
 #If DEBUG Then
@@ -10265,11 +10361,22 @@ Public Class MainForm
     ''' user, 20-dic, «La ultima que vi»), with the outfit <paramref name="host"/> shows of it (<see cref="AtuendoMostrado"/>, hl-09).</summary>
     Private Sub AnotarVista(estado As NPCVisualState, host As NpcRenderHost)
         If estado Is Nothing OrElse Not _dirtyNpcs.Contains(estado.RootNpcFormID) Then Return
-        Dim v = VistaDeRaiz.DelEstado(estado, RopaParaElAncla(estado.RootNpcFormID, host))
+        Dim v = VistaDeRaiz.DelEstado(EstadoParaElAncla(estado, host), RopaParaElAncla(estado.RootNpcFormID, host))
         SyncLock _vistasAlEditar
             _vistasAlEditar(estado.RootNpcFormID) = v
         End SyncLock
     End Sub
+
+    ''' <summary>The state the anchor is built from: the published one, but with the power armor candidate of an editor's host (its preview, not the
+    ''' NPC's) the plates are those the anchor had, or the main view's - as <see cref="RopaParaElAncla"/> does with the candidate outfit, so a
+    ''' Cancel leaves the plates that were seen.</summary>
+    Private Function EstadoParaElAncla(estado As NPCVisualState, host As NpcRenderHost) As NPCVisualState
+        If host Is Nothing OrElse Not host.PowerArmorPreview.HasValue Then Return estado
+        Dim copia = _stateResolver.CloneVisualState(estado)
+        Dim anterior = AnclaDe(estado.RootNpcFormID)
+        copia.PlacasDelMueble = If(anterior IsNot Nothing, anterior.Pin.PlacasDelMueble, EstadoMostrado(estado.RootNpcFormID, _renderHost)?.PlacasDelMueble)
+        Return copia
+    End Function
 
     ''' <summary>hli-02: the outfit the anchor keeps. The main view's is the one the user chose (its entries and the entry selected in the combo,
     ''' <see cref="AtuendoMostrado"/>); an editor's host (Edit Face, Edit Body, the outfit picker) holds its own entries, without the combo's entry and,
@@ -11119,6 +11226,9 @@ Public Class MainForm
     ''' conducta haría que el gate midiera otra cosa.</para>
     ''' <para>Nothing = el diálogo real. Es el default y el único valor que usa la app.</para></summary>
     Friend ConfirmarDesprendimientoParaArnes As Func(Of String, Boolean) = Nothing
+
+    ''' <summary>Costura de arnes: the changes the last detachment warning named (Nothing = it named none).</summary>
+    Friend CambiosDelAvisoParaArnes As String = Nothing
 #End If
 
     ''' <summary>⛔⛔ LA PUERTA DEL DESPRENDIMIENTO, y es UNA. Instala el overlay que el usuario authoreó y, si
@@ -11174,8 +11284,11 @@ Public Class MainForm
         Dim cambioInventory = CambioDeAtuendoSobreLaBase(npc, nuevo)
         ' servoarmadura (propuesta_servoarmadura.md §11.2): the Inventory channel that does not travel in the overlay - the stand (PFRN), which
         ' the engine copies with this bucket (0x14065818D) - enters by the same door, like `cambioExtra` for Traits
-        If cambioInventory Is Nothing AndAlso cambioExtraDeInventario IsNot Nothing AndAlso
-           NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, NPC_TemplateCategory.Inventory) Then cambioInventory = cambioExtraDeInventario
+        ' (both changes = one question that names the two)
+        If cambioExtraDeInventario IsNot Nothing AndAlso
+           NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, NPC_TemplateCategory.Inventory) Then
+            cambioInventory = If(cambioInventory Is Nothing, "", cambioInventory & " and ") & cambioExtraDeInventario
+        End If
         If Not heredaTraits AndAlso cambioInventory Is Nothing Then Return Nothing
 
         ' ⛔ SIN AUTORIA NO HAY NADA QUE PROTEGER. Quitarle el overlay a un heredero lo devuelve a
@@ -11299,13 +11412,16 @@ Public Class MainForm
         If Not _noAvisarDesprendimiento Then
             Dim etiqueta = NpcLabelParaAviso(npc, npcFormID)
             Dim siguio As Boolean
+            ' the changes made in «Edit Outfit», named when the power armor is one of them
+            Dim cambios = If(cambioExtraDeInventario Is Nothing, Nothing, cambioInventory)
 #If DEBUG Then
+            CambiosDelAvisoParaArnes = cambios
             If ConfirmarDesprendimientoParaArnes IsNot Nothing Then
                 ' Camino del ARNES: la misma ley, sin UI. Ver la costura.
                 siguio = ConfirmarDesprendimientoParaArnes(etiqueta)
             Else
 #End If
-                Using dlg As New DetachWarningDialog(etiqueta, If(cambioInventory Is Nothing, Nothing, TextoDelBucketInventory(esSse)))
+                Using dlg As New DetachWarningDialog(etiqueta, If(cambioInventory Is Nothing, Nothing, TextoDelBucketInventory(esSse)), cambios)
                     siguio = (dlg.ShowDialog(Me) = DialogResult.Yes)
                     If siguio AndAlso dlg.NoVolverAAvisar Then _noAvisarDesprendimiento = True
                 End Using
@@ -11476,9 +11592,9 @@ Public Class MainForm
                                                                           HojaDeListaPara(npc.FormID), NpcTemplateHelpers.FirmaDeRecord(_pluginManager))
         If base Is Nothing OrElse base.Record Is Nothing Then base = npc
         If nuevo.DefaultOutfitFormIDOverride.HasValue AndAlso
-           nuevo.DefaultOutfitFormIDOverride.Value <> base.Record.DefaultOutfit Then Return "Outfit (DOFT)"
+           nuevo.DefaultOutfitFormIDOverride.Value <> base.Record.DefaultOutfit Then Return "outfit (DOFT)"
         If nuevo.SleepOutfitFormIDOverride.HasValue AndAlso
-           nuevo.SleepOutfitFormIDOverride.Value <> base.Record.SleepingOutfit Then Return "Outfit (SOFT)"
+           nuevo.SleepOutfitFormIDOverride.Value <> base.Record.SleepingOutfit Then Return "sleeping outfit (SOFT)"
         Return Nothing
     End Function
 
@@ -11865,7 +11981,7 @@ Public Class MainForm
     ''' <summary>Servoarmadura (propuesta_servoarmadura.md §4, §11.2): THE writing of the user's power armor edit in the save of the NPC - PFRN
     ''' and nothing else (the frame and the drawn plates are the game's to choose). Untouched writes nothing; another stand writes its PFRN; taken
     ''' off takes the PFRN out (a reference of zero is «none», PonerReferenciaOSacarSubrecord). On top of the materialized Inventory bucket of an
-    ''' NPC that inherited it (the edit detached it, ElegirServoarmadura through AutorearOverlay), after the editor's scalars.</summary>
+    ''' NPC that inherited it (the edit detached it, AplicarEditOutfit through AutorearOverlay), after the editor's scalars.</summary>
     Private Sub PonerServoarmaduraEditada(npcSpec As NPC_Data, npcFormID As UInteger)
         Dim f4 = TryCast(npcSpec?.Record, Canon.NpcFO4)
         If f4 Is Nothing Then Return
@@ -12717,7 +12833,8 @@ Public Class MainForm
     ' its WYSIWYG preview through the SAME pipeline as this viewer (<see cref="PreviewOutfitInHostAsync"/>)
     ' but into ITS OWN host with a host-scoped override — it never touches the shared overlay
     ' (_appliedPresets) nor the main preview, so cancel is inherently non-destructive (nothing to undo).
-    ' On OK the chosen value is committed to the overlay and the MAIN preview reloads. Picker return:
+    ' On OK the chosen value is committed to the overlay and the MAIN preview reloads, together with the power armor of the
+    ' window (<see cref="AplicarEditOutfit"/>). Picker return:
     '   Nothing → "(record default)" (clear override, preserve raw NPC.DOFT)
     '   Some(0) → "(no outfit)"
     '   Some(fid) → OTFT / draft override.
@@ -12745,55 +12862,32 @@ Public Class MainForm
             ' touched, so there is nothing to undo.
             If dlg.ShowDialog(Me) <> DialogResult.OK Then Return
 
-            Dim result As UInteger? = dlg.SelectedOutfitOverride
-            Dim previousOverlay = NpcRecordOverlay.OverlayDeAutoria(npcFormID, _appliedPresets)
-            Dim priorOutfitOverride As UInteger? = If(previousOverlay IsNot Nothing,
-                                                      previousOverlay.DefaultOutfitFormIDOverride, Nothing)
-
-            ' "Did the NPC change?" = "did the effective outfit change?". The picker's "Edit armor..." authors
-            ' ARMA/ARMO DRAFTS without changing which outfit is worn; those drafts persist via their own IsDirty,
-            ' so an unchanged pick must NOT mark the NPC dirty -- but it still re-renders, because drafts are
-            ' read live and a draft edit changes how the SAME outfit looks.
-            Dim effectiveBefore As UInteger = If(priorOutfitOverride.HasValue, priorOutfitOverride.Value, baseOutfit)
-            Dim effectiveAfter As UInteger = If(result.HasValue, result.Value, baseOutfit)
-            Dim outfitChanged As Boolean = (effectiveBefore <> effectiveAfter)
-
-            ' ⛔⛔ POR LA PUERTA, como Load y Paste. Aca se escribia el override directo sobre el overlay: un
-            ' heredero de Inventory quedaba con el bit arriba y el motor le pisaba el atuendo al cargar. La
-            ' puerta pregunta, resuelve la cadena una vez, materializa, congela la foto y devuelve el deshacer.
-            ' Se trabaja sobre un CLON del overlay: el anterior queda intacto para que el rollback lo reponga.
-            Dim deshacer As Action = Nothing
-            If outfitChanged Then
-                Dim nuevoOverlay = If(previousOverlay Is Nothing, New LooksmenuLoader.LooksmenuPreset(),
-                                      LooksmenuLoader.ClonePreset(previousOverlay))
-                nuevoOverlay.DefaultOutfitFormIDOverride = result
-                Dim desprendio As Boolean = False
-                Dim fallo = AutorearOverlay(npcFormID, nuevoOverlay, previousOverlay, desprendio, deshacer)
-                If fallo IsNot Nothing Then
-                    ' La puerta ya repuso el overlay en sus dos salidas de fallo; se repinta lo de antes.
-                    MessageBox.Show(Me, fallo, "Outfit not applied", MessageBoxButtons.OK, MessageBoxIcon.Warning)
-                    Try
-                        Dim restoreVersion = Interlocked.Increment(_previewRequestVersion)
-                        Await LoadNPCOnDemandAsyncFromExisting(npc, restoreVersion)
-                    Catch
-                    End Try
-                    Return
-                End If
+            ' The outfit and the power armor of the window, together (AplicarEditOutfit); an outfit the user did not touch (the Create tab as it
+            ' opened, a list with nothing selected) stays the one it is
+            Dim overlayAntes = NpcRecordOverlay.OverlayDeAutoria(npcFormID, _appliedPresets)
+            Dim result As UInteger? = If(dlg.OutfitUntouched, If(overlayAntes Is Nothing, Nothing, overlayAntes.DefaultOutfitFormIDOverride),
+                                         dlg.SelectedOutfitOverride)
+            Dim edicion = AplicarEditOutfit(npcFormID, baseOutfit, result, dlg.SelectedPowerArmor)
+            If edicion.Fallo IsNot Nothing Then
+                ' La puerta ya repuso el overlay en sus dos salidas de fallo; se repinta lo de antes.
+                MessageBox.Show(Me, edicion.Fallo, If(edicion.CambioLaServoarmadura, "Changes not applied", "Outfit not applied"),
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                Try
+                    Dim restoreVersion = Interlocked.Increment(_previewRequestVersion)
+                    Await LoadNPCOnDemandAsyncFromExisting(npc, restoreVersion)
+                Catch
+                End Try
+                Return
             End If
 
             Try
                 Dim requestVersion = Interlocked.Increment(_previewRequestVersion)
                 Await LoadNPCOnDemandAsyncFromExisting(npc, requestVersion)
-                If outfitChanged Then MarkNpcDirty(npcFormID, _renderHost)
+                MarcarEditOutfit(edicion)
             Catch ex As Exception
-                ' ⛔⛔ El rollback COMPLETO: si la puerta desprendio, `deshacer` repone record, bit, override y
-                ' overlay juntos. Reponer solo el overlay dejaba al NPC desprendido y sin su atuendo.
-                If deshacer IsNot Nothing Then
-                    deshacer()
-                ElseIf outfitChanged Then
-                    RestaurarOverlay(npcFormID, previousOverlay)
-                End If
-                MessageBox.Show($"Failed to render outfit: {ex.Message}{vbCrLf}Outfit reverted.",
+                edicion.Deshacer()
+                Dim que = If(edicion.CambioLaServoarmadura, "The changes were reverted.", "Outfit reverted.")
+                MessageBox.Show($"Failed to render outfit: {ex.Message}{vbCrLf}{que}",
                                 "Edit Outfit", MessageBoxButtons.OK, MessageBoxIcon.Error)
             End Try
         End Using

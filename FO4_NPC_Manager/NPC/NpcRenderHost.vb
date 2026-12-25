@@ -214,6 +214,11 @@ Friend Class NpcRenderHost
     Public Property OutfitPreviewActive As Boolean = False
     Public Property OutfitPreviewOverride As UInteger?
 
+    ''' <summary>The power armor candidate of «Edit Outfit»'s preview, host-scoped like <see cref="OutfitPreviewOverride"/>: read by
+    ''' <c>MainForm.MuebleSinLaCasilla</c> in the place of the session's edit; SinTocar = the NPC's own stand. Nothing (the main host, the
+    ''' other editors) = the NPC's, with the session's edit.</summary>
+    Friend Property PowerArmorPreview As (Edicion As MainForm.EdicionDeServoarmadura, Mueble As UInteger)? = Nothing
+
     ''' <summary>One-shot construction. The PreviewControl must already be created and
     ''' attached to its parent panel; this class does not own its lifetime.</summary>
     Public Sub New(previewCtl As PreviewControl)

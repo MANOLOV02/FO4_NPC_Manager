@@ -36,6 +36,8 @@ Public Class LeveledListEditor_Form
     Private _draft As LeveledListDraft
     Private _toma As TomaDeBorrador(Of LeveledListDraft)
     Private _origen As OrigenDelObjetivo = OrigenDelObjetivo.Creada
+    ''' <summary>The target as it was when this editor took it; Nothing if it could not be copied.</summary>
+    Private _alTomar As LeveledListDraft
     Private _cargando As Boolean
 
     ''' <summary>El FormID con el que se acepta. 0 si no hay objetivo.</summary>
@@ -49,6 +51,13 @@ Public Class LeveledListEditor_Form
     Public ReadOnly Property ResultOrigen As OrigenDelObjetivo
         Get
             Return _origen
+        End Get
+    End Property
+
+    ''' <summary>The accepted list is not the one this editor took: what drew from it has to draw again. Without the copy to compare with, it says so too.</summary>
+    Public ReadOnly Property ResultCambiada As Boolean
+        Get
+            Return _draft IsNot Nothing AndAlso Not _draft.ContentEquals(_alTomar)
         End Get
     End Property
 
@@ -288,6 +297,7 @@ Public Class LeveledListEditor_Form
         End If
         _draft = d
         _origen = origen
+        _alTomar = snap
         Volcar()
         If registrar Then Commit()
         ActualizarBanner()

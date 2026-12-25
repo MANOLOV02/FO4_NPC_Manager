@@ -326,8 +326,8 @@ Public Class SkinTintPanel
             If String.Equals(_stSourceCameraSignature, SkinTintCameraSignature(), StringComparison.Ordinal) Then
                 Dim patch = ctl.ReadPixelPatch(_stSourcePoint.X, _stSourcePoint.Y, snapped, presentFrame:=False, wantImage:=True)
                 If patch.IsPending Then
-                    ' F9 (r7 rev-21): the frame is still compiling: the path stops, with the notice
-                    LabelSkinTintGate.Text = PreviewControl.ShadersCompilingNotice
+                    ' F9 (r7 rev-21): the frame is still pending: the path stops, with the notice
+                    LabelSkinTintGate.Text = ctl.PendingReadNotice
                     Return
                 End If
                 Dim c = patch.Mean
@@ -561,8 +561,8 @@ Public Class SkinTintPanel
         If HostPreview IsNot Nothing AndAlso Not HostPreview.IsDisposed Then
             Dim patch = HostPreview.ReadPixelPatch(e.X, e.Y, box, presentFrame:=False, wantImage:=True)
             If patch.IsPending Then
-                ' F9 (r7 rev-21): the frame went back to compiling since the pick: nothing is recorded, the notice says why
-                LabelSkinTintStatus.Text = PreviewControl.ShadersCompilingNotice
+                ' F9 (r7 rev-21): the frame went back to pending since the pick: nothing is recorded, the notice says why
+                LabelSkinTintStatus.Text = HostPreview.PendingReadNotice
                 Return
             End If
             spread = patch.Spread
@@ -606,8 +606,8 @@ Public Class SkinTintPanel
         Dim box As Integer = SkinTintSampleBox()
         Dim patch = ctl.ReadPixelPatch(_stTargetPoint.X, _stTargetPoint.Y, box, presentFrame:=False, wantImage:=True)
         If patch.IsPending Then
-            ' F9 (r7 rev-21): the frame is still compiling: no sample, the notice (slider, reset, sample size and auto-calc paths)
-            LabelSkinTintGate.Text = PreviewControl.ShadersCompilingNotice
+            ' F9 (r7 rev-21): the frame is still pending: no sample, the notice (slider, reset, sample size and auto-calc paths)
+            LabelSkinTintGate.Text = ctl.PendingReadNotice
             Return
         End If
         Dim c = patch.Mean
@@ -955,8 +955,8 @@ Public Class SkinTintPanel
             End If
             LabelSkinTintStatus.Text = msg
         Catch ex As SkinTintReadPendingException
-            ' F9 (r7 rev-21): interrupted by a frame still compiling - what the user had is put back, and the notice says why
-            LabelSkinTintGate.Text = PreviewControl.ShadersCompilingNotice
+            ' F9 (r7 rev-21): interrupted by a pending frame - what the user had is put back, and the notice says why
+            LabelSkinTintGate.Text = HostPreview?.PendingReadNotice
             ApplySkinTintOffsetLive(priorOffset, deferredRepaint:=True)
             SyncSkinTintSlidersFromOverlay()
         Catch ex As Exception
