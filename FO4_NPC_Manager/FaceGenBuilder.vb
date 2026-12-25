@@ -795,7 +795,8 @@ Public Module FaceGenBuilder
 
         ' Toma el contexto GL para ESTE bake antes de cualquier operacion GL. El "contexto actual" de
         ' OpenTK es por HILO y a nivel proceso, y coexisten varios PreviewControl (MainForm, EditFace,
-        ' EditBody...): el OnPaint de cualquiera hace MakeCurrent sobre el suyo y nos roba el contexto.
+        ' EditBody...): el cuadro de cualquiera hace MakeCurrent sobre el suyo y lo deja asi. Lo dibuja el lazo de
+        ' mensajes (su OnPaint solo lo pide: PreviewControl.DrawRequestedFrame), o sea antes de este bake.
         ' Sin este guard las operaciones GL del bake apuntan al contexto que quedo activo.
         ' El gate es WriteGPUSandboxOutput (el flag que realmente corre GL), NO DebugMode: sin GL el
         ' bake es 100 % CPU y puede correr en un thread de fondo, donde MakeCurrent FALLARIA porque el
@@ -2479,10 +2480,12 @@ Public Module FaceGenBuilder
     ''' inventar una sería peor que no tener ninguna. <b>La LEY sigue en pie</b> (se verificó por conducta,
     ''' no por esta VA); lo que se retira es la cita.</para>
     ''' <para>Consumidores: el bake de FaceGen y el export a NIF. Ver 30-fo4-material-vs-nif.</para></summary>
+    ''' <param name="wetnessAsDrawn">Sólo el export: la humedad que dibuja la vista (Save_To_Shader). El bake escribe la del CK.</param>
     Friend Sub TranscribeResolvedMaterialToShader(nif As Nifcontent_Class_Manolo,
                                                   shape As INiShape,
                                                   mat As FO4UnifiedMaterial_Class,
-                                                  skinTintAlpha As Single)
+                                                  skinTintAlpha As Single,
+                                                  Optional wetnessAsDrawn As Boolean = False)
         If nif Is Nothing OrElse shape Is Nothing OrElse mat Is Nothing Then Return
         Dim shad = nif.GetShader(shape)
         If shad Is Nothing Then
@@ -2512,7 +2515,7 @@ Public Module FaceGenBuilder
                 ' value is NPC-level, not a BGSM field, so the app provides it (same split as the skin
                 ' tone COLOR which the resolver puts in HairTintColor and the library writes).
                 mat.SkinTintAlpha = skinTintAlpha
-                mat.Save_To_Shader(nif, shape, bsls, slot5Path, transcription:=True)
+                mat.Save_To_Shader(nif, shape, bsls, slot5Path, transcription:=True, wetnessAsDrawn:=wetnessAsDrawn)
                 ' CK al bakear el FaceGen deja shad.Name vacío en el shader inline (no
                 ' linkea al BGSM external). Replicamos eso para que el .nif sea standalone
                 ' (todos los datos del material viven embedded en el shader, sin depender

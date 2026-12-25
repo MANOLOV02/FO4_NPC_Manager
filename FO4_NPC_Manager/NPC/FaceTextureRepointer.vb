@@ -105,7 +105,7 @@ Public NotInheritable Class FaceTextureRepointer
             ' preview. La transcripción le escribe SkinTintAlpha, así que mutar el original le movería
             ' el shader al modelo en pantalla. El clone preserva también NpcDiffuseAlphaTest (el escritor de alfa de la cara).
             Dim mat = resolvedMaterial.Clone()
-            FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, mat, mat.SkinTintAlpha)
+            FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, mat, mat.SkinTintAlpha, wetnessAsDrawn:=True)
         End If
 
 

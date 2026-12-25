@@ -61,7 +61,12 @@ Public NotInheritable Class ShapeMaterialTranscriber
         ' movería el shader del modelo en pantalla.
         Dim matClone = mat.Clone()
         ' Sin NiAlphaProperty en el fuente, el bloque es el que crea el motor (ResolveEngineAlpha, WriteAlphaPropertyToShape).
-        FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, matClone, matClone.SkinTintAlpha)
+        Dim humedadDeLaVista = True
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode export-scene [export-material]'s directed mutant: the bake's wetness, as the export wrote it before 24-dec-2026
+        If NpcGateMutant.Activo("export-wetness-as-baked") Then humedadDeLaVista = False
+#End If
+        FaceGenBuilder.TranscribeResolvedMaterialToShader(nif, shape, matClone, matClone.SkinTintAlpha, wetnessAsDrawn:=humedadDeLaVista)
         ' SSE: la transcripción conserva el tipo del bloque y prende su marca de reflejo o de brillo aunque el material la tenga apagada (el bake escribe como el
         ' CK). La vista y el juego leen la marca, no el tipo (el selector de la técnica, 0x14151AB5E..ADB5): vuelve a ser la del material.
         Dim luz = TryCast(shad, BSLightingShaderProperty)

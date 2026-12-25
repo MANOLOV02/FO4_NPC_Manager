@@ -419,8 +419,9 @@ Public Class SkinTintPanel
         If ctl IsNot Nothing Then
             If deferredRepaint Then
                 ' RefreshRender solo ENCOLA el repintado (UpdateRequired + Invalidate). El Update() drena el
-                ' WM_PAINT AHORA, asi el resultado del auto-calc y cada movimiento de slider se ven en el acto
-                ' en vez de esperar al siguiente ciclo del message pump -- y sin recargar nada: el camino sigue
+                ' WM_PAINT AHORA, y ese pide el cuadro (OnPaint -> BeginInvoke): el lazo de mensajes lo dibuja al
+                ' volver de aca, antes de la entrada que sigue, asi que el resultado del auto-calc y cada movimiento
+                ' de slider se ven sin esperar a que la cola quede vacia -- y sin recargar nada: el camino sigue
                 ' siendo el barato (re-resolver el tono + reescribir uniforms). Mismo idioma que 00-reglas-ui-y-vb §8.
                 ctl.RefreshRender()
                 ctl.Update()
