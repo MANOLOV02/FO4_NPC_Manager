@@ -359,10 +359,9 @@ Public Class OutfitPicker_Form
         ' Las otras tres son listas de CONSULTA: ahi ordenar es util y no significa nada.
         SortableListView.Attach(ListViewMyOutfits)
 
-        ' First open: the target is the NPC's current outfit, its pieces pre-filled and its EDID kept (read-only) — the usual
-        ' intent when editing what the NPC already wears. Nothing is created while it stays as it opened (CreateSinTocar); a
-        ' change makes it an OVERRIDE (your plugin replaces it), and the banner says which of the two it is. The user can switch
-        ' to "New outfit" explicitly. With no current outfit → stay in the New mode set above.
+        ' First open: default to OVERRIDE of the NPC's current outfit (your plugin replaces it) — the usual
+        ' intent when editing what the NPC already wears. Pre-fill its pieces and keep its EDID (read-only). The
+        ' user can switch to "New outfit" explicitly. With no current outfit → stay in the New mode set above.
         If _currentEffectiveOutfitFID <> 0UI Then
             _overrideTargetFormID = _currentEffectiveOutfitFID
             _overrideTargetEditorID = _mainForm.GetOutfitDisplayName(_currentEffectiveOutfitFID)
@@ -371,9 +370,9 @@ Public Class OutfitPicker_Form
             RefreshOutfitEdidField(_overrideTargetFormID, _overrideTargetEditorID)
             PrefillPiecesFromOutfit(_currentEffectiveOutfitFID)
         End If
-        _createDeApertura = LlaveDeCreate()   ' before the banner, which compares with it
         UpdateCreateBanner()
         RefreshMyOutfitDrafts()
+        _createDeApertura = LlaveDeCreate()
         CargarServoarmadura()
     End Sub
 
@@ -1532,7 +1531,7 @@ Public Class OutfitPicker_Form
     End Function
 
     ''' <summary>The Create tab is as it opened: nothing of its outfit touched, no override asked for with its button, and no leveled list opened for
-    ''' editing in this window. What OK does with it (<see cref="OnOk"/>) and what the banner says of it (<see cref="UpdateCreateBanner"/>).</summary>
+    ''' editing in this window.</summary>
     Private Function CreateSinTocar() As Boolean
         If _overridePedido <> 0UI AndAlso _overridePedido = _overrideTargetFormID Then Return False
         Return _lvlNavStack.Count = 0 AndAlso Not _lvlDirtyResample AndAlso _lvliRegistradasPorMi.Count = 0 AndAlso
@@ -2317,7 +2316,6 @@ Public Class OutfitPicker_Form
         ' below byte-identical when at the outfit root.
         If Not IsAtTopLevel() Then
             RenderLeveledLevel()
-            UpdateCreateBanner()
             ' ⛔ El preview TAMBIÉN se despacha acá: ver `DespacharPreviewSiCorresponde`.
             Await DespacharPreviewSiCorresponde()
             Return
@@ -2501,7 +2499,6 @@ Public Class OutfitPicker_Form
         If eliminatedCount > 0 Then statusText &= $"  ·  {eliminatedCount} eliminated by slot conflict"
         If rolledNothingCount > 0 Then statusText &= $"  ·  {rolledNothingCount} rolled nothing"
         LabelCreateStatus.Text = statusText
-        UpdateCreateBanner()   ' the pieces, their order, their draws and the lists opened: every change of them ends here
 
         ' Preview only when the Create tab is active and the host exists (skipped during construction,
         ' where the active tab is Browse and _host has not been created yet). The list repaint above ran
@@ -2747,11 +2744,9 @@ Public Class OutfitPicker_Form
         UpdateCreateBanner()
     End Sub
 
-    ''' <summary>Persistent Create-tab status banner: states EXACTLY the outfit target + what OK will do with it.
-    ''' Current (a real OTFT as the tab opened, <see cref="CreateSinTocar"/>: OK creates nothing) / OVERRIDE (real OTFT
-    ''' replaced, with source plugin) / Editing draft (a draft target) / NEW outfit (a new FormID). Called after every change of
-    ''' the target, the EditorID, or what CreateSinTocar looks at (<see cref="RefreshPieces"/>). It only writes the text; the
-    ''' one of Current is narrower than the one of OVERRIDE, so that passing from one to the other never moves the lists below.</summary>
+    ''' <summary>Persistent Create-tab status banner: states EXACTLY the outfit target + what Save will do.
+    ''' OVERRIDE (real OTFT replaced, with source plugin) / Editing draft (a draft target) / NEW outfit (a new
+    ''' FormID). Called after every target/EditorID change.</summary>
     Private Sub UpdateCreateBanner()
         If LabelCreateBanner Is Nothing Then Return
         If _overrideTargetFormID <> 0UI Then
@@ -2760,13 +2755,8 @@ Public Class OutfitPicker_Form
                 LabelCreateBanner.Text = $"Editing draft — {edid} (new)"
             Else
                 Dim plug = If(_mainForm.GetOutfitPluginName(_overrideTargetFormID), "")
-                If CreateSinTocar() Then
-                    Dim origen = If(String.IsNullOrEmpty(plug), "", $" · {plug}")
-                    LabelCreateBanner.Text = $"Current — {edid} [0x{_overrideTargetFormID:X8}]{origen} · no edits, nothing created"
-                Else
-                    Dim tail = If(String.IsNullOrEmpty(plug), "", $" · {plug} → your plugin replaces it")
-                    LabelCreateBanner.Text = $"OVERRIDE — {edid} [0x{_overrideTargetFormID:X8}]{tail}"
-                End If
+                Dim tail = If(String.IsNullOrEmpty(plug), "", $" · {plug} → your plugin replaces it")
+                LabelCreateBanner.Text = $"OVERRIDE — {edid} [0x{_overrideTargetFormID:X8}]{tail}"
             End If
         Else
             Dim suffix = TextBoxEdid.Text.Trim()

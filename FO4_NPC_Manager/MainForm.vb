@@ -4510,9 +4510,9 @@ Public Class MainForm
         End Get
     End Property
 
-    ''' <summary>True if <paramref name="edid"/> is free for a new owned ARMO/ARMA/MSWP record: not used by
+    ''' <summary>True if <paramref name="edid"/> is free for a new owned ARMO/ARMA/MSWP/HDPT/LVLI record: not used by
     ''' another draft (any kind) or any loaded record. EditorIDs are globally unique. Reuses the outfit-draft
-    ''' check (which already covers OTFT/LVLI drafts + AllRecords) and adds the armor draft kinds.</summary>
+    ''' check (which covers the OTFT drafts + AllRecords) and adds the other draft kinds.</summary>
     ''' <param name="exceptoEsteBorrador">El borrador que se está editando, para que su PROPIO EditorID no
     ''' se reporte como tomado por él mismo.
     ''' <para>⛔ SE PREGUNTA POR IDENTIDAD (<c>Is</c>), no porque el texto coincida. El llamador tenía el
@@ -4552,6 +4552,12 @@ Public Class MainForm
             If String.Equals(d.Record.EditorID, edid, StringComparison.OrdinalIgnoreCase) Then Return False
         Next
         For Each d In _flstDrafts
+            If d Is exceptoEsteBorrador Then Continue For
+            If String.Equals(d.Record.EditorID, edid, StringComparison.OrdinalIgnoreCase) Then Return False
+        Next
+        ' The leveled lists had a check of their own without the exception: the list that «New LVL…» edits is registered as its name is written, so
+        ' that check found the list itself and no new list was ever accepted.
+        For Each d In _leveledListDrafts
             If d Is exceptoEsteBorrador Then Continue For
             If String.Equals(d.Record.EditorID, edid, StringComparison.OrdinalIgnoreCase) Then Return False
         Next
@@ -5230,17 +5236,6 @@ Public Class MainForm
             If String.Equals(rec.EditorID, edid, StringComparison.OrdinalIgnoreCase) Then Return False
         Next
         Return True
-    End Function
-
-    ''' <summary>True if <paramref name="edid"/> is free for a new author-built LVLI: not used by another
-    ''' leveled draft, an outfit draft, or any loaded record (EditorIDs are globally unique).</summary>
-    Friend Function IsLeveledEditorIdAvailable(edid As String) As Boolean
-        If String.IsNullOrWhiteSpace(edid) Then Return False
-        For Each d In _leveledListDrafts
-            If String.Equals(d.Record.EditorID, edid,
-                             StringComparison.OrdinalIgnoreCase) Then Return False
-        Next
-        Return IsOutfitEditorIdAvailable(edid)
     End Function
 
     ''' <summary>Discover and parse F4SE LooksMenu skin templates from on-disk JSONs. Mirrors
