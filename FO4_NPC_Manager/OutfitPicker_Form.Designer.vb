@@ -84,6 +84,10 @@ Partial Class OutfitPicker_Form
         PreviewModeRow = New FlowLayoutPanel()
         RadioButtonRenderOutfit = New RadioButton()
         RadioButtonRenderPiece = New RadioButton()
+        BottomRow = New TableLayoutPanel()
+        PowerArmorLayout = New TableLayoutPanel()
+        LabelPowerArmor = New Label()
+        ComboBoxPowerArmor = New ComboBox()
         BottomLayout = New FlowLayoutPanel()
         ButtonOk = New Button()
         ButtonCancel = New Button()
@@ -106,6 +110,8 @@ Partial Class OutfitPicker_Form
         MyOutfitsButtonsRow.SuspendLayout()
         PreviewLayout.SuspendLayout()
         PreviewModeRow.SuspendLayout()
+        BottomRow.SuspendLayout()
+        PowerArmorLayout.SuspendLayout()
         BottomLayout.SuspendLayout()
         SuspendLayout()
         ' 
@@ -114,7 +120,7 @@ Partial Class OutfitPicker_Form
         RootLayout.ColumnCount = 1
         RootLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100F))
         RootLayout.Controls.Add(MainSplit, 0, 0)
-        RootLayout.Controls.Add(BottomLayout, 0, 1)
+        RootLayout.Controls.Add(BottomRow, 0, 1)
         RootLayout.Dock = DockStyle.Fill
         RootLayout.Location = New Point(0, 0)
         RootLayout.Name = "RootLayout"
@@ -764,6 +770,61 @@ Partial Class OutfitPicker_Form
         RadioButtonRenderPiece.Text = "Render Selected Piece Only"
         RadioButtonRenderPiece.UseVisualStyleBackColor = True
         ' 
+        ' BottomRow (the window's bottom row: the NPC's power armor at the left, OK and Cancel at the right)
+        ' 
+        BottomRow.AutoSize = True
+        BottomRow.AutoSizeMode = AutoSizeMode.GrowAndShrink
+        BottomRow.ColumnCount = 2
+        BottomRow.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100F))
+        BottomRow.ColumnStyles.Add(New ColumnStyle())
+        BottomRow.Controls.Add(PowerArmorLayout, 0, 0)
+        BottomRow.Controls.Add(BottomLayout, 1, 0)
+        BottomRow.Dock = DockStyle.Fill
+        BottomRow.Location = New Point(11, 635)
+        BottomRow.Name = "BottomRow"
+        BottomRow.RowCount = 1
+        BottomRow.RowStyles.Add(New RowStyle())
+        BottomRow.Size = New Size(1242, 35)
+        BottomRow.TabIndex = 1
+        ' 
+        ' PowerArmorLayout (Fallout 4 only, and only with more than one choice: OutfitPicker_Form.CargarServoarmadura)
+        ' 
+        PowerArmorLayout.ColumnCount = 2
+        PowerArmorLayout.ColumnStyles.Add(New ColumnStyle())
+        PowerArmorLayout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100F))
+        PowerArmorLayout.Controls.Add(LabelPowerArmor, 0, 0)
+        PowerArmorLayout.Controls.Add(ComboBoxPowerArmor, 1, 0)
+        PowerArmorLayout.Dock = DockStyle.Fill
+        PowerArmorLayout.Location = New Point(0, 0)
+        PowerArmorLayout.Margin = New Padding(0)
+        PowerArmorLayout.Name = "PowerArmorLayout"
+        PowerArmorLayout.Padding = New Padding(0, 6, 0, 0)
+        PowerArmorLayout.RowCount = 1
+        PowerArmorLayout.RowStyles.Add(New RowStyle(SizeType.Percent, 100F))
+        PowerArmorLayout.Size = New Size(1070, 35)
+        PowerArmorLayout.TabIndex = 0
+        PowerArmorLayout.Visible = False
+        ' 
+        ' LabelPowerArmor
+        ' 
+        LabelPowerArmor.Anchor = AnchorStyles.Left
+        LabelPowerArmor.AutoSize = True
+        LabelPowerArmor.Location = New Point(3, 13)
+        LabelPowerArmor.Name = "LabelPowerArmor"
+        LabelPowerArmor.Size = New Size(80, 15)
+        LabelPowerArmor.TabIndex = 0
+        LabelPowerArmor.Text = "Power armor:"
+        LabelPowerArmor.TextAlign = ContentAlignment.MiddleLeft
+        ' 
+        ' ComboBoxPowerArmor
+        ' 
+        ComboBoxPowerArmor.Dock = DockStyle.Fill
+        ComboBoxPowerArmor.DropDownStyle = ComboBoxStyle.DropDownList
+        ComboBoxPowerArmor.Location = New Point(89, 9)
+        ComboBoxPowerArmor.Name = "ComboBoxPowerArmor"
+        ComboBoxPowerArmor.Size = New Size(978, 23)
+        ComboBoxPowerArmor.TabIndex = 1
+        ' 
         ' BottomLayout
         ' 
         BottomLayout.AutoSize = True
@@ -772,11 +833,13 @@ Partial Class OutfitPicker_Form
         BottomLayout.Controls.Add(ButtonOk)
         BottomLayout.Dock = DockStyle.Fill
         BottomLayout.FlowDirection = FlowDirection.RightToLeft
-        BottomLayout.Location = New Point(11, 535)
+        BottomLayout.Location = New Point(1070, 0)
+        BottomLayout.Margin = New Padding(0)
         BottomLayout.Name = "BottomLayout"
         BottomLayout.Padding = New Padding(0, 6, 0, 0)
-        BottomLayout.Size = New Size(1222, 35)
+        BottomLayout.Size = New Size(172, 35)
         BottomLayout.TabIndex = 1
+        BottomLayout.WrapContents = False
         ' 
         ' ButtonOk
         ' 
@@ -837,6 +900,10 @@ Partial Class OutfitPicker_Form
         PreviewModeRow.ResumeLayout(False)
         PreviewModeRow.PerformLayout()
         BottomLayout.ResumeLayout(False)
+        PowerArmorLayout.ResumeLayout(False)
+        PowerArmorLayout.PerformLayout()
+        BottomRow.ResumeLayout(False)
+        BottomRow.PerformLayout()
         ResumeLayout(False)
     End Sub
 
@@ -901,6 +968,10 @@ Partial Class OutfitPicker_Form
     Friend WithEvents ButtonDeleteOutfit As System.Windows.Forms.Button
     Friend WithEvents PreviewLayout As System.Windows.Forms.TableLayoutPanel
     Friend WithEvents PreviewControlPanel As System.Windows.Forms.Panel
+    Friend WithEvents BottomRow As System.Windows.Forms.TableLayoutPanel
+    Friend WithEvents PowerArmorLayout As System.Windows.Forms.TableLayoutPanel
+    Friend WithEvents LabelPowerArmor As System.Windows.Forms.Label
+    Friend WithEvents ComboBoxPowerArmor As System.Windows.Forms.ComboBox
     Friend WithEvents BottomLayout As System.Windows.Forms.FlowLayoutPanel
     Friend WithEvents ButtonOk As System.Windows.Forms.Button
     Friend WithEvents ButtonCancel As System.Windows.Forms.Button

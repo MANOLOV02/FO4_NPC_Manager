@@ -108,6 +108,8 @@ Module Program
     ''' hidden-segments-source), y CierreEnLoteNpcGate por el InternalsVisibleTo (rev-L3-6: la sede unica de la declaracion, no una copia).</summary>
     Friend Sub DeclararVistaCompuesta()
         Config_App.DefaultDrawHiddenSegments = False
+        ' User decision 25-dec-2026: NPC Manager always draws with every bone; the box «Single bone skinning» is shown disabled.
+        Config_App.SingleBoneViewAvailable = False
     End Sub
 
     <MethodImpl(MethodImplOptions.NoInlining)>

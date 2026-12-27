@@ -36,6 +36,9 @@ Public Class LeveledListEditor_Form
     Private _draft As LeveledListDraft
     Private _toma As TomaDeBorrador(Of LeveledListDraft)
     Private _origen As OrigenDelObjetivo = OrigenDelObjetivo.Creada
+    ''' <summary>The target as this window took it, with the window's own writing of its fields already in it (<see cref="VolcarCampos"/>) and nothing of the
+    ''' user; Nothing if it could not be copied.</summary>
+    Private _alTomar As LeveledListDraft
     Private _cargando As Boolean
 
     ''' <summary>El FormID con el que se acepta. 0 si no hay objetivo.</summary>
@@ -49,6 +52,14 @@ Public Class LeveledListEditor_Form
     Public ReadOnly Property ResultOrigen As OrigenDelObjetivo
         Get
             Return _origen
+        End Get
+    End Property
+
+    ''' <summary>The user changed the list in this window. Accepted, what drew from it has to draw again; left for another target, that work is lost
+    ''' (<see cref="TomarYVolcar"/>). Without the copy to compare with, it says so too.</summary>
+    Public ReadOnly Property ResultCambiada As Boolean
+        Get
+            Return _draft IsNot Nothing AndAlso Not _draft.ContentEquals(_alTomar)
         End Get
     End Property
 
@@ -266,16 +277,14 @@ Public Class LeveledListEditor_Form
     Private Sub TomarYVolcar(d As LeveledListDraft, origen As OrigenDelObjetivo,
                              Optional registrar As Boolean = True)
         If d Is Nothing OrElse d.Record Is Nothing Then Return
-        Dim snap As LeveledListDraft = Nothing
-        Try
-            snap = d.Clone()
-        Catch
-        End Try
+        Dim snap = CopiaDe(d)
         ' ⛔⛔ rev-37 · EL CAMBIO DE OBJETIVO ES DESTRUCTIVO Y ANTES NO AVISABA: la ley y su
         ' porqué están en `TomaDeBorrador.CambiarDestruyeTrabajo`. El predicado vive allá para que
         ' un testigo lo corra; el cartel, en `BorradoDeBorradores`, para que los cinco editores
         ' digan lo mismo.
-        If _toma.CambiarDestruyeTrabajo(d, _draft IsNot Nothing AndAlso _draft.IsDirty) AndAlso
+        ' What leaving the target destroys is what was written since it was taken: a new list still as it was born has nothing to lose, and neither has one
+        ' opened again and not touched (abandoning it puts back what it was).
+        If _toma.CambiarDestruyeTrabajo(d, ResultCambiada) AndAlso
            Not BorradoDeBorradores.ConfirmarCambioDeObjetivo(Me, "leveled list", "Leveled list") Then Return
         ' ⛔ LA PUERTA ÚNICA, Y ES MEDIBLE: abandonar + tomar + registrar viven en
         ' `TomaDeBorrador.CambiarObjetivo`, afuera del formulario, porque adentro ningún testigo
@@ -289,9 +298,19 @@ Public Class LeveledListEditor_Form
         _draft = d
         _origen = origen
         Volcar()
-        If registrar Then Commit()
+        If registrar Then Commit() Else VolcarCampos()
+        _alTomar = CopiaDe(d)
         ActualizarBanner()
     End Sub
+
+    Private Shared Function CopiaDe(d As LeveledListDraft) As LeveledListDraft
+        Try
+            Return d.Clone()
+        Catch ex As Exception
+            Logger.LogLazy(Function() $"[LVLI-EDITOR] could not copy the target: {ex.GetType().Name}: {ex.Message}")
+            Return Nothing
+        End Try
+    End Function
 
     '==============================================================================================
     ' Volcado y commit
@@ -337,7 +356,7 @@ Public Class LeveledListEditor_Form
 
     ''' <summary>El EditorID que corresponde al objetivo: con prefijo si es NUEVO, verbatim si es
     ''' OVERRIDE.
-    ''' <para>⛔ UNA SOLA SEDE porque hay TRES lugares que lo arman —`Volcar`, `Commit` y la
+    ''' <para>⛔ UNA SOLA SEDE porque hay TRES lugares que lo arman —`Volcar`, `VolcarCampos` y la
     ''' validación de `OnOk`— y con tres copias basta que una se olvide para renombrar el record
     ''' del usuario o para comerle el prefijo.</para></summary>
     Private Function EdidQueCorresponde() As String
@@ -346,7 +365,8 @@ Public Class LeveledListEditor_Form
         Return LeveledListDraft.EditorIdPrefix & nombre
     End Function
 
-    Private Function Commit() As Boolean
+    ''' <summary>The window's fields into the record of the target, and nothing else: it is not registered.</summary>
+    Private Function VolcarCampos() As Boolean
         If _draft?.Record Is Nothing OrElse _cargando Then Return False
         Try
             Dim r = _draft.Record
@@ -370,6 +390,11 @@ Public Class LeveledListEditor_Form
             Logger.LogLazy(Function() $"[LVLI-EDITOR] commit falló: {ex.GetType().Name}: {ex.Message}")
             Return False
         End Try
+        Return True
+    End Function
+
+    Private Function Commit() As Boolean
+        If Not VolcarCampos() Then Return False
         Dim igual As Boolean = False
         If _toma.Base IsNot Nothing Then igual = _draft.ContentEquals(_toma.Base)
         _draft.IsModified = _toma.Sucio(igual)
@@ -408,10 +433,10 @@ Public Class LeveledListEditor_Form
             Return
         End If
         ' ⛔ SÓLO PARA LOS NUEVOS. Un override conserva el EditorID del record REAL, que
-        ' `IsLeveledEditorIdAvailable` reporta como TOMADO porque está en el plugin: chequearlo
+        ' `IsRecordEditorIdAvailable` reporta como TOMADO porque está en el plugin: chequearlo
         ' rechazaría todo override al aceptar. Un override no elige nombre: no hay nada que validar.
         Dim edid = EdidQueCorresponde()
-        If _draft.IsNew AndAlso Not _mainForm.IsLeveledEditorIdAvailable(edid) Then
+        If _draft.IsNew AndAlso Not _mainForm.IsRecordEditorIdAvailable(edid, _draft) Then
             MessageBox.Show(Me, $"EditorID '{edid}' is already in use. Choose another name.",
                             "Leveled list", MessageBoxButtons.OK, MessageBoxIcon.Warning)
             DialogResult = DialogResult.None

@@ -177,12 +177,15 @@ Friend NotInheritable Class TomaDeBorrador(Of TD As Class)
     ''' <para>⛔ Vive acá y no en los cinco <c>TomarYVolcar</c> porque es la mitad medible: un
     ''' testigo no puede correr un <c>MessageBox</c>, pero sí esta función. Mismo movimiento que
     ''' <see cref="CambiarObjetivo"/>.</para></summary>
-    ''' <param name="actualEstaSucio">El <c>IsDirty</c> del objetivo ACTUAL — el llamador es el único
-    ''' que sabe leerlo de SU tipo de borrador.
+    ''' <param name="actualEstaSucio">Si el objetivo ACTUAL tiene trabajo del usuario — el llamador es el único
+    ''' que sabe leerlo de SU tipo de borrador. El editor de listas (LVLI) pasa lo que se escribió desde la toma
+    ''' (<c>LeveledListEditor_Form.ResultCambiada</c>: su copia al tomar contra el record de ahora), que es exactamente lo que
+    ''' <see cref="Abandonar"/> destruye: por decisión del usuario del 25-dic, una lista nueva sin tocar no pregunta. Los otros cuatro
+    ''' (HDPT, MSWP, TXST, FLST) pasan <c>IsDirty</c>:
     ''' <para>⛔⛔ <c>IsDirty</c> (<c>IsNew OrElse IsModified</c>) y NO <c>IsModified</c> pelado: es el
     ''' MISMO predicado con el que el saver decide EMITIR. Con `IsModified` solo, el cartel y la
     ''' emisión discrepaban — un borrador nuevo con media hora de trabajo encima no preguntaba y se
-    ''' escribía igual. Consecuencia aceptada: un nuevo en blanco recién abierto también pregunta, que
+    ''' escribía igual. Consecuencia aceptada en esos cuatro: un nuevo en blanco recién abierto también pregunta, que
     ''' es la dirección segura y la misma que ya fija <c>Borradores.SucioContraLaBase</c> (sin base ⇒
     ''' sucio).</para></param>
     Friend Function CambiarDestruyeTrabajo(nuevo As TD, actualEstaSucio As Boolean) As Boolean
