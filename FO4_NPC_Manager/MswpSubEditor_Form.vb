@@ -49,7 +49,7 @@ Public Class MswpSubEditor_Form
     ''' <para>Con la toma, <c>QueHacerAlAbandonar</c> da de baja lo que ESTE editor registró y NO toca
     ''' lo ajeno, que es exactamente la distinción que hacía falta.</para></summary>
     Private _toma As TomaDeBorrador(Of MswpDraft)
-    ''' <summary>Material paths the gender mesh NIF references (BaseMaterials). Seeds the Original combo in the
+    ''' <summary>Material paths the gender mesh NIF references (Nifcontent_Class_Manolo.Materiales). Seeds the Original combo in the
     ''' per-substitution modal. Empty when no mesh path was supplied or the mesh couldn't be loaded.</summary>
     Private ReadOnly _meshMaterials As New List(Of String)
     ''' <summary>Working list of substitutions (source of truth). Loaded from the draft, mutated by the buttons/
@@ -374,7 +374,7 @@ Public Class MswpSubEditor_Form
         CommitVivo()
     End Sub
 
-    ''' <summary>Load the BaseMaterials (referenced material paths) of the gender mesh into
+    ''' <summary>Load the materials (referenced material paths) of the gender mesh into
     ''' <see cref="_meshMaterials"/>. Resolves the mesh via FilesDictionary (loose &gt; BA2). Tolerant of a
     ''' missing/unparseable mesh (leaves the list empty → free-text Original in the modal).</summary>
     Private Sub LoadMeshMaterials(genderMeshPath As String)
@@ -390,7 +390,7 @@ Public Class MswpSubEditor_Form
             End If
             Dim nif As New Nifcontent_Class_Manolo()
             nif.Load_Manolo(bytes)
-            For Each m In nif.BaseMaterials.Values
+            For Each m In nif.Materiales().Select(Function(x) x.Material)
                 If m IsNot Nothing AndAlso Not String.IsNullOrEmpty(m.path) AndAlso Not _meshMaterials.Contains(m.path) Then
                     _meshMaterials.Add(m.path)
                 End If

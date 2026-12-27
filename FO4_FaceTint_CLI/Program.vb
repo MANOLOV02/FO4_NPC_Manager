@@ -10065,11 +10065,11 @@ persist:
                 If nifBytes Is Nothing OrElse nifBytes.Length = 0 Then Console.WriteLine($"    NIF no bytes (key='{mp}')") : Continue For
                 Try
                     Dim nif As New Nifcontent_Class_Manolo() : nif.Load_Manolo(nifBytes)
-                    For Each kv In nif.BaseMaterials
-                        Dim rm = kv.Value
+                    For Each x In nif.Materiales()
+                        Dim rm = x.Material
                         If rm Is Nothing OrElse rm.material Is Nothing Then Continue For
                         Dim m = rm.material
-                        Console.WriteLine($"    NIF mat '{kv.Key}' shader={m.NifShaderType} hair={m.Hair}")
+                        Console.WriteLine($"    NIF mat '{x.Forma.Name?.String}' shader={m.NifShaderType} hair={m.Hair}")
                         Console.WriteLine($"        D={DdsInfo(m.Diffuse_or_Base_Texture)}")
                         Console.WriteLine($"        N={DdsInfo(m.NormalTexture)}")
                         Console.WriteLine($"        S={DdsInfo(m.SmoothSpecTexture)}")

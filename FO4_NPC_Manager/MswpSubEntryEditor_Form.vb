@@ -7,7 +7,7 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 ''' OLD inline-editable GridSubs (combo Original cell + Replacement text cell + free-typed combo entry) so the
 ''' grid can be pure read-only — killing the reentrant crash the inline combo edits caused.
 '''
-''' The Original combo is pre-populated with THIS GENDER'S mesh NIF materials (BaseMaterials) exactly as the
+''' The Original combo is pre-populated with THIS GENDER'S mesh NIF materials (Nifcontent_Class_Manolo.Materiales) exactly as the
 ''' old grid combo was; it stays a DropDown (editable) so a swap whose Original isn't referenced by the mesh
 ''' can still be authored (the old free-text fallback). Replacement is typed or picked via the library
 ''' <see cref="DictionaryFilePicker_Form"/> (Materials\ + {.bgsm,.bgem}). On OK a fresh
@@ -134,7 +134,7 @@ Public Class MswpSubEntryEditor_Form
     ''' <para>Testigo: <c>Tools\MswpPrefijoGate</c>, que remide la ley en cada corrida y después pasa
     ''' un valor CON prefijo por ESTE formulario y su botón OK.</para>
     ''' <para>⛔ EL «Original» NO ESTABA AFECTADO, y está medido: sus ítems salen de los
-    ''' <c>BaseMaterials</c> del NIF, y ésos vienen SIN prefijo — 0 de 409 rutas de material sobre 400
+    ''' materiales del NIF (<c>Materiales</c>), y ésos vienen SIN prefijo — 0 de 409 rutas de material sobre 400
     ''' mallas de actor. Por eso el arreglo toca un solo campo y no los dos: el <c>BNAM</c> ya salía
     ''' bien (0 de 9.637 en el corpus, que es lo mismo que escribe el editor).</para>
     ''' <para>El recorte va en LOS DOS puntos a propósito: acá, para que la caja muestre desde el
