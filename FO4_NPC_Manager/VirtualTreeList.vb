@@ -314,8 +314,8 @@ Public Class VirtualTreeList
     ''' devolvía siempre `Nothing`. MEDIDO: tras repoblar, el foco quedaba en nada. O sea que cada tecla
     ''' del buscador perdía el foco y la preservación "por clave" que el comentario prometía no ocurría
     ''' nunca.</para>
-    ''' <para>Se escribe en UN SOLO lugar, <see cref="OnSelectedIndexChanged"/>, porque todo lo que mueve
-    ''' el foco pasa por ahí: mutar `SelectedIndices` dispara el evento de forma síncrona. No se borra
+    ''' <para>Se escribe en UN SOLO lugar, <see cref="TomarFoco"/>: lo llaman <see cref="OnSelectedIndexChanged"/>
+    ''' (mutar `SelectedIndices` dispara el evento de forma síncrona) y <see cref="EnfocarClave"/>. No se borra
     ''' cuando la selección queda vacía — ese es justamente el valor que hay que reponer.</para></summary>
     Private _claveEnfocada As String
 
@@ -771,6 +771,10 @@ Public Class VirtualTreeList
             SelectedIndices.Clear()
             SelectedIndices.Add(idx)
             EnsureVisible(idx)
+            ' El foco lo pide el PROGRAMA: vale aunque el usuario tenga Ctrl o Shift apretado (el evento no lo toma entonces, ver
+            ' `TomarFoco`). Sin teclas el evento ya lo hizo y esto no cambia ni anuncia nada. Sin ventana no hay foco que tomar.
+            Dim enfocada = FilaEnfocadaActual()
+            If enfocada IsNot Nothing Then TomarFoco(enfocada)
         Finally
             _focoProgramatico -= 1
         End Try
@@ -1334,40 +1338,45 @@ Public Class VirtualTreeList
         MyBase.WndProc(m)
     End Sub
 
+    ''' <summary>El foco queda en <paramref name="fila"/>: se recuerda por clave y, si la fila no estaba elegida, la selección pasa a
+    ''' ser ella y se anuncia. No mira el teclado: eso lo decide quien llama (<see cref="OnSelectedIndexChanged"/>, el gesto del
+    ''' usuario; <see cref="EnfocarClave"/>, el programa).</summary>
+    Private Sub TomarFoco(fila As FilaDeArbol)
+        _claveEnfocada = fila.Clave
+        ' ⛔ LA CONDICION ES "el foco se fue a algo que NO estaba elegido", no "hay exactamente una
+        ' elegida". Con la vieja, CUALQUIER expandir/colapsar destruía la multi-selección:
+        ' `AplicarTamanio` hace `SelectedIndices.Add`, Windows dispara este evento, y con 3 filas
+        ' elegidas `Count = 1` daba False ⇒ colapsaba a una. MEDIDO: 3 filas → colapsar OTRO grupo
+        ' → quedaba 1. Y eso no es cosmético: `_selectedNpcFormIDs` decide qué NPC se escriben al
+        ' ESP en el scope "Selected", así que "Save Selected" habría escrito 1 en vez de 3.
+        ' `Not _reponiendoFoco`: la reposición por clave de `AplicarTamanio` NO es navegación del
+        ' usuario, y tratarla como tal resucitaba la fila que un Ctrl+click acababa de sacar del lote.
+        If Not _reponiendoFoco AndAlso Not EstaEnLaSeleccion(fila) Then
+            _seleccionadas.Clear()
+            _seleccionadas.Add(fila.Clave)
+            _ancla = fila
+            Invalidate()
+            RaiseEvent SeleccionCambiada(Me, EventArgs.Empty)
+        End If
+    End Sub
+
     Protected Overrides Sub OnSelectedIndexChanged(e As EventArgs)
         MyBase.OnSelectedIndexChanged(e)
         Dim fila = FilaEnfocadaActual()
         If fila Is Nothing Then Return
         ' El foco es estado del control y se recuerda por CLAVE: es lo que `Refrescar` repone después de
-        ' un repoblado. Se escribe acá y en ningún otro lado — todo lo que mueve el foco muta
-        ' `SelectedIndices` y por lo tanto pasa por este evento, de forma síncrona.
+        ' un repoblado. Se escribe en `TomarFoco` y en ningún otro lado.
         ' ⛔ PERO NO CON Ctrl/Shift APRETADO. Con Ctrl el click DESELECCIONA, y escribir la clave igual
         ' dejaba el foco APUNTANDO A ALGO QUE YA NO ESTÁ en el conjunto. El siguiente `AplicarTamanio` lo
         ' reponía como foco, `Not EstaEnLaSeleccion(fila)` daba True y la multi-selección se reemplazaba
         ' por la fila que el usuario acababa de SACAR. MEDIDO: elegir 1,2,3,4 → Ctrl+click de nuevo en la
         ' 4 → colapsar otro grupo ⇒ quedaba {4} sola, y "Save Selected" habría escrito ese NPC y no los
         ' otros tres. Es la misma guarda que usa el colapso, tres líneas más abajo, por el mismo motivo.
-        If (ModifierKeys And (Keys.Control Or Keys.Shift)) = 0 Then _claveEnfocada = fila.Clave
         ' LA NAVEGACIÓN POR TECLADO TAMBIÉN MUEVE LA SELECCIÓN. Las flechas cambian el foco sin pasar
         ' por el click, y en cualquier lista la selección sigue al foco. Con Ctrl o Shift apretados no:
-        ' ahí manda el click, que ya calculó el conjunto (alternar o rango).
-        If (ModifierKeys And (Keys.Control Or Keys.Shift)) = 0 Then
-            ' ⛔ LA CONDICION ES "el foco se fue a algo que NO estaba elegido", no "hay exactamente una
-            ' elegida". Con la vieja, CUALQUIER expandir/colapsar destruía la multi-selección:
-            ' `AplicarTamanio` hace `SelectedIndices.Add`, Windows dispara este evento, y con 3 filas
-            ' elegidas `Count = 1` daba False ⇒ colapsaba a una. MEDIDO: 3 filas → colapsar OTRO grupo
-            ' → quedaba 1. Y eso no es cosmético: `_selectedNpcFormIDs` decide qué NPC se escriben al
-            ' ESP en el scope "Selected", así que "Save Selected" habría escrito 1 en vez de 3.
-            ' `Not _reponiendoFoco`: la reposición por clave de `AplicarTamanio` NO es navegación del
-            ' usuario, y tratarla como tal resucitaba la fila que un Ctrl+click acababa de sacar del lote.
-            If Not _reponiendoFoco AndAlso Not EstaEnLaSeleccion(fila) Then
-                _seleccionadas.Clear()
-                _seleccionadas.Add(fila.Clave)
-                _ancla = fila
-                Invalidate()
-                RaiseEvent SeleccionCambiada(Me, EventArgs.Empty)
-            End If
-        End If
+        ' ahí manda el click, que ya calculó el conjunto (alternar o rango). El foco que pide el programa
+        ' (`EnfocarClave`) no mira las teclas: llama a `TomarFoco` por su cuenta.
+        If (ModifierKeys And (Keys.Control Or Keys.Shift)) = 0 Then TomarFoco(fila)
         ' ⛔ SÓLO SE ANUNCIA LO QUE MOVIÓ EL USUARIO. Cuando el foco lo reacomoda el mecanismo —el
         ' Clear+Add de `AplicarTamanio`, `EnfocarClave` o `EnfocarFila`— el aviso lo da el GESTO, una sola
         ' vez y cuando terminó. Ver `_focoProgramatico`.

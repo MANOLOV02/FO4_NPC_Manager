@@ -22,6 +22,9 @@ Public Module NpcSessionCatalogs
     Public Sub EnsureLoaded(pm As PluginManager)
         If pm Is Nothing Then Return
 
+        ' Los json de HHS (tacones, FO4) pueden nombrar un registro en vez de una malla: se resuelven con los plugins de la sesión.
+        HighHeels.Registry.Plugins = pm
+
         ' RaceMenu EXTENDED face-slider catalog — SKYRIM ONLY (RaceMenu es un mod de Skyrim; FO4 no tiene
         ' análogo, así que en FO4 queda Nothing y el camino de morphs custom cae a aplicación por nombre
         ' directo). Se construye UNA vez, con los nombres de los plugins cargados: skee64 escanea

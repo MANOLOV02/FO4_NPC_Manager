@@ -8,11 +8,8 @@ Imports NiflySharp.Blocks
 ' It NEVER touches FRTRI003 (vanilla Bethesda face .tri) — face morphs go through
 ' NpcMorphResolver. The two formats and pipelines are intentionally separate.
 '
-' Path resolution mirrors LooksMenu's BodyMorphProcessor::Process exactly
-' (Script extenders, Racemenu y Looksmenu/F4SEPlugins/f4ee/BodyMorphInterface.cpp:1350-1396):
-'   • Read NiStringExtraData with name "BODYTRI" from the NIF's ROOT NiNode.
-'   • Prefix with "meshes\" and use that path verbatim.
-'   • If the root has no BODYTRI extra-data → no BodySlide morphs apply, period.
+' Path resolution is each game's plugin's: BodyTriLaw.De (Fallout 4, LooksMenu: the loaded model's root; Skyrim SE, RaceMenu: the first object of the
+' loaded scene whose .tri loads); the path is prefixed with "meshes\" and used verbatim. No BODYTRI -> no BodySlide morphs apply, period.
 ' No filename-convention fallbacks (no <mesh>.tri swap, no _0/_1 stripping). LM
 ' doesn't have any either — diverging here would make the preview show morphs the
 ' user won't see in Fallout 4.
@@ -35,38 +32,20 @@ Public Class BodySlideTriResolver
         _pirtCache.Clear()
     End Sub
 
-    ''' <summary>Resolve the PIRT .tri path for a shape. Returns Nothing if the NIF root
-    ''' has no BODYTRI extra-data. Does NOT load the file — call LoadPirt with the result.
-    ''' meshDictKey is unused (kept in the signature for caller-side stability while we
-    ''' migrate; LM doesn't consult the mesh path at all).</summary>
+    ''' <summary>The key of the PIRT .tri the game applies to the shape's model (BodyTriLaw.De, with this cache's load test: the chosen path is not read
+    ''' twice), or Nothing. meshDictKey is the diagnostics' (the plugins do not consult the mesh path at all).</summary>
     Public Shared Function ResolvePirtPath(shape As IRenderableShape, meshDictKey As String) As String
-        ' GAME-AWARE BODYTRI resolution — BodySlide/OutfitStudio marks the .tri path in a DIFFERENT place
-        ' per game (BodySlideApp.cpp AddTriData): FO4/FO4VR/FO76 → root NiNode; Skyrim/SSE → a NiShape.
-        ' So we mirror each engine's reader:
-        '   • FO4  (F4EE BodyMorphProcessor::Process, BodyMorphInterface.cpp:1356): root->GetExtraData → root only.
-        '   • SSE  (skee64 MorphCache::ApplyMorphs, BodyMorphInterface.cpp:690): VisitObjects → whole subtree.
-        ' Reading root-only under SSE misses outfit .tri files whose BODYTRI sits on the shape → no morphs
-        ' (the observed "BodySlide works on the body but not the outfit" bug).
         Dim isSse = (Config_App.Current IsNot Nothing AndAlso Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
-        Dim bodyTri As String
-        Dim foundOwner As String = ""
-        If isSse Then
-            ' S6 audit r3 (coordinator, under the user's "leer como RaceMenu"): skee walks past a BODYTRI whose TRI does not load
-            ' (BodyMorphInterface.cpp:700-706) - the load test is this cache's (LoadPirt, cached: the chosen path is not read twice)
-            bodyTri = MeshPathHelpers.ScanBodyTriAnywhere(shape, foundOwner, Function(raw) LoadPirt(MeshPathHelpers.NormalizeMeshKey(raw)) IsNot Nothing)
-        Else
-            bodyTri = MeshPathHelpers.ReadBodyTriPath(shape, includeShapeLevel:=False)
-        End If
+        Dim declarado = BodyTriLaw.De(shape?.NifContent, isSse, Function(raw) LoadPirt(MeshPathHelpers.NormalizeMeshKey(raw)) IsNot Nothing)
 
         If Logger.Enabled Then
-            Dim shName = If(shape Is Nothing, "<null>", If(shape.ShapeName, "?"))
-            Dim rawTri = If(bodyTri, "")
-            Dim ownerS = foundOwner
-            Logger.LogLazy(Function() $"[BODYSLIDE-TRI] shape='{shName}' game={If(isSse, "SSE", "FO4")} meshKey='{If(meshDictKey, "")}' bodyTriRaw='{rawTri}' foundAt='{ownerS}'")
+            Dim shName = If(shape Is Nothing, "<null>", If(shape.ShapeName, "?")), nif = shape?.NifContent
+            Dim ownerS = If(declarado.Dato Is Nothing, "", $"block#{nif.Blocks.IndexOf(declarado.Dato)} on " &
+                            If(declarado.Objeto Is Nothing, "(does not load)", $"{declarado.Objeto.GetType().Name} '{If(declarado.Objeto.Name?.String, "")}'{If(declarado.Objeto Is nif.GetRootNode(), " <root>", "")}"))
+            Logger.LogLazy(Function() $"[BODYSLIDE-TRI] shape='{shName}' game={If(isSse, "SSE", "FO4")} meshKey='{If(meshDictKey, "")}' bodyTriRaw='{If(declarado.Ruta, "")}' foundAt='{ownerS}'")
         End If
 
-        If String.IsNullOrEmpty(bodyTri) Then Return Nothing
-        Return MeshPathHelpers.NormalizeMeshKey(bodyTri)
+        Return If(declarado.Carga, MeshPathHelpers.NormalizeMeshKey(declarado.Ruta), Nothing)
     End Function
 
     ''' <summary>Load a PIRT .tri from FilesDictionary. Returns Nothing if path is empty,

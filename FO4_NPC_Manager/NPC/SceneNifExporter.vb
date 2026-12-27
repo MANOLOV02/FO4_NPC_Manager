@@ -753,8 +753,8 @@ Public NotInheritable Class SceneNifExporter
                 ' indexado por índice de triángulo del shape = el MISMO orden que liveGeom.Indices,
                 ' la alineación en la que ya se apoya el provenance de más abajo.
                 If Not mesh.OcclusionEvaluated Then
-                    ' El cómputo vive en Render(); si este shape visible nunca se dibujó, no sabemos
-                    ' qué está ocluido. Se falla explícito antes que exportar geometría de más en
+                    ' Lo calcula el cuadro que tuvo el shape a la vista (EnsureZapIndexBuffer); si ninguno lo
+                    ' tuvo, no sabemos qué está ocluido. Se falla explícito antes que exportar geometría de más en
                     ' silencio (que es exactamente el bug que este bloque corrige).
                     shapesFailed += 1
                     failureDetails.AppendLine($"{shapeName}: occlusion state unknown (shape never went through a render pass) — skipped rather than exporting hidden geometry")

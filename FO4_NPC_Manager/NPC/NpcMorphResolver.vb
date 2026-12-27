@@ -701,7 +701,7 @@ Public Class NpcMorphResolver
 
         ' Step 2: fall back to BODYTRI extra data for the race/expression slot if HDPT didn't provide it
         If String.IsNullOrEmpty(raceMorphPath) Then
-            Dim bodyTriPath = MeshPathHelpers.ReadBodyTriPath(shape, includeShapeLevel:=True)
+            Dim bodyTriPath = MeshPathHelpers.ReadBodyTriPath(shape)
             If bodyTriPath <> "" Then raceMorphPath = bodyTriPath
         End If
 
