@@ -229,58 +229,36 @@ Friend Module BakeAllRunner
             ' ---------------------------------------------------------------------------------
             ' 3. Plugins — the ACTIVE load order (Plugins.txt), i.e. what the game itself would load.
             ' ---------------------------------------------------------------------------------
-            Dim loadList = PluginManager.ReadActiveLoadOrder()
-            If loadList Is Nothing OrElse loadList.Count = 0 Then
-                log("FATAL: the active load order is empty (could not read Plugins.txt / loadorder).")
+            Dim gameOrder = PluginManager.ResolveLoadOrder()
+            If gameOrder.Active.Count = 0 Then
+                log("FATAL: the active load order is empty (no plugin of the game was found in the Data folder).")
                 Return ExitFatal
             End If
-            log($"Load order:  {loadList.Count} active plugin(s)")
+            log($"Load order:  {gameOrder.Active.Count} active plugin(s)")
+            ' What the game does not load, and what stops it, in the words the preflight uses. The bake goes on with the rest.
+            For Each t In gameOrder.ProblemNotes()
+                log("  ⚠ " & t)
+            Next
 
             ' The PERSISTED plugin selection (npc_config.json PreflightSelection_FO4/_SSE) wins over the
-            ' actives, exactly as it does in the GUI (Preflight_Form.RefreshPluginList ~:199). Headless used
-            ' to ignore it entirely and always run Plugins.txt, so "bake the same set the app is showing me"
-            ' was impossible without editing Plugins.txt — which is the game's file, not ours to rewrite.
-            ' Same three rules as the dialog: filter the stored list against what is actually in Data\ (a
-            ' plugin saved last run and since uninstalled just drops out), keep the dialog's row ORDER
-            ' (actives in load order first, then the rest alphabetically), and fall back to the actives when
-            ' nothing survives.
-            Dim effectiveLoadList = loadList
-            If opt IsNot Nothing AndAlso opt.SkipCustomList Then
+            ' actives, with its order, exactly as it does in the GUI: the same two calls (EngineLoadOrder.ApplySaved and Order).
+            ' Plugins.txt is the game's file, not ours to rewrite.
+            Dim saltearSeleccion = opt IsNot Nothing AndAlso opt.SkipCustomList
+            Dim seleccion = EngineLoadOrder.ApplySaved(gameOrder, If(saltearSeleccion, Nothing, NPC_Config.GetPreflightSelection(game)))
+            Dim orden = EngineLoadOrder.Order(gameOrder, seleccion.Selection())
+            Dim effectiveLoadList = orden.Loaded.ToList()
+            If saltearSeleccion Then
                 log("Selection:   --skipcustomlist — the saved Preflight selection is IGNORED; using the active load order")
+            ElseIf seleccion.FromSaved Then
+                log($"Selection:   npc_config.json PreflightSelection_{If(game = Config_App.Game_Enum.Skyrim, "SSE", "FO4")} " &
+                    $"-> {effectiveLoadList.Count} plugin(s) (of {gameOrder.Active.Count} active); Plugins.txt NOT modified")
             Else
-            Try
-                Dim presentFiles = FilesDictionary_class.
-                    EnumerateFilesWithSymlinkSupport(dataPath, "*.esp;*.esm;*.esl", False).
-                    Select(Function(p) Path.GetFileName(p)).
-                    ToList()
-                Dim presentSet As New HashSet(Of String)(presentFiles, StringComparer.OrdinalIgnoreCase)
-                Dim saved = NPC_Config.GetPreflightSelection(game).
-                    Where(Function(n) presentSet.Contains(n)).
-                    ToList()
-                If saved.Count > 0 Then
-                    Dim savedSet As New HashSet(Of String)(saved, StringComparer.OrdinalIgnoreCase)
-                    ' Mirror of Preflight_Form._allRows: actives in engine order, then inactives A-Z.
-                    Dim rows As New List(Of String)
-                    Dim rendered As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-                    For Each p In loadList
-                        If presentSet.Contains(p) AndAlso rendered.Add(p) Then rows.Add(p)
-                    Next
-                    For Each p In presentFiles.Where(Function(x) Not rendered.Contains(x)).
-                                               OrderBy(Function(x) x, StringComparer.OrdinalIgnoreCase)
-                        If rendered.Add(p) Then rows.Add(p)
-                    Next
-                    effectiveLoadList = rows.Where(Function(p) savedSet.Contains(p)).ToList()
-                    log($"Selection:   npc_config.json PreflightSelection_{If(game = Config_App.Game_Enum.Skyrim, "SSE", "FO4")} " &
-                        $"-> {effectiveLoadList.Count} plugin(s) (of {loadList.Count} active); Plugins.txt NOT modified")
-                Else
-                    log("Selection:   none stored in npc_config.json — using the active load order")
-                End If
-            Catch ex As Exception
-                ' Never degrade to a DIFFERENT corpus in silence: say so and keep the actives.
-                log($"WARNING: could not apply the stored plugin selection ({ex.GetType().Name}: {ex.Message}) — using the active load order")
-                effectiveLoadList = loadList
-            End Try
+                log("Selection:   none stored in npc_config.json — using the active load order")
             End If
+            For Each n In effectiveLoadList
+                Dim t = orden.NoteOf(n, ticked:=True)
+                If t <> "" AndAlso Not gameOrder.NotLoaded.ContainsKey(n) Then log($"  ⚠ {n}: {t}")
+            Next
             If effectiveLoadList Is Nothing OrElse effectiveLoadList.Count = 0 Then
                 log("FATAL: the effective plugin list is empty.")
                 Return ExitFatal
@@ -310,13 +288,7 @@ Friend Module BakeAllRunner
             log("Parsing plugins…")
             pm.LoadAllPlugins(dataPath, effectiveLoadList, pluginProgress)
             log($"  → {pm.Plugins.Count} plugin(s) parsed")
-            ' ReadActiveLoadOrder = implicit masters + EVERY entry of Fallout4.ccc/Skyrim.ccc + the actives
-            ' from Plugins.txt. The .ccc lists all Creation Club content that EXISTS, not what is installed,
-            ' so on a normal setup most of it has no file in Data\ and LoadAllPlugins skips it. That is
-            ' expected, not an error — report it as information so the count doesn't read as data loss.
-            ' Los excluidos por master faltante se reportan APARTE y se descuentan de la cuenta de arriba:
-            ' meterlos en el mismo saco los presentaría como "Creation Club no instalado", que es una causa
-            ' distinta y benigna. Un plugin que el usuario tiene activo y NO se cargó tiene que decirse con
+            ' Un plugin que el usuario tiene activo y NO se cargó tiene que decirse con
             ' su nombre y su razón.
             Dim excluded = pm.LastExcludedForMissingMasters
             If excluded IsNot Nothing AndAlso excluded.Count > 0 Then
@@ -325,10 +297,6 @@ Friend Module BakeAllRunner
                 For Each nm In excluded
                     log($"      - {nm}")
                 Next
-            End If
-            Dim missingFiles = effectiveLoadList.Count - pm.Plugins.Count - If(excluded Is Nothing, 0, excluded.Count)
-            If missingFiles > 0 Then
-                log($"  ({missingFiles} load-order entries have no file in Data\ — normally Creation Club content that isn't installed — skipped)")
             End If
 
             ' ---------------------------------------------------------------------------------
@@ -358,7 +326,7 @@ Friend Module BakeAllRunner
                     log($"  [ARC] {info.Value}/{info.Max} files indexed ({decile * 10}%)")
                 End Sub)
             ' loadedPlugins:=effectiveLoadList — ONE notion of "what is loaded", shared by records and
-            ' assets (same rule as the GUI, Preflight_Form ~:656). Without it the archives were keyed off
+            ' assets (same rule as the GUI's preflight). Without it the archives were keyed off
             ' Plugins.txt while the records came from the selection: a deselected mod kept its BA2/BSA
             ' mounted and could still shadow a vanilla asset during the bake.
             FilesDictionary_class.Fill_DictionaryAsync(dataPath, archiveProgress,

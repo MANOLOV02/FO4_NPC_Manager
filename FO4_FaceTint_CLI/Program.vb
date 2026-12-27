@@ -409,7 +409,7 @@ Module Program
         Dim pm As New PluginManager()
         Dim loadList = PluginManager.ReadActiveLoadOrder()
         For Each esp In work.Select(Function(w) w.Esp).Distinct(StringComparer.OrdinalIgnoreCase)
-            EnsureEspInLoadList(loadList, esp, dataPath)
+            EngineLoadOrder.EnsureInLoadList(loadList, esp, dataPath, AddressOf Console.WriteLine)
         Next
         ' Carga el whitelist de render del NPC Manager + IDLE/AACT (sistema de idles/gestos: GNAM=archivo de anim,
         ' ENAM=evento, ANAM=árbol Parent/Previous por Action) para auditar la cobertura estructural de los huérfanos PoseA.
@@ -4246,22 +4246,6 @@ persist:
         Return w
     End Function
 
-    ''' <summary>Asegura que el esp este en la load list (si NO esta en el load order activo): lee sus
-    ''' masters (TES4 MAST) y los agrega antes, luego agrega el esp. Se carga ULTIMO -> su override gana.</summary>
-    Private Sub EnsureEspInLoadList(loadList As List(Of String), espName As String, dataPath As String)
-        If loadList.Any(Function(p) String.Equals(p, espName, StringComparison.OrdinalIgnoreCase)) Then Return
-        Dim espFull = Path.Combine(dataPath, espName)
-        If Not File.Exists(espFull) Then
-            Console.Error.WriteLine($"[warn] esp '{espName}' does not exist in {dataPath}; skipping.") : Return
-        End If
-        Dim probe As New PluginReader() : probe.Load(espFull)
-        For Each m In probe.Masters
-            If Not loadList.Any(Function(p) String.Equals(p, m, StringComparison.OrdinalIgnoreCase)) Then loadList.Add(m)
-        Next
-        loadList.Add(espName)
-        Console.WriteLine($"[load] +esp NON-active '{espName}' (masters: {String.Join(", ", probe.Masters)})")
-    End Sub
-
     ''' <summary>Itera AllRecords (key = FormID global), filtra NPC_ por EditorID (case-insensitive) y
     ''' confirma que el RECORD GANADOR provenga del esp dado (rec.SourcePluginName) -- cubre tanto "el esp
     ''' ORIGINA el record" como "el esp lo OVERRIDEA" (cargado ultimo -> gana). 0 si no hay match (con
@@ -4513,12 +4497,12 @@ persist:
     ''' cada CLFM referenciado por las opciones del slot Dirt (slot 20) de la raza. Marca como [VANILLA] los
     ''' que vienen de Fallout4.esm o DLC oficial; [MOD] cualquier otro. Para garantizar la comparacion
     ''' vanilla-vs-vanilla: si algun record relevante esta overrideado por un mod, NO bakear.</summary>
-    Private ReadOnly VanillaPlugins As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase) From {
-        "Fallout4.esm", "DLCRobot.esm", "DLCworkshop01.esm", "DLCworkshop02.esm", "DLCworkshop03.esm",
-        "DLCCoast.esm", "DLCNukaWorld.esm", "DLCUltraHighResolution.esm"}
+    Private Function EsVanilla(plugin As String) As Boolean
+        Return EngineLoadOrder.CurrentRules().BaseAndOfficials().Contains(plugin, StringComparer.OrdinalIgnoreCase)
+    End Function
 
     Private Function VanillaTag(plugin As String) As String
-        Return If(VanillaPlugins.Contains(plugin), "[VANILLA]", "[MOD!!]")
+        Return If(EsVanilla(plugin), "[VANILLA]", "[MOD!!]")
     End Function
 
     Private Sub ProvenanceNpc(pm As PluginManager, espName As String, edid As String)
@@ -4536,7 +4520,7 @@ persist:
         Dim isFemale = npcData.Record.ConfigurationFlagsFemale
         Dim groups = TryCast(race, Canon.RaceFO4).TintesDelRecord(isFemale)
         Dim seenClfm As New HashSet(Of UInteger)()
-        Dim allVanilla As Boolean = VanillaPlugins.Contains(npcSrc) AndAlso VanillaPlugins.Contains(raceSrc)
+        Dim allVanilla As Boolean = EsVanilla(npcSrc) AndAlso EsVanilla(raceSrc)
         If groups IsNot Nothing Then
             For Each grp In groups
                 If grp.Options Is Nothing Then Continue For
@@ -4547,7 +4531,7 @@ persist:
                         If tc.ColorFormID = 0UI OrElse Not seenClfm.Add(tc.ColorFormID) Then Continue For
                         Dim crec = pm.GetRecord(tc.ColorFormID)
                         Dim csrc = If(crec IsNot Nothing, crec.SourcePluginName, "(none)")
-                        If Not VanillaPlugins.Contains(csrc) Then allVanilla = False
+                        If Not EsVanilla(csrc) Then allVanilla = False
                         Console.WriteLine($"  CLFM(Dirt) 0x{tc.ColorFormID:X8}  src={csrc} {VanillaTag(csrc)}")
                     Next
                 Next

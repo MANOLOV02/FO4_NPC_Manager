@@ -649,7 +649,7 @@ Module Program
             Console.WriteLine("[load] parsing plugins…")
             Dim pm As New PluginManager()
             Dim loadList = PluginManager.ReadActiveLoadOrder()
-            EnsureEspInLoadList(loadList, espName, dataPath)
+            EngineLoadOrder.EnsureInLoadList(loadList, espName, dataPath, AddressOf Console.WriteLine)
             pm.LoadAllPlugins(dataPath, loadList, Nothing, Nothing)
             ' Un plugin activo que NO se cargó por master faltante se nombra: en el CLI el log de la lib no
             ' se ve, y un bake silenciosamente incompleto es peor que uno que falla.
@@ -726,23 +726,6 @@ Module Program
             Console.Error.WriteLine("FATAL: " & ex.ToString())
             Environment.ExitCode = 1
         End Try
-    End Sub
-
-    ''' <summary>Asegura que el esp este en la load list (si NO esta en el load order activo): lee sus
-    ''' masters (TES4 MAST) y los agrega antes, luego agrega el esp. Se carga ULTIMO -> su override gana.
-    ''' (Copia del helper de FO4_FaceTint_CLI.)</summary>
-    Private Sub EnsureEspInLoadList(loadList As List(Of String), espName As String, dataPath As String)
-        If loadList.Any(Function(p) String.Equals(p, espName, StringComparison.OrdinalIgnoreCase)) Then Return
-        Dim espFull = Path.Combine(dataPath, espName)
-        If Not File.Exists(espFull) Then
-            Console.Error.WriteLine($"[warn] esp '{espName}' does not exist in {dataPath}; skipped.") : Return
-        End If
-        Dim probe As New PluginReader() : probe.Load(espFull)
-        For Each m In probe.Masters
-            If Not loadList.Any(Function(p) String.Equals(p, m, StringComparison.OrdinalIgnoreCase)) Then loadList.Add(m)
-        Next
-        loadList.Add(espName)
-        Console.WriteLine($"[load] +INACTIVE esp '{espName}' (masters: {String.Join(", ", probe.Masters)})")
     End Sub
 
     ''' <summary>Itera AllRecords (key = FormID global), filtra NPC_ por EditorID (case-insensitive) o
