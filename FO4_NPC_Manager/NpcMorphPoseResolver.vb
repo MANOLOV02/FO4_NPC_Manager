@@ -524,8 +524,6 @@ Friend NotInheritable Class NpcMorphPoseResolver
                 If preset.SseBodyOverlays IsNot Nothing AndAlso preset.SseBodyOverlays.Count > 0 Then overlays = preset.SseBodyOverlays
             End If
         End If
-        ' ¿Este preview dibuja el pool magic? Sin host, NO (default seguro = el retrato en reposo).
-
         ' No overlay decals → clear every shape's overlay layers and bail (skin overrides live on the material now).
         If overlays Is Nothing Then
             For Each sh In renderData.Shapes
@@ -537,6 +535,9 @@ Friend NotInheritable Class NpcMorphPoseResolver
         ' skee64 installs a body/hands/feet overlay on the FIRST SkinTint (shader type 5) geometry of the ARMA's
         ' model in scene traversal order (GetFirstShaderType, NifUtils.cpp:900-927), not on every one.
         Dim primeraPiel = PrimeraPielPorCandidato(renderData)
+        ' The face layers' slots 1..8: the NPC's headTexture (its own FTST or the preset's; not the race's default), when it has one (OverlayInterface.cpp:558-560).
+        Dim headTexture = If(state IsNot Nothing AndAlso state.ExplicitHeadTextureFormID <> 0UI, _ctx.HeadParts.Txst(state.ExplicitHeadTextureFormID), Nothing)
+        Dim ranurasDelHeadTexture = If(headTexture Is Nothing, Nothing, AlternateTextureLaw.TextureSetPaths(headTexture))
 
         For Each shape In renderData.Shapes
             If shape Is Nothing Then Continue For
@@ -590,7 +591,7 @@ Friend NotInheritable Class NpcMorphPoseResolver
                                   (cand.ArmaOwnSlotMask And nodeBits) = nodeBits
                     End If
                     If Not applies Then Continue For
-                    Dim layer = BuildSseOverlayLayer(shape, ov)
+                    Dim layer = BuildSseOverlayLayer(shape, ov, If(isFace, ranurasDelHeadTexture, Nothing))
                     If layer IsNot Nothing Then layers.Add(layer)
                 Next
             End If
@@ -661,7 +662,7 @@ Friend NotInheritable Class NpcMorphPoseResolver
     ''' skee64 would not install it: its index is beyond the node count the installed ini creates for its pool
     ''' ([Overlays/{zone}] iNumOverlays / iSpellOverlays, main.cpp:774-781 - the node simply does not exist), or its
     ''' template is not installed.</summary>
-    Private Shared Function BuildSseOverlayLayer(skinShape As IRenderableShape, ov As FO4_Base_Library.RaceMenuJslot.JslotOverlayNode) As OverlayMaterialLayer
+    Private Shared Function BuildSseOverlayLayer(skinShape As IRenderableShape, ov As FO4_Base_Library.RaceMenuJslot.JslotOverlayNode, headTextureSlots As String()) As OverlayMaterialLayer
         Dim zone = SseCatalogs.ZoneOfNode(ov.NodeName)
         If Not zone.HasValue Then Return Nothing
         Dim idx = SseCatalogs.IndexOfNode(ov.NodeName)
@@ -670,7 +671,7 @@ Friend NotInheritable Class NpcMorphPoseResolver
             Return Nothing
         End If
         Try
-            Return FO4_Base_Library.SseOverlayMaterialFactory.Build(skinShape, ov, SseCatalogs.OverlayInstall())
+            Return FO4_Base_Library.SseOverlayMaterialFactory.Build(skinShape, ov, SseCatalogs.OverlayInstall(), headTextureSlots)
         Catch ex As Exception
             Logger.LogLazy(Function() $"[OVERLAY-SSE] failed to build overlay '{ov.NodeName}' ({ov.DiffusePath}): {ex.Message}")
             Return Nothing

@@ -903,16 +903,15 @@ Public Module PresetCompatibilityReport
                 End If
             Next
             If okOv > 0 Then r.Resolved.Add($"{okOv} RaceMenu overlay(s) resolve (node + textures installed)")
-            ' El pool MAGIC merece su propia línea: no es "un overlay más". Se entrega por otra vía (el
-            ' apply-script, nunca el bake) y su opacidad la ANIMA el motor, así que ni el preview ni el bake pueden
-            ' mostrar "cómo se va a ver" — y eso es justo lo que el usuario viene a preguntarle a este reporte.
+            ' El pool MAGIC merece su propia línea: el de CARA se entrega por otra vía (el apply-script, nunca el bake). Se ve con
+            ' su opacidad guardada, fija, como un overlay normal: el controller de alpha de su plantilla no corre en la capa
+            ' (SseOverlayCompositor.IsSpellOverlayNodeName).
             If okMagic > 0 Then
                 ' "nunca se hornean" NO es una propiedad del pool magic fuera de la CARA: ningún overlay de
                 ' cuerpo/manos/pies se hornea (el fold es sólo de la cara), así que decirlo así presentaba como
-                ' diferencia algo que comparte con el pool normal. Lo que sí es propio del magic en TODAS las zonas
-                ' es la alpha animada por el motor; lo del bake se aclara sólo para la cara.
-                r.Resolved.Add($"{okMagic} of them are MAGIC ([SOvl]) overlays: the engine animates their alpha " &
-                               "so they fade in and out instead of sitting still. A magic FACE overlay is also " &
+                ' diferencia algo que comparte con el pool normal: lo del bake se aclara sólo para la cara.
+                r.Resolved.Add($"{okMagic} of them are MAGIC ([SOvl]) overlays: the game shows them at their saved " &
+                               "opacity, fixed, like the normal ones. A magic FACE overlay is " &
                                "never baked into the head texture — the helper script delivers it instead")
             End If
         End If
