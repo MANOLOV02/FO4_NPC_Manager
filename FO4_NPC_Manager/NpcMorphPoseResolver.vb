@@ -538,6 +538,10 @@ Friend NotInheritable Class NpcMorphPoseResolver
         ' The face layers' slots 1..8: the NPC's headTexture (its own FTST or the preset's; not the race's default), when it has one (OverlayInterface.cpp:558-560).
         Dim headTexture = If(state IsNot Nothing AndAlso state.ExplicitHeadTextureFormID <> 0UI, _ctx.HeadParts.Txst(state.ExplicitHeadTextureFormID), Nothing)
         Dim ranurasDelHeadTexture = If(headTexture Is Nothing, Nothing, AlternateTextureLaw.TextureSetPaths(headTexture))
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode bones [face-layer-textures], subject mutant: the app gives the layer no headTexture.
+        If NpcGateMutant.Activo("face-layer-no-head-texture") Then ranurasDelHeadTexture = Nothing
+#End If
 
         For Each shape In renderData.Shapes
             If shape Is Nothing Then Continue For
