@@ -4,7 +4,7 @@ Imports NiflySharp.Blocks
 ' ==========================================================================
 ' BodySlide TRI (PIRT) resolution and loading.
 '
-' This helper handles ONLY PIRT-format .tri files (BodySlide / Outfit Studio output).
+' This helper handles ONLY the .tri files of body morphs: PIRT (BodySlide / Outfit Studio output) and the unpacked one the plugins also take.
 ' It NEVER touches FRTRI003 (vanilla Bethesda face .tri) — face morphs go through
 ' NpcMorphResolver. The two formats and pipelines are intentionally separate.
 '
@@ -48,25 +48,19 @@ Public Class BodySlideTriResolver
         Return If(declarado.Carga, MeshPathHelpers.NormalizeMeshKey(declarado.Ruta), Nothing)
     End Function
 
-    ''' <summary>Load a PIRT .tri from FilesDictionary. Returns Nothing if path is empty,
-    ''' file is missing, or bytes are not in PIRT format. FRTRI003 files are explicitly
-    ''' rejected — this helper only loads BodySlide morphs.</summary>
+    ''' <summary>Load the .tri of a BODYTRI from FilesDictionary, as the plugin of the game reads it (TriFileParser.ParseBodyTriFromBytes). Nothing if path is empty,
+    ''' file is missing, or it is not one of the two formats of body morphs: a FRTRI003 belongs to NpcMorphResolver's face pipeline.</summary>
     Public Shared Function LoadPirt(normalizedPath As String) As TriFile
         If String.IsNullOrEmpty(normalizedPath) Then Return Nothing
 
         Return _pirtCache.GetOrLoad(normalizedPath,
             Function() As TriFile
-                ' Routed through MeshPathHelpers.TryLoadMeshBytes (minBytes:=4 preserves the PIRT-magic guard)
+                ' Routed through MeshPathHelpers.TryLoadMeshBytes (minBytes:=4: the header)
                 ' so the TryGetValue + GetBytes + size-check lives in one place (DUP-004).
                 Dim bytes = MeshPathHelpers.TryLoadMeshBytes(normalizedPath, minBytes:=4)
                 If bytes Is Nothing Then Return Nothing
 
-                ' Only accept PIRT. FRTRI003 belongs to NpcMorphResolver's face pipeline.
-                If Not (bytes(0) = &H50 AndAlso bytes(1) = &H49 AndAlso bytes(2) = &H52 AndAlso bytes(3) = &H54) Then
-                    Return Nothing
-                End If
-
-                Return TriFileParser.ParseTriFromBytes(bytes)
+                Return TriFileParser.ParseBodyTriFromBytes(bytes, Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
             End Function)
     End Function
 

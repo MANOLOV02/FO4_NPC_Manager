@@ -116,8 +116,12 @@ Public Module NpcSessionCatalogs
             End Try
         End If
 
-        ' QUST se carga SÓLO para alimentar el catálogo de arriba (el VMAD de las quests que llevan
-        ' GenericRaceController) y nada más en la app resuelve una quest. Son records pesados, así que se
+        ' Las razas que se pueden montar (la oferta de los pareados de montar): lo que la ley lee de los alias se guarda acá, el resto se calcula al armar la
+        ' primera lista de animaciones que lo pide.
+        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then FO4_Base_Library.SseMountLaw.LeerLosQuests(pm)
+
+        ' QUST se carga SÓLO para alimentar el catálogo y la ley de arriba (el VMAD de las quests que llevan
+        ' GenericRaceController, los alias) y nada más en la app resuelve una quest. Son records pesados, así que se
         ' sueltan apenas se consumen en vez de dejar miles residentes por una lectura única. FO4 ni siquiera
         ' construye el catálogo, así que ahí también los libera. Una feature futura que necesite QUST en
         ' runtime (stages, aliases, propiedades de script) tiene que BORRAR esta llamada, no agregar un

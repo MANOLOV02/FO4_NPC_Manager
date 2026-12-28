@@ -426,13 +426,16 @@ Friend NotInheritable Class NpcTemplateMaterializer
     ''' SSE 3512 herederos, 731 con mas de una fuente (hasta 31); FO4 1913, 1072 (hasta 30). Ninguna cadena pregunta
     ''' mas de una lista; ninguna rama sin fuente.</para></summary>
     ''' <param name="hojasDe">Lista -> sus hojas NPC_ en el orden del archivo (the law at the names row's level, `LeveledListLaw.HojasPosiblesPorLista`, rv-92).</param>
+    ''' <param name="vaciaEnElArchivo">La lista no nombra a nadie en su record, a ningun nivel: lo que la rama daria lo pone quien la llene en la partida, asi que
+    ''' la rama no da fuente y se cuenta en <c>RamasDeListaVacia</c>. Nothing = no se distingue.</param>
     Friend Shared Function FuentesPosibles(npc As NPC_Data,
                                            category As NPC_TemplateCategory,
                                            getParsedNpc As Func(Of UInteger, NPC_Data),
                                            hojasDe As Func(Of UInteger, List(Of UInteger)),
-                                           firmaDe As Func(Of UInteger, String)) As ResultadoDeFuentes
+                                           firmaDe As Func(Of UInteger, String),
+                                           Optional vaciaEnElArchivo As Func(Of UInteger, Boolean) = Nothing) As ResultadoDeFuentes
         Dim fuentes As New List(Of NPC_Data)
-        Dim ramasSinFuente = 0, corridas = 0
+        Dim ramasSinFuente = 0, corridas = 0, ramasDeListaVacia = 0
         If npc Is Nothing OrElse npc.Record Is Nothing OrElse hojasDe Is Nothing Then Return New ResultadoDeFuentes(fuentes, 0, 0)
         If Not NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, category) Then Return New ResultadoDeFuentes(fuentes, 0, 0)
         Dim vistas As New HashSet(Of UInteger)
@@ -440,12 +443,15 @@ Friend NotInheritable Class NpcTemplateMaterializer
         pendientes.Push(New Dictionary(Of UInteger, UInteger))
         While pendientes.Count > 0
             Dim asig = pendientes.Pop()
-            Dim libre As UInteger = 0UI
+            Dim libre As UInteger = 0UI, pideUnaVacia = False
             Dim hojaAsignada = Function(lista As UInteger) As UInteger
                                    Dim h As UInteger = 0UI
                                    If asig.TryGetValue(lista, h) Then Return h
                                    Dim hs = hojasDe(lista)
-                                   If hs Is Nothing OrElse hs.Count = 0 Then Return 0UI
+                                   If hs Is Nothing OrElse hs.Count = 0 Then
+                                       If vaciaEnElArchivo IsNot Nothing AndAlso vaciaEnElArchivo(lista) Then pideUnaVacia = True
+                                       Return 0UI
+                                   End If
                                    If libre = 0UI Then libre = lista
                                    Return hs(0)
                                End Function
@@ -461,13 +467,17 @@ Friend NotInheritable Class NpcTemplateMaterializer
                 Next
                 Continue While
             End If
+            If pideUnaVacia Then
+                ramasDeListaVacia += 1
+                Continue While
+            End If
             If r.Source Is Nothing OrElse r.Source.Record Is Nothing Then
                 ramasSinFuente += 1
                 Continue While
             End If
             If vistas.Add(r.Source.FormID) Then fuentes.Add(r.Source)
         End While
-        Return New ResultadoDeFuentes(fuentes, ramasSinFuente, corridas)
+        Return New ResultadoDeFuentes(fuentes, ramasSinFuente, corridas, ramasDeListaVacia)
     End Function
 
     ''' <summary>El FULL que una fuente de Base Data le deja al heredero: el suyo, o vacio si no lo trae
@@ -483,7 +493,9 @@ Friend NotInheritable Class NpcTemplateMaterializer
         Public ReadOnly Property Fuentes As IReadOnlyList(Of NPC_Data)
         Public ReadOnly Property RamasSinFuente As Integer
         Public ReadOnly Property Corridas As Integer
-        Public Sub New(fuentes As List(Of NPC_Data), ramasSinFuente As Integer, corridas As Integer)
+        Public ReadOnly Property RamasDeListaVacia As Integer
+        Public Sub New(fuentes As List(Of NPC_Data), ramasSinFuente As Integer, corridas As Integer, Optional ramasDeListaVacia As Integer = 0)
+            Me.RamasDeListaVacia = ramasDeListaVacia
             Me.Fuentes = fuentes
             Me.RamasSinFuente = ramasSinFuente
             Me.Corridas = corridas

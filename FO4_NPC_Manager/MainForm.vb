@@ -1951,7 +1951,7 @@ Public Class MainForm
         End If
         Try
             _animSession = HkxPoseImportSession.Create(_animSkeletonBytes, clipBytes, _renderHost.LastSkeletonInstance, clip.AnimationFile, _animCacheKey,
-                                                       clip.Generador, additiveHint:=clip.IsAdditive)
+                                                       clip.Generador)
             _animPlayer = New HkxAnimationPlayer(_animSession) With {.PoseName = "Animation"}
             Logger.LogLazy(Function() $"[ANIM-BAR] session OK frames={_animSession.FrameCount} tracks={_animSession.TrackCount} frameDur={_animSession.FrameDuration:0.####} skelSrc={_animSession.SkeletonSource}")
         Catch ex As Exception
@@ -3308,8 +3308,12 @@ Public Class MainForm
                                   preguntoLista = True
                                   Return hojasDe(lista)
                               End Function
-        Dim fuentes = NpcTemplateMaterializer.FuentesPosibles(npc, NPC_TemplateCategory.BaseData, leer, hojasDeLaCadena, firma).Fuentes
-        Dim nombres = fuentes.Select(AddressOf NpcTemplateMaterializer.FullQueDejaLaFuente).Distinct(StringComparer.Ordinal).ToList()
+        ' a list whose record names nobody (a script fills it in the game) gives no name: «(no name)» (decision of the user, 27-dec-2026), not the
+        ' default object the spawn would put
+        Dim posibles = NpcTemplateMaterializer.FuentesPosibles(npc, NPC_TemplateCategory.BaseData, leer, hojasDeLaCadena, firma,
+                                                               Function(lista) NpcTemplateHelpers.EntradasDelRegistro(lista, _pluginManager).Count = 0)
+        Dim nombres = posibles.Fuentes.Select(AddressOf NpcTemplateMaterializer.FullQueDejaLaFuente).Concat(If(posibles.RamasDeListaVacia > 0, {""}, Array.Empty(Of String)())).
+                               Distinct(StringComparer.Ordinal).ToList()
         If preguntoLista Then _npcsConListaEnBaseData.Add(npc.FormID)
         If preguntoLista AndAlso nombres.Count >= 1 Then _nombresPosibles(npc.FormID) = nombres
     End Sub
