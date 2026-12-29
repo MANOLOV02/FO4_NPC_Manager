@@ -205,11 +205,12 @@ Public NotInheritable Class SceneNifExporter
 
     ''' <summary>THE filter of what Export Model writes and MeasureBakedBounds measures (one, so the box offered describes what is written): a mesh
     ''' the view draws (RenderableMesh.SeDibuja, the draw gate of every pass: «Export Model = what the view shows», D-S5-21; rev-201: a shape the
-    ''' view hides - its hidden-shapes law with the box off, RenderHide, what the game never draws - is not written, and is no failure), and,
-    ''' with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option).</summary>
+    ''' view hides - its hidden-shapes law with the box off, RenderHide, what the game never draws - is not written, and is no failure) and has no problem of
+    ''' its own with (RenderableMesh.HuecoDeLaVista, a failure with its name: S9, user decision D3, also in a wireframe or a debug view, which draw a piece the
+    ''' game's own frame cannot), and, with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option).</summary>
     Private Shared Function SeExporta(mesh As PreviewModel.RenderableMesh, incluirHelpers As Boolean) As Boolean
         If mesh Is Nothing OrElse mesh.MeshData Is Nothing OrElse mesh.MeshData.Shape Is Nothing Then Return False
-        If Not mesh.SeDibuja Then Return False
+        If Not mesh.SeDibuja OrElse mesh.HuecoDeLaVista() IsNot Nothing Then Return False
         Return incluirHelpers OrElse Not HelperShapeGate.IsHelperOrMarker(mesh.MeshData.Shape)
     End Function
 
