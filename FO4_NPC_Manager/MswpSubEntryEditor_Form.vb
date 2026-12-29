@@ -53,7 +53,8 @@ Public Class MswpSubEntryEditor_Form
         AddHandler TextBoxReplacement.TextChanged, Sub() UpdateRemapGradientUi()     ' palette source changed
         AddHandler ComboOriginal.TextChanged, Sub() UpdateRemapGradientUi()
         AddHandler PicRemapGradient.Paint, AddressOf OnRemapGradientPaint
-        AddHandler Me.FormClosed, Sub() _gradientBmp?.Dispose()
+        ' Al final y no en FormClosed: la ventana todavia se puede pintar entre el cierre y su fin.
+        AddHandler Me.Disposed, Sub() _gradientBmp?.Dispose()
         AddHandler ButtonBrowseReplacement.Click, AddressOf OnBrowseReplacement
         AddHandler ButtonOk.Click, AddressOf OnOk
         UpdateRemapGradientUi()

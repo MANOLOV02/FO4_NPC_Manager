@@ -4,16 +4,12 @@ Imports OpenTK.Mathematics
 
 ''' <summary>
 ''' Export the currently-rendered NPC scene (the live <see cref="PreviewModel.RenderableMesh"/> list) to a NIF
-''' on disk. This is pure build/bake/serialize domain logic extracted VERBATIM from MainForm's
-''' <c>ButtonSaveSceneNif_Click</c> handler — the handler keeps only the SaveFileDialog, the
+''' on disk. This is the build/bake/serialize domain logic of MainForm's
+''' <c>ButtonSaveSceneNif_Click</c> — the handler keeps only the SaveFileDialog, the
 ''' default-name plumbing and the result MessageBoxes; everything that constructs the destination
 ''' NIF, bakes world-pose vertices via the per-vertex skin matrices, computes the normal/tangent/
 ''' bitangent transforms, runs the hair-zap vertex compaction (oldToNew remap) and serializes the
 ''' shapes lives here.
-'''
-''' Faithful code-motion only: the statements below are the originals, with member access rebound
-''' from <c>_previewControl.Model.meshes</c> to the injected <paramref name="meshes"/> parameter.
-''' No math, ordering, type or zap/skin/serialize logic was changed.
 ''' </summary>
 Public NotInheritable Class SceneNifExporter
 
@@ -709,7 +705,7 @@ Public NotInheritable Class SceneNifExporter
                 ' leaves PerVertexMatrixValid=False with PerVertexSkinMatrix STALE (SkinningHelper.vb
                 ' ~889-908, 1099-1106). This Save dialog runs OFF the render loop with NO GL context, so
                 ' nothing has recomputed it. GetWorldVertices is the SAME canonical CPU-only path the
-                ' renderer's own world-cache readers use (Render.vb:1124/2562/3246, OcclusionRaytracer):
+                ' renderer's own world-cache readers use (Render.vb:1124/2562/3246, LayerMesh.De):
                 ' it calls ComputeWorldSpaceCache → EnsurePerVertexSkinMatrix, which lazily re-blends
                 ' PerVertexSkinMatrix from BoneMatsPose (pure Matrix4d math, GL-free) and sets
                 ' PerVertexMatrixValid=True. Pass the LIVE field ByRef so the in-place element rewrite +
@@ -718,7 +714,7 @@ Public NotInheritable Class SceneNifExporter
                 ' world cache + flips WorldCacheValid/PerVertexMatrixValid True; no dirty flag the
                 ' renderer needs is cleared). When already valid this is a cheap no-op.
                 ' Guard on Vertices IsNot Nothing exactly as the renderer's readers do
-                ' (OcclusionRaytracer.vb:88) — a degenerate geom falls through to the existing
+                ' — a degenerate geom falls through to the existing
                 ' missing-data check below, which fails the shape gracefully.
                 If mesh.MeshData.Meshgeometry.Vertices IsNot Nothing Then
                     SkinningHelper.GetWorldVertices(mesh.MeshData.Meshgeometry)
