@@ -2248,6 +2248,7 @@ Friend NotInheritable Class NpcMeshCollector
             ' 0x14035DC20 -> 0x14035E960).
             Dim attach = If(candidate.ChunkOmodFormID <> 0UI OrElse candidate.Kind = MainForm.MeshCandidateKind.Attachment, GameAttachKind.ConnectPoint,
                             If(candidate.Kind = MainForm.MeshCandidateKind.HeadPart, GameAttachKind.HeadPart, GameAttachKind.BipedWorn))
+            nif.HungByConnectPoint = (attach = GameAttachKind.ConnectPoint)      ' the same fact, for the law that reads only the NIF (its own behavior graph)
             ' Ola SSE S6 3.5b (adenda del paso V, V10): a worn piece of Skyrim SE carries the byte [args+9] the biped loads its model with
             ' (0x140218E50; GameAttachLaw.SseWornDynamicLoad: the ARMA model's byte +0x23, 0 for every ARMA, OR the ARMO is the default object
             ' "Verlet Cape"); Nothing outside a worn piece (IRenderableShape.EngineDynamicLoad). S6 audit r1 au-06: decided by the game of the NIF
