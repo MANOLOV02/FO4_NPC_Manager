@@ -1611,6 +1611,13 @@ Public Class MainForm
         StopAnimPlayback()
         SetPlayingAnimation(False)
         _animSession = Nothing
+        ' the player goes with its session: RebuildAndApplyMergedPose puts the pose of a player that is there back over the bones (user decision of 29-dec-2026)
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode bones --pose-vieja [stale-pose]'s directed mutant: the player kept
+        If Not NpcGateMutant.Activo("clip-player-kept") Then _animPlayer = Nothing
+#Else
+        _animPlayer = Nothing
+#End If
         EnsureAnimModelForCurrentNpc(vestido)        ' repuebla el combo si cambió la raza (cache por raza)
         _animSuppress = True
         If ComboAnim.Items.Count > 0 Then ComboAnim.SelectedIndex = 0
