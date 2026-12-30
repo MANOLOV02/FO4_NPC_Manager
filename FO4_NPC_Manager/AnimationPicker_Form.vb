@@ -56,13 +56,13 @@ Public Class AnimationPicker_Form
     ''' quedaban a merced del finalizador, uno por cada apertura del selector.</para>
     ''' <para>⛔ Y TAMPOCO UN SEGUNDO <c>Dispose</c>: el Designer ya sobrescribe
     ''' <c>Dispose(disposing As Boolean)</c> y dos <c>Overrides</c> con la misma firma dan
-    ''' <c>BC30269</c> (comprobado compilando). Un handler de cierre es el idioma del repo — lo mismo
-    ''' hace <c>MainForm</c> con <c>_multiSelectBrush</c> / <c>_dirtyNodeFont</c> / <c>_deleteNodeFont</c>.</para>
-    ''' <para>En <c>FormClosed</c> y NO en <c>FormClosing</c>: este último es CANCELABLE, y un cierre
-    ''' cancelado dejaría el formulario vivo con los pinceles muertos y <c>TreeClips_DrawNode</c> tirando
-    ''' <c>ArgumentException</c> en el primer repintado. Además el formulario se abre siempre con
-    ''' <c>Using</c> + <c>ShowDialog</c> y nunca se re-muestra.</para></summary>
-    Private Sub AnimationPicker_Form_FormClosed(sender As Object, e As FormClosedEventArgs) Handles Me.FormClosed
+    ''' <c>BC30269</c> (comprobado compilando).</para>
+    ''' <para>En <c>Disposed</c> y NO en <c>FormClosed</c>: el árbol sigue existiendo entre el cierre y el fin de la
+    ''' ventana, y Windows lo repinta ahí, al devolver el foco a la principal (28-dic-2026: doble clic en una
+    ''' animación, <c>FillRectangle</c> con un pincel liberado, y la aplicación se cerraba). Con <c>Disposed</c> ya no
+    ''' hay ventana que pintar; el formulario se abre siempre con <c>Using</c>. Prueba: EstadoAbGate
+    ''' <c>--animation-picker</c>.</para></summary>
+    Private Sub AnimationPicker_Form_Disposed(sender As Object, e As EventArgs) Handles Me.Disposed
         _brNombre.Dispose() : _brRuta.Dispose() : _brVariante.Dispose() : _brInsignia.Dispose()
         _brConteo.Dispose() : _brSel.Dispose() : _brFondo.Dispose()
         _fuenteNegrita?.Dispose()

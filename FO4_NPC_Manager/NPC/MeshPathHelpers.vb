@@ -85,90 +85,16 @@ Public Module MeshPathHelpers
         End Try
     End Function
 
-    ''' <summary>Read the "BODYTRI" NiStringExtraData path from a shape's NIF. Returns the raw stored
-    ''' path ("" if absent — caller normalizes). <paramref name="includeShapeLevel"/>=True scans the
-    ''' shape's own extra data first then the loaded model's root (NpcMorphResolver's fallback); =False reads the
-    ''' LOADED MODEL'S ROOT ONLY, mirroring LooksMenu's BodyMorphProcessor::Process (BodyMorphInterface.cpp:1350-1356,
-    ''' *root then GetExtraData) which BodySlideTriResolver replicates - the root is Nifcontent_Class_Manolo.ExtraDataDeRaizCargada's
-    ''' (S6 audit r3 au-25). Centralizes the scan loop that used to live duplicated in
-    ''' both resolvers; the includeShapeLevel flag preserves their (intentionally different) scopes.</summary>
-    Public Function ReadBodyTriPath(shape As IRenderableShape, includeShapeLevel As Boolean) As String
-        If shape Is Nothing OrElse shape.NifContent Is Nothing OrElse shape.NifContent.Blocks Is Nothing Then Return ""
-
-        ' (a) Shape-level extra data — only when the caller opts in. S6 audit r2 au-15 (user decision of 5-dec-2026, "leer como RaceMenu";
-        ' chapter closed, touched with the user's approval for this only): skee reads BODYTRI from the LOADED 3D (BodyMorphInterface.cpp:694-698);
-        ' a shape Skyrim SE's loader converted carries no extra data (V10 c) - the one owner, Nifcontent_Class_Manolo.ExtraDataAfterLoad.
-        ' S6 audit r3 au-25: each object's BODYTRI is the engine's GetExtraData (the first of its list, names folding case) then the cast
-        ' (F4EE BodyMorphProcessor::Process, BodyMorphInterface.cpp:1356-1360: GetExtraData, DYNAMIC_CAST to NiStringExtraData) - the one
-        ' owner, Nifcontent_Class_Manolo.ExtraDataDeNombre (it also asks ExtraDataAfterLoad).
-        Dim nif = shape.NifContent
-        If includeShapeLevel Then
-            Dim sd = TryCast(nif.ExtraDataDeNombre(TryCast(shape.NifShape, NiflySharp.Blocks.NiObjectNET), "BODYTRI"), NiflySharp.Blocks.NiStringExtraData)
-            If sd IsNot Nothing Then Return If(sd.StringData?.String, "")
-        End If
-
-        ' (b) The loaded model's root - F4EE's *root (BodyMorphProcessor::Process, BodyMorphInterface.cpp:1350-1356). S6 audit r3 au-25
-        ' (coordinator 6-dec-2026, under the user's "leer como RaceMenu/LooksMenu"): the one owner, Nifcontent_Class_Manolo.ExtraDataDeRaizCargada
-        ' (the file's root the model loader keeps, GameAttachLaw.LoaderKeptRoot; a new node the loader builds carries no extra data) - not
-        ' the first NiNode of the block list.
-        Dim raizTri = TryCast(nif.ExtraDataDeRaizCargada("BODYTRI"), NiflySharp.Blocks.NiStringExtraData)
-        Return If(raizTri?.StringData?.String, "")
-    End Function
-
-    ''' <summary>Walk the LOADED SCENE in skee's order for the first object carrying a <c>NiStringExtraData</c> named "BODYTRI" and
-    ''' return its stored path ("" if none). This is the SSE (RaceMenu / skee64) resolution: skee64's
-    ''' <c>MorphCache::ApplyMorphs</c> (SKSE64Plugins skee64/BodyMorphInterface.cpp:690) does
-    ''' <c>VisitObjects(rootNode, …)</c> — it walks the WHOLE subtree in pre-order and takes the FIRST object carrying a
-    ''' BODYTRI extra-data, NOT just the root. This is required because BodySlide/OutfitStudio attaches
-    ''' BODYTRI to a NiShape (not the root) for Skyrim/SSE builds, while it uses the root only for
-    ''' FO4/FO4VR/FO76 (BodySlideApp.cpp: AddTriData toRoot=true for FO4, per-shape for SSE). The walk is
-    ''' Nifcontent_Class_Manolo.ObjetosEnOrdenDeEscenaCargada (S6 audit r3 au-24), not the file's block order. FO4 (F4EE
-    ''' BodyMorphProcessor::Process, root->GetExtraData) stays root-only via
-    ''' <see cref="ReadBodyTriPath"/>; this method is the SSE-faithful counterpart.
-    '''
-    ''' <paramref name="foundOwner"/> receives a short description of where the BODYTRI was found
-    ''' (block index + owning shape name if it sits on a shape, "&lt;root&gt;" if on the root node) for
-    ''' diagnostics; "" when none was found.
-    ''' <paramref name="triCarga"/>: does the TRI of a stored path load (the caller's cache, BodySlideTriResolver.LoadPirt) - skee keeps
-    ''' walking past a BODYTRI whose TRI its cache does not hold after CacheFile (BodyMorphInterface.cpp:700-706, :791); Nothing = the first
-    ''' BODYTRI string of the walk.</summary>
-    Public Function ScanBodyTriAnywhere(shape As IRenderableShape, ByRef foundOwner As String, Optional triCarga As Func(Of String, Boolean) = Nothing) As String
-        foundOwner = ""
-        If shape Is Nothing OrElse shape.NifContent Is Nothing OrElse shape.NifContent.Blocks Is Nothing Then Return ""
-        Dim blocks = shape.NifContent.Blocks
-
-        ' S6 audit r2 au-15 (user decision of 5-dec-2026, "leer como RaceMenu"; chapter closed, touched with the user's approval for this
-        ' only): skee takes it from the LOADED 3D (BodyMorphInterface.cpp:694-698); a block hung only from objects Skyrim SE's loader leaves
-        ' without extra data (a converted shape, V10 c) is not there - the one owner, Nifcontent_Class_Manolo.ExtraDataAfterLoad. A block no
-        ' object hangs is not in the loaded 3D either (coordinator 5-dec-2026, under the same approval): it is read only through an object
-        ' that carries its extra data after the load.
-        ' S6 audit r3 au-24: skee's walk (MorphCache::ApplyMorphs, BodyMorphInterface.cpp:694-708) is VisitObjects from the root - the loaded
-        ' scene's objects in pre-order, not the file's block order - and the first object whose BODYTRI is a NiStringExtraData whose TRI
-        ' loads gives the path (the functor :697-709: ni_cast, CreateTRIPath, CacheFile, m_data.find; not loaded - the walk goes on): the one
-        ' owner, Nifcontent_Class_Manolo.PrimeraExtraDataDeEscenaCargada.
-        Dim nif = shape.NifContent
-        Dim hallado = nif.PrimeraExtraDataDeEscenaCargada("BODYTRI",
-            Function(ed)
-                Dim sd = TryCast(ed, NiflySharp.Blocks.NiStringExtraData)
-                Return sd IsNot Nothing AndAlso (triCarga Is Nothing OrElse triCarga(If(sd.StringData?.String, "")))
-            End Function)
-        If hallado.Dato Is Nothing Then Return ""
-        Dim bodyTri = If(DirectCast(hallado.Dato, NiflySharp.Blocks.NiStringExtraData).StringData?.String, "")
-
-        ' Where it was found (diagnostics only, gated behind Logger.Enabled): the block and the object of the walk that carries it - the
-        ' model's root, a shape, or another node.
-        If Logger.Enabled Then
-            Dim duenio = hallado.Objeto
-            Dim owner As String
-            If duenio Is nif.GetRootNode() Then
-                owner = "<root>"
-            ElseIf TypeOf duenio Is NiflySharp.INiShape Then
-                owner = $"shape '{If(duenio.Name?.String, "")}'"
-            Else
-                owner = $"{duenio.GetType().Name} '{If(duenio.Name?.String, "")}'"
-            End If
-            foundOwner = $"block#{blocks.IndexOf(hallado.Dato)} on {owner}"
-        End If
-        Return bodyTri
+    ''' <summary>The BODYTRI path of a shape's NIF ("" if absent - the caller normalizes) as NpcMorphResolver's fallback reads it: the shape's own extra
+    ''' data first, then the loaded model's root (BodyTriLaw.DeLaRaiz, the F4EE reading). The body morphs' own reading, by game, is BodyTriLaw.De.
+    ''' S6 audit r2 au-15 (user decision of 5-dec-2026, "leer como RaceMenu"; chapter closed, touched with the user's approval for this only): a shape Skyrim
+    ''' SE's loader converted carries no extra data (V10 c) - the one owner, Nifcontent_Class_Manolo.ExtraDataDeNombre (it asks ExtraDataAfterLoad; the
+    ''' first of the object's list, names folding case, S6 audit r3 au-25).</summary>
+    Public Function ReadBodyTriPath(shape As IRenderableShape) As String
+        Dim nif = shape?.NifContent
+        If nif?.Blocks Is Nothing Then Return ""
+        Dim sd = TryCast(nif.ExtraDataDeNombre(TryCast(shape.NifShape, NiflySharp.Blocks.NiObjectNET), BodyTriLaw.Nombre), NiflySharp.Blocks.NiStringExtraData)
+        If sd IsNot Nothing Then Return If(sd.StringData?.String, "")
+        Return If(BodyTriLaw.RutaDe(nif.ExtraDataDeRaizCargada(BodyTriLaw.Nombre)), "")
     End Function
 End Module

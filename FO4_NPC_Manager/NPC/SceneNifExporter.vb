@@ -4,16 +4,12 @@ Imports OpenTK.Mathematics
 
 ''' <summary>
 ''' Export the currently-rendered NPC scene (the live <see cref="PreviewModel.RenderableMesh"/> list) to a NIF
-''' on disk. This is pure build/bake/serialize domain logic extracted VERBATIM from MainForm's
-''' <c>ButtonSaveSceneNif_Click</c> handler — the handler keeps only the SaveFileDialog, the
+''' on disk. This is the build/bake/serialize domain logic of MainForm's
+''' <c>ButtonSaveSceneNif_Click</c> — the handler keeps only the SaveFileDialog, the
 ''' default-name plumbing and the result MessageBoxes; everything that constructs the destination
 ''' NIF, bakes world-pose vertices via the per-vertex skin matrices, computes the normal/tangent/
 ''' bitangent transforms, runs the hair-zap vertex compaction (oldToNew remap) and serializes the
 ''' shapes lives here.
-'''
-''' Faithful code-motion only: the statements below are the originals, with member access rebound
-''' from <c>_previewControl.Model.meshes</c> to the injected <paramref name="meshes"/> parameter.
-''' No math, ordering, type or zap/skin/serialize logic was changed.
 ''' </summary>
 Public NotInheritable Class SceneNifExporter
 
@@ -209,11 +205,12 @@ Public NotInheritable Class SceneNifExporter
 
     ''' <summary>THE filter of what Export Model writes and MeasureBakedBounds measures (one, so the box offered describes what is written): a mesh
     ''' the view draws (RenderableMesh.SeDibuja, the draw gate of every pass: «Export Model = what the view shows», D-S5-21; rev-201: a shape the
-    ''' view hides - its hidden-shapes law with the box off, RenderHide, what the game never draws - is not written, and is no failure), and,
-    ''' with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option).</summary>
+    ''' view hides - its hidden-shapes law with the box off, RenderHide, what the game never draws - is not written, and is no failure) and has no problem of
+    ''' its own with (RenderableMesh.HuecoDeLaVista, a failure with its name: S9, user decision D3, also in a wireframe or a debug view, which draw a piece the
+    ''' game's own frame cannot), and, with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option).</summary>
     Private Shared Function SeExporta(mesh As PreviewModel.RenderableMesh, incluirHelpers As Boolean) As Boolean
         If mesh Is Nothing OrElse mesh.MeshData Is Nothing OrElse mesh.MeshData.Shape Is Nothing Then Return False
-        If Not mesh.SeDibuja Then Return False
+        If Not mesh.SeDibuja OrElse mesh.HuecoDeLaVista() IsNot Nothing Then Return False
         Return incluirHelpers OrElse Not HelperShapeGate.IsHelperOrMarker(mesh.MeshData.Shape)
     End Function
 
@@ -709,7 +706,7 @@ Public NotInheritable Class SceneNifExporter
                 ' leaves PerVertexMatrixValid=False with PerVertexSkinMatrix STALE (SkinningHelper.vb
                 ' ~889-908, 1099-1106). This Save dialog runs OFF the render loop with NO GL context, so
                 ' nothing has recomputed it. GetWorldVertices is the SAME canonical CPU-only path the
-                ' renderer's own world-cache readers use (Render.vb:1124/2562/3246, OcclusionRaytracer):
+                ' renderer's own world-cache readers use (Render.vb:1124/2562/3246, LayerMesh.De):
                 ' it calls ComputeWorldSpaceCache → EnsurePerVertexSkinMatrix, which lazily re-blends
                 ' PerVertexSkinMatrix from BoneMatsPose (pure Matrix4d math, GL-free) and sets
                 ' PerVertexMatrixValid=True. Pass the LIVE field ByRef so the in-place element rewrite +
@@ -718,7 +715,7 @@ Public NotInheritable Class SceneNifExporter
                 ' world cache + flips WorldCacheValid/PerVertexMatrixValid True; no dirty flag the
                 ' renderer needs is cleared). When already valid this is a cheap no-op.
                 ' Guard on Vertices IsNot Nothing exactly as the renderer's readers do
-                ' (OcclusionRaytracer.vb:88) — a degenerate geom falls through to the existing
+                ' — a degenerate geom falls through to the existing
                 ' missing-data check below, which fails the shape gracefully.
                 If mesh.MeshData.Meshgeometry.Vertices IsNot Nothing Then
                     SkinningHelper.GetWorldVertices(mesh.MeshData.Meshgeometry)
@@ -753,8 +750,8 @@ Public NotInheritable Class SceneNifExporter
                 ' indexado por índice de triángulo del shape = el MISMO orden que liveGeom.Indices,
                 ' la alineación en la que ya se apoya el provenance de más abajo.
                 If Not mesh.OcclusionEvaluated Then
-                    ' El cómputo vive en Render(); si este shape visible nunca se dibujó, no sabemos
-                    ' qué está ocluido. Se falla explícito antes que exportar geometría de más en
+                    ' Lo calcula el cuadro que tuvo el shape a la vista (EnsureZapIndexBuffer); si ninguno lo
+                    ' tuvo, no sabemos qué está ocluido. Se falla explícito antes que exportar geometría de más en
                     ' silencio (que es exactamente el bug que este bloque corrige).
                     shapesFailed += 1
                     failureDetails.AppendLine($"{shapeName}: occlusion state unknown (shape never went through a render pass) — skipped rather than exporting hidden geometry")
