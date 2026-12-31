@@ -558,8 +558,8 @@ Friend NotInheritable Class RecordDetailsTree
         If ventajas.Count = 0 Then Return
         Dim fuente = ResolverFuenteDeSeccion(npc, NPC_TemplateCategory.SpellList)
         Dim perkNode = Agregar(Nothing, EtiquetaDeSeccion(npc, fuente, $"Perks ({ventajas.Count})"), FormIDDeFuente(npc, fuente))
-        For Each perk In ventajas
-            Agregar(perkNode, $"{DescribirFormID(perk.Perk)}  rank {perk.PerkRank}", perk.Perk)
+        For Each ventaja In ventajas
+            Agregar(perkNode, $"{DescribirFormID(ventaja.Perk)}  rank {ventaja.PerkRank}", ventaja.Perk)
         Next
     End Sub
 

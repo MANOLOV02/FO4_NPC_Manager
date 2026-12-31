@@ -31,17 +31,6 @@ Friend NotInheritable Class NpcManagerFormat
         Return $"{rec.Header.Signature} {rec.Header.FormID:X8}"
     End Function
 
-    Public Shared Sub DeduplicateWarnings(warnings As List(Of String))
-        If warnings Is Nothing OrElse warnings.Count <= 1 Then Return
-        Dim unique = warnings.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-        warnings.Clear()
-        warnings.AddRange(unique)
-    End Sub
-
-    Public Shared Function BuildWarningSuffix(warnings As IList(Of String)) As String
-        If warnings Is Nothing OrElse warnings.Count = 0 Then Return ""
-        Return $" ({warnings(0)})"
-    End Function
 
 ''' <summary>Etiqueta del clip para el combo de la barra de animacion.
 ''' <para>⛔ El orden es: insignias → nombre → variante → roles → 1a persona. Las insignias y la variante

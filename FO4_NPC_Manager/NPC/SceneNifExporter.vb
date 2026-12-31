@@ -207,10 +207,12 @@ Public NotInheritable Class SceneNifExporter
     ''' the view draws (RenderableMesh.SeDibuja, the draw gate of every pass: «Export Model = what the view shows», D-S5-21; rev-201: a shape the
     ''' view hides - its hidden-shapes law with the box off, RenderHide, what the game never draws - is not written, and is no failure) and has no problem of
     ''' its own with (RenderableMesh.HuecoDeLaVista, a failure with its name: S9, user decision D3, also in a wireframe or a debug view, which draw a piece the
-    ''' game's own frame cannot), and, with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option).</summary>
+    ''' game's own frame cannot), and, with <paramref name="incluirHelpers"/> off, not a helper or marker of its file (the export's own option). A geometry without
+    ''' triangles - an emitter of particles, an empty shape of an effect - is drawn as nothing: not written, and no failure.</summary>
     Private Shared Function SeExporta(mesh As PreviewModel.RenderableMesh, incluirHelpers As Boolean) As Boolean
         If mesh Is Nothing OrElse mesh.MeshData Is Nothing OrElse mesh.MeshData.Shape Is Nothing Then Return False
         If Not mesh.SeDibuja OrElse mesh.HuecoDeLaVista() IsNot Nothing Then Return False
+        If If(mesh.MeshData.Meshgeometry.Indices?.Length, 0) = 0 Then Return False
         Return incluirHelpers OrElse Not HelperShapeGate.IsHelperOrMarker(mesh.MeshData.Shape)
     End Function
 
@@ -269,7 +271,7 @@ Public NotInheritable Class SceneNifExporter
     ''' <para>(2) OCLUSION POR SEGMENTO/PARTICION: el cuerpo/armor tapado por otra prenda. NO toca
     ''' <c>VertexMask</c> — el render la aplica FILTRANDO EL INDEX BUFFER en <c>EnsureZapIndexBuffer</c>
     ''' (Render.vb:2689+). Un vértice se cae si ningún triángulo VIVO lo referencia.</para>
-    ''' <para>El set NO se recalcula acá: se LEE el que el render usó para dibujar
+    ''' <para>El set NO se recalcula acá: se le pregunta a la ley con que el render filtra lo que dibuja
     ''' (<c>mesh.HiddenTriangles</c>). Recalcularlo sería reproducir el criterio (toggle
     ''' DrawHiddenSegments + rama FO4-por-segmento / SSE-por-partición + máscaras), y dos copias del
     ''' criterio se desincronizan en cuanto alguien toque el render. Está indexado por índice de
@@ -283,8 +285,8 @@ Public NotInheritable Class SceneNifExporter
     ''' <param name="allTrianglesHidden">Sale True si NO queda ningún triángulo vivo: el shape entero es
     ''' invisible y no se exporta (no es un fallo — en pantalla tampoco hay nada).</param>
     ''' <summary>rev-97 of the S5 closing (user decision D-S5-21 of 25-nov-2026: "Export Model" = what the view shows): THE one reading of
-    ''' the triangles the export leaves out - the set the render drew the shape without (<c>mesh.HiddenTriangles</c>, the filter of its
-    ''' element buffer: EnsureZapIndexBuffer / SegmentLaw), so the export follows the box "Render hidden segments" as the view does.
+    ''' the triangles the export leaves out - the set the render draws the shape without (<c>mesh.HiddenTriangles</c>, the law that filters its
+    ''' element buffer: SegmentLaw), so the export follows the box "Render hidden segments" as the view does, whatever the camera has in view.
     ''' CierreEnLoteNpcGate --mode export-scene [export-as-seen] judges it in both positions of the box, with two directed mutants (DEBUG
     ''' only, NpcGateMutant): "export-keeps-hidden" (the hidden set ignored: what the view hides exported) and "export-drops-shown" (the
     ''' game's worn and outside-segment masks applied whatever the box: what the view shows dropped).</summary>
@@ -389,8 +391,8 @@ Public NotInheritable Class SceneNifExporter
     ''' Mide el bbox que produciría un export unskinned de <paramref name="meshes"/>, SIN escribir nada.
     ''' Existe para que el diálogo pueda ofrecer un valor por defecto editable para el locator del menú
     ''' de carga y para que ese número sea EL MISMO que se escribiría.
-    ''' <para>Aplica los mismos descartes que el export: shapes sin datos, <c>RenderHide</c>, oclusión sin
-    ''' evaluar, shapes enteramente ocluidos, y por vértice la máscara de
+    ''' <para>Aplica los mismos descartes que el export: shapes sin datos, <c>RenderHide</c>,
+    ''' shapes enteramente ocluidos, y por vértice la máscara de
     ''' <see cref="ComputeVertexDropMask"/>. Las posiciones salen del MISMO transform world-pose
     ''' (<c>PerVertexSkinMatrix</c>) que usa el bake.</para>
     ''' <para>Un shape que el export falle DESPUÉS de esto (clone fallido, partición irremapeable) sí
@@ -409,7 +411,6 @@ Public NotInheritable Class SceneNifExporter
         For Each mesh In meshes
             If Not SeExporta(mesh, incluirHelpers) Then Continue For   ' the filter of Export: what is measured is what is written
             Dim srcRenderable = mesh.MeshData.Shape
-            If Not mesh.OcclusionEvaluated Then Continue For
             Try
                 If mesh.MeshData.Meshgeometry.Vertices IsNot Nothing Then
                     SkinningHelper.GetWorldVertices(mesh.MeshData.Meshgeometry)
@@ -626,6 +627,7 @@ Public NotInheritable Class SceneNifExporter
                                   Optional options As SceneExportOptions = Nothing,
                                   Optional facePlan As FaceTexturePlan = Nothing,
                                   Optional esqueletos As ISkeletonResolver = Nothing) As ExportResult
+        NifStaticState.FilesMayHaveChanged()
         ' Sin opciones = el comportamiento histórico de esta función: unskinned, sin tocar texturas.
         Dim opts = If(options, New SceneExportOptions() With {.Skinned = False, .RepointFaceTextures = False})
         ' La versión del NIF destino es GAME-AWARE. Estuvo clavada en NiVersion.GetFO4()
@@ -743,21 +745,11 @@ Public NotInheritable Class SceneNifExporter
                 '     VertexMask — el render la aplica FILTRANDO EL INDEX BUFFER en
                 '     EnsureZapIndexBuffer (Render.vb:2689+). Este export miraba SOLO (1), así que los
                 '     triángulos ocluidos —invisibles en pantalla— salían igual en el NIF.
-                ' El set NO se recalcula acá: se LEE el que el render usó para dibujar
-                ' (mesh.HiddenTriangles). Recalcularlo sería reproducir el criterio (toggle
-                ' DrawHiddenSegments + rama FO4-por-segmento / SSE-por-partición + máscaras), y dos
-                ' copias del criterio se desincronizan en cuanto alguien toque el render. Está
-                ' indexado por índice de triángulo del shape = el MISMO orden que liveGeom.Indices,
-                ' la alineación en la que ya se apoya el provenance de más abajo.
-                If Not mesh.OcclusionEvaluated Then
-                    ' Lo calcula el cuadro que tuvo el shape a la vista (EnsureZapIndexBuffer); si ninguno lo
-                    ' tuvo, no sabemos qué está ocluido. Se falla explícito antes que exportar geometría de más en
-                    ' silencio (que es exactamente el bug que este bloque corrige).
-                    shapesFailed += 1
-                    failureDetails.AppendLine($"{shapeName}: occlusion state unknown (shape never went through a render pass) — skipped rather than exporting hidden geometry")
-                    Continue For
-                End If
-
+                ' El set NO se recalcula acá: se le pregunta a la ley con que el render filtra lo que dibuja
+                ' (mesh.HiddenTriangles). Rehacer el criterio acá (toggle DrawHiddenSegments + rama
+                ' FO4-por-segmento / SSE-por-partición + máscaras) serían dos copias que se desincronizan en
+                ' cuanto alguien toque el render. Está indexado por índice de triángulo del shape = el MISMO
+                ' orden que liveGeom.Indices, la alineación en la que ya se apoya el provenance de más abajo.
                 Dim hasOccl As Boolean
                 Dim allHidden As Boolean
                 Dim vertexDropped = ComputeVertexDropMask(mesh, srcRenderable, liveGeom, n, hasOccl, allHidden)
@@ -1236,6 +1228,8 @@ Public NotInheritable Class SceneNifExporter
                     armadoAvisos.AppendLine($"{shapeName}: the file cannot hold the view's {String.Join(", ", sinReposo)} at rest")
                     nArmadoAvisos += 1
                 End If
+
+                mesh.EscribirElBorde(destNif, clonedINiShape)
 
                 Dim sinPase = DarPaseDelJuego(destNif, clonedINiShape, mesh)
                 If sinPase IsNot Nothing Then

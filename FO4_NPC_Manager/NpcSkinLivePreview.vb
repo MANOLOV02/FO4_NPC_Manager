@@ -109,7 +109,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         Dim candidates As New List(Of MainForm.MeshCandidate)
         If state Is Nothing OrElse state.SkinFormID = 0UI Then Return candidates
         Dim order As Integer = 0
-        Dim warnings As New List(Of String)
+        Dim warnings As New List(Of ResolutionNotice)
         ' pre-S7 paso 7a, H-MSWP (rv-64, rev7a-04): the actor's instance the full render SEALED (the host's LastRenderData), not built
         ' again: the fast path asks neither the selector nor the session's generator, and it cannot diverge from the full render
         _meshCollector.CollectArmoCandidates(state.SkinFormID, state, MainForm.MeshCandidateKind.Skin, candidates, order, warnings,
@@ -214,6 +214,10 @@ Friend NotInheritable Class NpcSkinLivePreview
             End If
         Next
 
+        ' The art objects of the skin (ArtObjectLaw) are models too: another ARTO is another geometry.
+        Dim artes = Function(cs As IEnumerable(Of MainForm.MeshCandidate)) cs.Select(Function(c) c.ArtObjectFormID).Where(Function(x) x <> 0UI).Distinct().OrderBy(Function(x) x).ToList()
+        If Not artes(newCandidates).SequenceEqual(artes(host.LastRenderData.AttachedCandidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin))) Then Return False
+
         ' Path sets match. Apply each new candidate's TXST/MSWP to its corresponding shape group.
         '
         ' RESTAURAR ANTES DE RE-APLICAR. `EnsureShapeMaterialResolved` MEMOIZA (MaterialResolver:117:
@@ -233,6 +237,9 @@ Friend NotInheritable Class NpcSkinLivePreview
                 ' y nadie lo reescribía. Con este fix ese mapa pasa a ser la fuente de la ley única del fast
                 ' path (ver los dos bloques de abajo), y además lo lee después NpcFaceTintResolver
                 ' (ApplyMaterialPaletteHairColor). Stale ahí = candidate viejo alimentando reglas nuevas.
+                Dim viejo As MainForm.MeshCandidate = Nothing
+                host.LastRenderData.ShapeCandidate.TryGetValue(sh, viejo)
+                NpcMeshCollector.CambiarAdjunto(host.LastRenderData, viejo, cand)
                 host.LastRenderData.ShapeCandidate(sh) = cand
                 ' Y lo que la tabla de dueños lee de la piel (ARMA, ARMO, máscaras, prioridad, NAM2): la piel
                 ' nueva puede traer otro BOD2 con las MISMAS rutas de malla.

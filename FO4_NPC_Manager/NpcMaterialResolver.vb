@@ -1658,6 +1658,13 @@ Friend NotInheritable Class NpcMaterialResolver
             Logger.LogLazy(Function() $"[SHAPEMAT-ENTRY] cand=0x{candFidLog:X8} kind={candKindLog} chunkOmod=0x{chunkOmodLog:X8} ctxFormType='{ctxLog}' shapes={shapeCountLog} armaMSWP=0x{mswpLog:X8} armaColorRemap={cremapLog} hasOmodResolution={hasOmodResLog}")
         End If
 
+        ' An art object (ArtObjectLaw) has only the swap and the index of its own ARTO's model (FO4 0x14042A1FC): the actor's instance runs before the biped creates it (0x14050B96C, 0x14050BA43), and
+        ' it is no garment, skin nor head part - no texture set, no skin or hair tint
+        If candidate IsNot Nothing AndAlso candidate.Kind = MainForm.MeshCandidateKind.ArtObject Then
+            ShapeMaterialOverrides.ApplyModelMaterial(candidate.MaterialSwapFormID, candidate.ColorRemapIndex, shapes, _ctx.PluginManager)
+            Return
+        End If
+
         ' RaceMenu skin overrides (Skyrim only) — resolved once for this candidate and applied IN PLACE to each
         ' skin shape at the tail of the loop below (skee NIOVTaskUpdateTexture: replace only the override's slots).
         ' Nothing on FO4 (SseSkinOverrides is never populated there), so the FO4 path is untouched.

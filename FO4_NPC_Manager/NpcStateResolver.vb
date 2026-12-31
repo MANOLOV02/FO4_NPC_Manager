@@ -369,7 +369,7 @@ Friend NotInheritable Class NpcStateResolver
 
         ' pre-S7 paso 6b (6.0.2 (a)): the lists of the 13 slots, in order 0..12, BEFORE the chains are walked (sonda_paso6\sonda6.py:456-490):
         ' each slot's leaf in the state (HojasPorRanura); the anchors per slot from the pin (or the state on screen, above)
-        Dim avisosDeRanuras As New List(Of String)
+        Dim avisosDeRanuras As New List(Of ResolutionNotice)
         Dim ranura0Conservada As Boolean
         Dim ranurasAMano As New HashSet(Of Integer)
         ' §3q (rev6-19): (a) the 13 slots' lists and (b) the NPC's combination with its «Don't Use All» are ONE uninterrupted sequence of the
@@ -380,7 +380,7 @@ Friend NotInheritable Class NpcStateResolver
                                          legendaria, ranura0Conservada, ranurasAMano)
         _legendariaDeLaResolucion = legendaria
 
-        Dim warnings As New List(Of String)
+        Dim warnings As New List(Of ResolutionNotice)
         Dim traits = ResolveTraitsStateFromNPC(npc.FormID, warnings)
         Dim inventory = ResolveInventoryStateFromNPC(npc.FormID, warnings)
 
@@ -785,9 +785,9 @@ Friend NotInheritable Class NpcStateResolver
         For Each kv In _lvlnPickCache
             state.HojasPorLista(kv.Key) = kv.Value
         Next
-        For Each av In avisosDeRanuras.Concat(If(gesto Is Nothing, Array.Empty(Of String)(), gesto.Avisos))
-            If Not state.Avisos.Contains(av) Then state.Avisos.Add(av)
-        Next
+        state.Avisos.AddOnce(avisosDeRanuras)
+        state.Avisos.AddOnce(warnings)                       ' what the chains of Traits and Inventory could not find
+        If gesto IsNot Nothing Then state.Avisos.AddOnce(gesto.Avisos)
         state.EleccionesDeRopa.Clear()
         If anclasRopa IsNot Nothing Then
             ' the worn ARMO's elections on screen: VestirParaRender keeps those that can still come out (P-ROPA, rv-84)
@@ -815,7 +815,7 @@ Friend NotInheritable Class NpcStateResolver
             state.ObjectTemplateEleccion = ObjectTemplateSelectorLaw.ResolverNpc(state.ObjectTemplateCombinations, state.AttachParentSlotFormIDs,
                                                                               state.RaceFormID, state.ObjectTemplateContexto, anclaOt,
                                                                               gen, _ctx.PluginManager, aviso)
-            If aviso IsNot Nothing Then state.Avisos.Add($"{NpcManagerFormat.DescribeNpc(npc)}: {aviso}")
+            If aviso IsNot Nothing Then state.Avisos.AddOnce(ResolutionNotice.Info($"{NpcManagerFormat.DescribeNpc(npc)}: {aviso}"))
         End If
 
         Return state
@@ -871,9 +871,9 @@ Friend NotInheritable Class NpcStateResolver
         Return CType(c, NPC_TemplateCategory).ToString()
     End Function
 
-    ''' <summary>A notice once per resolution (a list asked by several slots rolls once and must not repeat it).</summary>
-    Private Shared Sub AgregarAviso(avisos As List(Of String), texto As String)
-        If Not avisos.Contains(texto) Then avisos.Add(texto)
+    ''' <summary>A notice of what the game does too, once per resolution (a list asked by several slots rolls once and must not repeat it).</summary>
+    Private Shared Sub AgregarAviso(avisos As List(Of ResolutionNotice), texto As String)
+        avisos.AddOnce(ResolutionNotice.Info(texto))
     End Sub
 
     ''' <summary>The EditorID of a record of the load order for a notice (its FormID if it has none).</summary>
@@ -951,7 +951,7 @@ Friend NotInheritable Class NpcStateResolver
     Private Function SortearRanuras(npc As NPC_Data, nivel As Integer,
                                     anclas As IReadOnlyDictionary(Of Integer, (Lista As UInteger, Hoja As UInteger)),
                                     aMano As IReadOnlyCollection(Of Integer),
-                                    avisos As List(Of String), legendaria As UInteger,
+                                    avisos As List(Of ResolutionNotice), legendaria As UInteger,
                                     ByRef ranura0Conservada As Boolean,
                                     ranurasAMano As HashSet(Of Integer)) As Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))
         Dim res As New Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))
@@ -1058,7 +1058,7 @@ Friend NotInheritable Class NpcStateResolver
 #End If
                 If Not elegida Then
                     Dim r = ley.Sortear(lista, gen)
-                    For Each a In r.Avisos : AgregarAviso(avisos, a) : Next   ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
+                    avisos.AddOnce(r.Avisos)   ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
                     If r.Hoja <> 0UI Then
                         hoja = r.Hoja : rodado = r.Contexto
                     Else
@@ -1327,7 +1327,7 @@ Friend NotInheritable Class NpcStateResolver
         End If
     End Sub
 
-    Friend Function ResolveSkeletonKey(state As MainForm.NPCVisualState, warnings As List(Of String)) As String
+    Friend Function ResolveSkeletonKey(state As MainForm.NPCVisualState, warnings As List(Of ResolutionNotice)) As String
         ' servoarmadura: the 3D skeleton (ANAM) is the race the view uses (0x140510340, re.md §4)
         Dim raza = NpcStateFactory.RazaDeLaVista(state)
         If raza = 0UI Then Return ""
@@ -1340,20 +1340,20 @@ Friend NotInheritable Class NpcStateResolver
         Dim skeletonPath = RaceSkeleton.Key(_ctx.ParseRaceCanonCached(raceRec), state.IsFemale)
 
         Dim dictionaryKey = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(skeletonPath)
-        If dictionaryKey = "" Then warnings.Add($"No skeleton path resolved for race {raza:X8}")
+        If dictionaryKey = "" Then warnings.AddOnce(ResolutionNotice.Fault($"No skeleton path resolved for race {raza:X8}"))
         Return dictionaryKey
     End Function
 
     ''' <summary>The Traits state of the resolution in course: the chain walked with the leaf of each slot this resolution drew or kept
     ''' (<see cref="SortearRanuras"/>; pre-S7 paso 6d: the anchors are per slot, no terminal anchor).</summary>
-    Friend Function ResolveTraitsStateFromNPC(formID As UInteger, warnings As List(Of String)) As MainForm.TraitsState
+    Friend Function ResolveTraitsStateFromNPC(formID As UInteger, warnings As List(Of ResolutionNotice)) As MainForm.TraitsState
         Dim npc = _ctx.GetParsedNpc(formID)
         If npc Is Nothing Then Return Nothing
         Dim fuente = FuenteDelRender(npc, NPC_TemplateCategory.Traits, warnings)
         Return NpcStateFactory.CreateOwnTraitsState(If(fuente, npc), _ctx.PluginManager)
     End Function
 
-    Private Function ResolveInventoryStateFromNPC(formID As UInteger, warnings As List(Of String)) As MainForm.InventoryState
+    Private Function ResolveInventoryStateFromNPC(formID As UInteger, warnings As List(Of ResolutionNotice)) As MainForm.InventoryState
         Dim npc = _ctx.GetParsedNpc(formID)
         If npc Is Nothing Then Return Nothing
         Dim fuente = FuenteDelRender(npc, NPC_TemplateCategory.Inventory, warnings)
@@ -1388,23 +1388,24 @@ Friend NotInheritable Class NpcStateResolver
     ''' <para>Devuelve Nothing cuando el NPC no hereda el bucket o la cadena no resuelve (en ese caso con el
     ''' mismo aviso de antes): el llamador dibuja el record propio, igual que antes.</para></summary>
     Private Function FuenteDelRender(npc As NPC_Data, category As NPC_TemplateCategory,
-                                     warnings As List(Of String)) As NPC_Data
+                                     warnings As List(Of ResolutionNotice)) As NPC_Data
         If Not NpcTemplateHelpers.HasTemplateFlag(npc.Record.ConfigurationTemplateFlags, category) Then Return Nothing
         ' ⛔ RONDA 4 (rev-10): la politica de hoja es POR BUCKET. El pedido para la lista de un bucket ANTERIOR (FO4, punto 8)
         ' usa el ancla y el rotulo de ESE bucket; la cache por LVLN (`_lvlnPickCache`) es la misma para todos, como en el
         ' motor (`0x140309E4E`). Antes la lista de Inventory se anclaba con la hoja de Traits y los avisos decian "Traits".
+        Dim deLaCadena As New List(Of ResolutionNotice)
         Dim hojaDe As Func(Of NPC_TemplateCategory, UInteger, UInteger) =
             Function(bucket As NPC_TemplateCategory, fid As UInteger) As UInteger
                 Dim nombre = bucket.ToString()
                 Dim rec = _ctx.PluginManager.GetRecord(fid)
                 If rec Is Nothing Then
-                    warnings.Add($"Missing {nombre} template source {fid:X8}")
+                    deLaCadena.AddOnce(ResolutionNotice.Fault($"Missing {nombre} template source {fid:X8}"))
                     Return 0UI
                 End If
                 If rec.Header.Signature = "LVLN" Then
-                    Return ResolveSingleLeveledTemplate(rec, warnings, bucket, npc)
+                    Return ResolveSingleLeveledTemplate(rec, deLaCadena, bucket, npc)
                 End If
-                warnings.Add($"Unsupported {nombre} template source {rec.Header.Signature} [{fid:X8}]")
+                deLaCadena.AddOnce(ResolutionNotice.Fault($"Unsupported {nombre} template source {rec.Header.Signature} [{fid:X8}]"))
                 Return 0UI
             End Function
         ' ⛔ El render conserva SU hoja (cacheada / anclada / sorteo: el sorteo NO se toca por decision del usuario);
@@ -1414,8 +1415,10 @@ Friend NotInheritable Class NpcStateResolver
         Dim r = NpcTemplateMaterializer.ResolverCadena(npc, category, AddressOf _ctx.GetParsedNpc, hojaDe,
                                                        NpcTemplateHelpers.FirmaDeRecord(_ctx.PluginManager),
                                                        plantillaDeLaRaiz:=_legendariaDeLaResolucion)
+        warnings.AddOnce(deLaCadena)
         If r.Source IsNot Nothing Then Return r.Source
-        warnings.Add($"{category} template unresolved for {NpcManagerFormat.DescribeNpc(npc)}")
+        ' when the chain already said why (a source missing, a list that gives no actor), that notice is the one
+        If deLaCadena.Count = 0 Then warnings.AddOnce(ResolutionNotice.Fault($"{category} template unresolved for {NpcManagerFormat.DescribeNpc(npc)}"))
         Return Nothing
     End Function
 
@@ -1442,7 +1445,7 @@ Friend NotInheritable Class NpcStateResolver
         Dim ley = LeyDeListas(juego, nivel)
         Dim gen = Generador
         Dim pm = _ctx.PluginManager
-        Dim avisos As New List(Of String)
+        Dim avisos As New List(Of ResolutionNotice)
         Dim hoja As UInteger
         Dim rodado As ObjectTemplateSelectorLaw.Contexto = Nothing
         SyncLock gen.Bloque
@@ -1450,7 +1453,7 @@ Friend NotInheritable Class NpcStateResolver
             If hoja = 0UI Then
                 Dim r = ley.Sortear(lvln.FormID, gen)
                 hoja = r.Hoja : rodado = r.Contexto
-                For Each a In r.Avisos : AgregarAviso(avisos, a) : Next   ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
+                avisos.AddOnce(r.Avisos)   ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
             End If
         End SyncLock
         If hoja = 0UI Then Return GestoSinHoja(lvln, juego, nivel, avisos)
@@ -1461,7 +1464,7 @@ Friend NotInheritable Class NpcStateResolver
     ''' <summary>The section-2 gesture when the list gives nothing (rv-88 / P-LVLN, propuesta §2.10.4): FO4 the default object with its
     ''' notice, SSE no actor (the reference is deleted: 0x1401DCBA0 -> 0x1401DCEE0) with its notice. The one seat of the law's empty roll
     ''' (<see cref="SortearListaDelArbol"/>) and of the chosen «(nothing: ...)» / «(no actor)» entry (<see cref="GestoDeLaHojaElegida"/>).</summary>
-    Private Function GestoSinHoja(lvln As Canon.ILvln, juego As LeveledListLaw.Juego, nivel As Integer, avisos As List(Of String)) As GestoDeLista
+    Private Function GestoSinHoja(lvln As Canon.ILvln, juego As LeveledListLaw.Juego, nivel As Integer, avisos As List(Of ResolutionNotice)) As GestoDeLista
         Dim porDefecto = LeveledListLaw.HojaPorDefecto(_ctx.PluginManager, juego)
         If porDefecto = 0UI Then
             AgregarAviso(avisos, $"{EditorIdDe(lvln.FormID)} spawns no actor at list level {nivel} (the game deletes the reference).")
@@ -1478,8 +1481,8 @@ Friend NotInheritable Class NpcStateResolver
     Friend Function GestoDeLaHojaElegida(lvln As Canon.ILvln, opcion As OpcionDeVariant) As GestoDeLista
         Dim juego = LeveledListLaw.JuegoDe(lvln)
         Dim nivel = NivelDeLaSesion
-        If opcion.Tipo = TipoDeVariant.SinHoja Then Return GestoSinHoja(lvln, juego, nivel, New List(Of String))
-        Return New GestoDeLista(opcion.Hoja, ContextoDeLaHoja(juego, lvln.FormID, opcion.Hoja, 0UI, nivel, Nothing), Array.Empty(Of String)())
+        If opcion.Tipo = TipoDeVariant.SinHoja Then Return GestoSinHoja(lvln, juego, nivel, New List(Of ResolutionNotice))
+        Return New GestoDeLista(opcion.Hoja, ContextoDeLaHoja(juego, lvln.FormID, opcion.Hoja, 0UI, nivel, Nothing), Array.Empty(Of ResolutionNotice)())
     End Function
 
     ''' <summary>The draw of the section-2 gesture: the leaf, the selector's context of its roll (it wins over the leaf's own slot 0,
@@ -1487,8 +1490,8 @@ Friend NotInheritable Class NpcStateResolver
     Friend NotInheritable Class GestoDeLista
         Public ReadOnly Hoja As UInteger
         Public ReadOnly Contexto As ObjectTemplateSelectorLaw.Contexto
-        Public ReadOnly Avisos As IReadOnlyList(Of String)
-        Public Sub New(hoja As UInteger, contexto As ObjectTemplateSelectorLaw.Contexto, avisos As IReadOnlyList(Of String))
+        Public ReadOnly Avisos As IReadOnlyList(Of ResolutionNotice)
+        Public Sub New(hoja As UInteger, contexto As ObjectTemplateSelectorLaw.Contexto, avisos As IReadOnlyList(Of ResolutionNotice))
             Me.Hoja = hoja : Me.Contexto = contexto : Me.Avisos = avisos
         End Sub
     End Class
@@ -1497,7 +1500,7 @@ Friend NotInheritable Class NpcStateResolver
     ''' leaves of HojasPosibles(list) of that sex, in its order; 0 if the filter is off, or none is left (then a notice, unless the mutant
     ''' <c>filtro-silencioso</c>). The caller holds the generator's block.</summary>
     Private Function HojaFiltradaPorGenero(ley As LeveledListLaw, lista As UInteger, nivel As Integer, gen As GeneradorDelJuego,
-                                           avisos As List(Of String)) As UInteger
+                                           avisos As List(Of ResolutionNotice)) As UInteger
         If _genderFilter Is Nothing Then Return 0UI
         Dim modo = _genderFilter()
         If modo = MainForm.GenderFilterMode.Random Then Return 0UI
@@ -1545,16 +1548,15 @@ Friend NotInheritable Class NpcStateResolver
     ''' <paramref name="ranura"/> if that slot's list is this one (<see cref="SortearRanuras"/> drew it, in the 13-slot order); else the
     ''' leaf this resolution already has for the list (a list another slot drew, the engine's map); else - a list asked deeper in a leaf's
     ''' own chain, which no slot of the root draws - ONE calculation of the law, kept for the resolution (the engine's map).</summary>
-    Private Function ResolveSingleLeveledTemplate(lvlnRec As PluginRecord, warnings As List(Of String),
+    Private Function ResolveSingleLeveledTemplate(lvlnRec As PluginRecord, warnings As List(Of ResolutionNotice),
                                                   ranura As NPC_TemplateCategory,
                                                   raiz As NPC_Data) As UInteger
         Dim lvlnFormID = lvlnRec.Header.FormID
         Dim yaElegida As UInteger
         Select Case HojaDeLaResolucion(_hojasPorRanura, _lvlnPickCache, ranura, lvlnFormID, yaElegida)
-            Case OrigenDeLaHoja.Ranura
-                If yaElegida = 0UI Then warnings.Add($"Leveled template {NpcManagerFormat.DescribeRecord(lvlnRec)} gives no actor")
-                Return yaElegida
-            Case OrigenDeLaHoja.Mapa
+            Case OrigenDeLaHoja.Ranura, OrigenDeLaHoja.Mapa
+                ' as in the game (SortearRanuras)
+                If yaElegida = 0UI Then warnings.AddOnce(ResolutionNotice.Info($"Leveled template {NpcManagerFormat.DescribeRecord(lvlnRec)} gives no actor"))
                 Return yaElegida
         End Select
         Dim picked As UInteger
@@ -1565,10 +1567,10 @@ Friend NotInheritable Class NpcStateResolver
             sorteo = LeyDeListas(juego, NivelDeLaSesion).Sortear(lvlnFormID, gen)
         End SyncLock
         picked = sorteo.Hoja
-        warnings.AddRange(sorteo.Avisos)                                    ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
+        warnings.AddOnce(sorteo.Avisos)                                    ' rev6-44 / rev6-56 (decisiones_usuario.md:152; revisor implementacion_paso6_r1.md:328)
         If picked = 0UI Then picked = LeveledListLaw.HojaPorDefecto(_ctx.PluginManager, juego)
         If picked = 0UI Then
-            warnings.Add($"Leveled template {NpcManagerFormat.DescribeRecord(lvlnRec)} has no usable entries")
+            warnings.AddOnce(ResolutionNotice.Fault($"Leveled template {NpcManagerFormat.DescribeRecord(lvlnRec)} has no usable entries"))
             Return 0UI
         End If
         If _lvlnPickCache IsNot Nothing Then _lvlnPickCache(lvlnFormID) = picked
