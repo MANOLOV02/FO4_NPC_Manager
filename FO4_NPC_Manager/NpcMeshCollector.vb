@@ -2266,8 +2266,6 @@ Friend NotInheritable Class NpcMeshCollector
             End If
 
             Dim shapes = NifRenderableShape.FromNif(nif, dictKey)
-            ' stage 1 of the art objects: one with a NiBillboardNode waits for stage 2, which turns to the camera what hangs from the actor
-            If nif.IsActorEffect AndAlso nif.Blocks.OfType(Of NiflySharp.Blocks.NiBillboardNode)().Any() Then shapes.Clear()
             ' Ola 7b: the path the game puts this candidate's NIF through (GameAttachLaw): an OMOD chunk by connect point (0x1404350D0 ->
             ' 0x14186EF40), a head part through FaceGen, the ARMA model of a worn ARMO (Skin / Outfit) through the BipedAnim (0x140359BA0 ->
             ' 0x14035DC20 -> 0x14035E960).

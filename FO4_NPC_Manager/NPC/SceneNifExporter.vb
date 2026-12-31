@@ -93,6 +93,9 @@ Public NotInheritable Class SceneNifExporter
         Return $"{nombre} #{k}"
     End Function
 
+    ''' <summary>The notice of a written shape the view turns to the camera (RenderableMesh.TurnsToTheCamera), after its name.</summary>
+    Friend Const QuedaQuieta As String = "turns to the camera in the view; the file keeps it still, facing as in its own NIF"
+
     ''' <summary>Export Model assembled: one written clone with the rest worlds the view places it with (SkinningHelper.MundosDeReposo, taken
     ''' from the mesh when the clone was written).</summary>
     Private NotInheritable Class PiezaExportada
@@ -1245,6 +1248,13 @@ Public NotInheritable Class SceneNifExporter
                     armado.Add(New PiezaExportada(clonedINiShape, shapeName, srcRenderable.ShapeBones,
                                                   If(reposo.HasValue, reposo.Value.Huesos, Nothing), If(reposo.HasValue, reposo.Value.Geometria, Nothing)))
                     If correccion IsNot Nothing Then escalaHorneada.AppendLine($"{shapeName}: Body weight/neck/sculpt scaling baked into the vertices at rest") : nEscalaHorneada += 1
+                    ' What a NiBillboardNode turns is written at the rest of its file, without the node above it: nothing turns it in the game (rev-175, 31-dec-2026).
+                    Dim gira = mesh.TurnsToTheCamera
+#If DEBUG Then
+                    ' CierreEnLoteNpcGate --mode export-scene [export-turning-notice]'s directed mutant: the shape written still, and nobody told
+                    If NpcGateMutant.Activo("export-turning-silent") Then gira = False
+#End If
+                    If gira Then armadoAvisos.AppendLine($"{shapeName}: {QuedaQuieta}") : nArmadoAvisos += 1
                 End If
                 nombresEscritos.Add(shapeName)
                 escritas.Add((mesh, shapeName))

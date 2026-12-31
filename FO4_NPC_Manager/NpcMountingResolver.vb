@@ -232,6 +232,7 @@ Friend NotInheritable Class NpcMountingResolver
             ' pre-S7 paso 10 (F1-3): the bone's world is its node's (the flattened tree copies a node entry's world, FO4 0x1416C7486; the same
             ' UpdateWorldOf of the block that arbol.MundosDeReposo composes the desired worlds with)
             hb.NodoDelMotor = n.Bloque
+            hb.MarcarGiro()                              ' its parent's is written: the tree's order
             renderData.MountDesiredWorlds.Add(New MainForm.MountDesiredWorldEntry With {
                 .BoneName = clave(i), .DesiredWorld = mundos(i), .ContextLabel = "ACTOR-TREE", .TargetSkel = inst})
             nas(clave(i)) = NodoConservado.MascaraDelNodo(n.Banderas)
