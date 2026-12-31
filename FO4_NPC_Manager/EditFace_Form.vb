@@ -5125,7 +5125,7 @@ Public Class EditFace_Form
             Case FaceRefreshScope.TexturesOnly
                 ' Live tint / hair-color / overlay-param edit on the editor's own preview.
                 ' El contrato del fast-path (NpcFaceTintResolver.RefreshFaceTintLivePreview) dice
-                ' "False = sin pristine, el caller cae al reload completo" — y acá nadie caía: la
+                ' "False = sin contexto, el caller cae al reload completo" — y acá nadie caía: la
                 ' edición quedaba muda. Ahora False (o excepción) degrada a FullReload.
                 Dim tintOk As Boolean = False
                 Try

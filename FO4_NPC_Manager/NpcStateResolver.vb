@@ -171,6 +171,8 @@ Friend NotInheritable Class NpcStateResolver
         ''' plates drawn from the stand's lists (MainForm.VestirServoarmadura), immutable; Nothing = draw them (the random gesture,
         ''' <see cref="Reroll"/>, or no stand).</summary>
         Public ReadOnly PlacasDelMueble As MainForm.PlacasSorteadas
+        ''' <summary>What the actor's pieces put on it, drawn (NPCVisualState.ForcedItems; MainForm.PrendasDeLasPiezas); Nothing = draw it.</summary>
+        Public ReadOnly ForcedItems As MainForm.ForcedItems
         Public Sub New(Optional otEleccion As ObjectTemplateSelectorLaw.Eleccion = Nothing,
                        Optional eleccionesDeRopa As IDictionary(Of UInteger, ObjectTemplateSelectorLaw.Eleccion) = Nothing,
                        Optional hojasPorRanura As IDictionary(Of Integer, (Lista As UInteger, Hoja As UInteger)) = Nothing,
@@ -180,8 +182,10 @@ Friend NotInheritable Class NpcStateResolver
                        Optional contextoLlkcDeRopa As IDictionary(Of UInteger, ObjectTemplateSelectorLaw.Contexto) = Nothing,
                        Optional contextoDelGestoDeLista As Boolean = False,
                        Optional ranurasAMano As IEnumerable(Of Integer) = Nothing,
-                       Optional placasDelMueble As MainForm.PlacasSorteadas = Nothing)
+                       Optional placasDelMueble As MainForm.PlacasSorteadas = Nothing,
+                       Optional forcedItems As MainForm.ForcedItems = Nothing)
             Me.PlacasDelMueble = placasDelMueble
+            Me.ForcedItems = forcedItems
             Me.HojasPorRanura = New ObjectModel.ReadOnlyDictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))(
                 If(hojasPorRanura Is Nothing, New Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))(),
                    New Dictionary(Of Integer, (Lista As UInteger, Hoja As UInteger))(hojasPorRanura)))
@@ -227,7 +231,7 @@ Friend NotInheritable Class NpcStateResolver
             If estado Is Nothing Then Return New LeveledLeafPin()
             Return New LeveledLeafPin(estado.ObjectTemplateEleccion, estado.EleccionesDeRopa, estado.HojasPorRanura,
                                       estado.ObjectTemplateContexto, estado.Legendaria, estado.NivelDeLista, estado.ContextoLlkcDeRopa,
-                                      estado.ContextoDelGestoDeLista, estado.RanurasElegidasAMano, estado.PlacasDelMueble)
+                                      estado.ContextoDelGestoDeLista, estado.RanurasElegidasAMano, estado.PlacasDelMueble, estado.ForcedItems)
         End Function
 
         ''' <summary>§3q (rev6-20; user decision of 9-dic, pre_s7\decisiones_usuario.md:145 «Como el juego»): THE CLICK ON AN NPC IN
@@ -247,7 +251,7 @@ Friend NotInheritable Class NpcStateResolver
             If Not quitar Then Return DelEstado(estado)
             Return New LeveledLeafPin(estado.ObjectTemplateEleccion, estado.EleccionesDeRopa, estado.HojasPorRanura,
                                       Nothing, estado.Legendaria, estado.NivelDeLista, estado.ContextoLlkcDeRopa,
-                                      ranurasAMano:=estado.RanurasElegidasAMano, placasDelMueble:=estado.PlacasDelMueble)
+                                      ranurasAMano:=estado.RanurasElegidasAMano, placasDelMueble:=estado.PlacasDelMueble, forcedItems:=estado.ForcedItems)
         End Function
 
         ''' <summary>pre-S7 paso 6e (propuesta §2.10.4 «Elegir una entrada la ancla en NPCVisualState (rv-84) con el nivel de la sesión, como
@@ -272,7 +276,7 @@ Friend NotInheritable Class NpcStateResolver
             Next
             Return New LeveledLeafPin(If(otroActor, Nothing, b.OtEleccion), b.EleccionesDeRopa, hojas, If(otroActor, Nothing, b.Contexto),
                                       legendaria, b.NivelDeLista, b.ContextoLlkcDeRopa, Not otroActor AndAlso b.ContextoDelGestoDeLista, aMano,
-                                      b.PlacasDelMueble)
+                                      b.PlacasDelMueble, If(otroActor, Nothing, b.ForcedItems))
         End Function
 
         ''' <summary>El gesto de azar: las dos cadenas y la combinacion vuelven a sortear.</summary>
@@ -772,6 +776,7 @@ Friend NotInheritable Class NpcStateResolver
         state.Legendaria = legendaria
         ' servoarmadura (§3): the anchored plates; VestirServoarmadura draws them again when there are none or the stand is another
         state.PlacasDelMueble = If(pin Is Nothing, Nothing, pin.PlacasDelMueble)
+        state.ForcedItems = If(pin Is Nothing, Nothing, pin.ForcedItems)      ' and what its pieces had put on it (MainForm.PrendasDeLasPiezas)
         state.HojasPorRanura.Clear()
         For Each kv In _hojasPorRanura
             state.HojasPorRanura(kv.Key) = kv.Value
@@ -1201,6 +1206,8 @@ Friend NotInheritable Class NpcStateResolver
         ' servoarmadura: the race the view uses and the stand's plates (an immutable realization)
         clone.RazaQueSeVe = state.RazaQueSeVe
         clone.PlacasDelMueble = state.PlacasDelMueble
+        clone.ForcedItems = state.ForcedItems
+        clone.PutOnByPieces = state.PutOnByPieces
         ' pre-S7 paso 6 (rv-84, rev6-13, rev6-36): the elections and the clothes' context, in depth (an Eleccion and a Contexto are immutable;
         ' the dictionaries are new, so two states never share one)
         For Each kv In state.ContextoLlkcDeRopa

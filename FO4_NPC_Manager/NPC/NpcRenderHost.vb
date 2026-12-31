@@ -6,8 +6,7 @@ Imports FO4_Base_Library
 ''' "Last*" snapshots produced by a render (skeleton instance, ARMA-cloned skeletons, sculpt
 ''' deltas, the shape→skeleton resolver map, the resolver result and the visual state itself),
 ''' the deferred face-tint polling timer + its state/attempts counter, and the GPU/CPU caches
-''' used by the live tint compositor (FaceTintTextureCache and the pristine-diffuse pixel
-''' dictionary).
+''' used by the live tint compositor (FaceTintTextureCache).
 '''
 ''' MainForm owns one instance of this for its main preview. EditFace_Form / EditBody_Form
 ''' will own their own instance for the embedded preview inside the editor (a future phase
@@ -28,7 +27,7 @@ Imports FO4_Base_Library
 '''
 ''' Disposal: <see cref="Dispose"/> stops and disposes the timer, releases reference fields
 ''' so any large skeleton / resolver graphs become eligible for GC, and clears the GPU /
-''' pristine caches. The hosted <see cref="PreviewControl"/> itself is NOT disposed here —
+''' caches. The hosted <see cref="PreviewControl"/> itself is NOT disposed here —
 ''' its lifetime is owned by the host Form (MainForm or editor).
 ''' </remarks>
 Friend Class NpcRenderHost
@@ -78,13 +77,6 @@ Friend Class NpcRenderHost
     ''' Empty = no TRI was loaded for this NPC's face (editor falls back to "show all" so the
     ''' user isn't blocked when LastRenderData hasn't been published yet).</summary>
     Public Property LastFaceTriMorphNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-
-    ''' <summary>Pristine *decoded* pixel bytes (BGRA8) of every face/body diffuse the
-    ''' compositor is going to mutate. See <see cref="PristinePixels"/> for the layout
-    ''' contract. Captured the first time the compositor / SoftLight pass runs against a
-    ''' path. Cleared on root-NPC change (different race / skin TXST = different paths) and
-    ''' on FilesDictionary rebuild (BA2 mount/unmount).</summary>
-    Public Property PristineDiffusePixels As New Dictionary(Of String, PristinePixels)(StringComparer.OrdinalIgnoreCase)
 
     ''' <summary>Process-lifetime cache of decoded DDS → GL textures keyed by the same
     ''' normalized "textures\..." path used by the MainForm's tint-bytes cache. Lives here
@@ -889,23 +881,6 @@ Friend Class NpcRenderHost
         Return True
     End Function
 
-    ''' <summary>Pristine *decoded* pixel layout used by <see cref="NpcRenderHost.PristineDiffusePixels"/>.
-    ''' Pixels are stored as the level-0 mip in BGRA8 order (B, G, R, A in memory) because
-    ''' the source is <c>DirectXTexWrapperCLI.Loader.ConvertForBitmap</c>, which produces
-    ''' the GDI <c>Format32bppArgb</c> layout. Upload with <c>PixelFormat.Bgra</c> (NOT
-    ''' Rgba) so the GL driver swizzles correctly.</summary>
-    Public NotInheritable Class PristinePixels
-        Public Pixels As Byte()
-        Public Width As Integer
-        Public Height As Integer
-        Public DGXFormat_Original As Integer
-        Public DGXFormat_Final As Integer
-        ''' <summary>sRGB-ness of the ORIGINAL load (captured from the dict entry). The rollback must
-        ''' re-upload in the same colour-space (sRGB SRV vs raw Rgba8) and restore entry.IsSRGB to this,
-        ''' otherwise baseDiffuseIsLinearOnGpu desyncs on the next composite → tone/gamma shift on edit.</summary>
-        Public IsSRGB As Boolean
-    End Class
-
 #Region "IDisposable"
 
     Private _disposed As Boolean = False
@@ -927,8 +902,6 @@ Friend Class NpcRenderHost
         LastSkeletonInstance = Nothing
         LastShapeToSkel = Nothing
         CurrentBaseState = Nothing
-
-        If PristineDiffusePixels IsNot Nothing Then PristineDiffusePixels.Clear()
 
         ' HACER CURRENT EL CONTEXTO PROPIO ANTES DE BORRAR UN SOLO HANDLE GL.
         '

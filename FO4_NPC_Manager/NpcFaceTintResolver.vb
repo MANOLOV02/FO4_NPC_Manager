@@ -15,10 +15,10 @@ Imports FO4_Base_Library.Canon.CanonInterpretacion
 
 ''' <summary>Phase 2 of the MainForm split: FaceTint compositor EXECUTION — runs the
 ''' face-tint compositor + the skin SoftLight / subsurface pre-passes onto the GL textures,
-''' snapshots/rolls back pristine diffuse pixels, and the live face-tint refresh path. Standalone
+''' rolls the composed textures back to the loader's, and the live face-tint refresh path. Standalone
 ''' class, DI. The skin-override live-preview fast-path (RefreshBodySkinLivePreview et al.) stays in
 ''' MainForm because it is coupled to CollectArmoCandidates (MeshCollection, not yet extracted) and
-''' calls back into ApplyFaceTintOverlay / RestoreCapturedDiffusesToPristine here. See 61-perf-mainform-split.</summary>
+''' calls back into ApplyFaceTintOverlay / RollBackComposedTextures here. See 61-perf-mainform-split.</summary>
 Friend NotInheritable Class NpcFaceTintResolver
     Private ReadOnly _ctx As NpcRenderContext
     Private ReadOnly _materialResolver As NpcMaterialResolver
@@ -66,7 +66,10 @@ Friend NotInheritable Class NpcFaceTintResolver
         ' scars) therefore compose on top of the toned skin instead of being washed out by a
         ' separate full-face SoftLight post-pass (there is NO face-side skin-tone post-pass — the
         ' face skin tone lives entirely in the slot-12 composite, which mutates the face diffuse and
-        ' is why only the FACE needs the pristine snapshot for live edit).
+        ' is why only the FACE is rolled back for a live edit).
+        ' Every pass starts from what the loader uploaded, whoever asked for it (a live edit can compose before the load's own hook fires). On the first one there is nothing to roll back.
+        Dim vista = host.PreviewCtl?.Model
+        If vista IsNot Nothing AndAlso Not RollBackComposedTextures(vista, host) Then Return
         TryApplyFaceTints(state, host)
         ' Render-only: make body skin light like the face (subsurface scattering). Runs before
         ' the SoftLight pass and is NOT gated by its skin-tone guards — see method docs.
@@ -515,13 +518,7 @@ Friend NotInheritable Class NpcFaceTintResolver
             Dim normalSrcId As Integer = If(normalEntry IsNot Nothing AndAlso normalEntry.Loaded, normalEntry.Texture_ID, 0)
             Dim specSrcId As Integer = If(specEntry IsNot Nothing AndAlso specEntry.Loaded, specEntry.Texture_ID, 0)
 
-            ' Snapshot pristine bytes for live-edit rollback BEFORE the pipeline replaces IDs.
-            ' The compositor calls GL.DeleteTexture on the previous fresh ID; without these
-            ' snapshots a live tint edit can't roll back to a clean baseline (every refresh
-            ' would compose on top of the previous bake).
-            CapturePristineDiffusePixels(diffusePath, diffuseEntry.IsSRGB, host)
-            ' Normal/specular get pristine snapshots only when their entries are present in the
-            ' dict (otherwise there's nothing to roll back from on those channels).
+            ' What the loader uploaded stays kept under each channel's composition (Texture_Loaded_Class.PutComposed), the three of them: a live edit composes on it again (RollBackComposedTextures).
 
             ' SYNC: CPU/GPU compositor — el COMPOSITE ES ESPEJO DEL SKINNING: con GPU-skinning va el
             ' compositor GL, con CPU-skinning el compositor CPU (el MISMO que usa el bake). Los dos tienen que
@@ -548,7 +545,7 @@ Friend NotInheritable Class NpcFaceTintResolver
                     baseDiffuseIsLinearOnGpu:=diffuseEntry.IsSRGB,
                     headDiffuseAlphaTest:=(host.CurrentBaseState IsNot Nothing AndAlso host.CurrentBaseState.HeadDiffuseAlphaTest))
 
-                ' Swap fresh IDs into the dict and delete the IDs they replaced. IsFresh=False
+                ' Put the fresh IDs in the dict, over the loader's (PutComposed). IsFresh=False
                 ' means the channel had no contribution and the input ID stayed in place — no
                 ' dict mutation, no delete.
                 ApplyPipelineResultToDict(model, diffusePath, diffuseEntry, pipelineResult.Diffuse)
@@ -1181,8 +1178,6 @@ Friend NotInheritable Class NpcFaceTintResolver
         End Try
     End Function
 
-    ''' <summary>Upload a BGRA byte buffer to a fresh GL Rgba8 (linear, non-sRGB) 2D texture. Mirrors the
-    ''' pristine-restore upload; BGRA source order + PixelFormat.Bgra so the driver stores RGBA correctly.</summary>
     ''' <summary>SIN BASE: las tres semillas de la base nula (<see cref="FaceTintCpuCompositor.BgraSemillaSinBase"/>) subidas a GL, cada una
     ''' al lado de su canal (<see cref="FaceTintCpuCompositor.LadoDelCanalSinBase"/>). Una sola sede para el bake GL
     ''' (FaceGenBuilder.BakeFaceTextures) y el vivo GPU (<see cref="ComponerCaraSinBase"/>). Id 0 = la subida falló; el que llama es dueño
@@ -1544,22 +1539,18 @@ Friend NotInheritable Class NpcFaceTintResolver
         Return any
     End Function
 
-    ''' <summary>Sube un BGRA compuesto por CPU a una textura GL nueva y la swapea en el dict entry (borra la vieja).
+    ''' <summary>Sube un BGRA compuesto por CPU a una textura GL nueva y la pone en la entrada (PutComposed).
     ''' Para N/S: son DATO lineal y sus bytes son los del bake, así que el RGBA8 no pierde nada.</summary>
     Private Sub SwapCpuChannelIntoDict(entry As PreviewModel.Texture_Loaded_Class, bgra As Byte(), w As Integer, h As Integer)
         If entry Is Nothing OrElse bgra Is Nothing OrElse w <= 0 OrElse h <= 0 Then Return
         SwapIntoDict(entry, UploadRgba8Linear(bgra, w, h), w, h)
     End Sub
 
-    ''' <summary>Swapea una textura YA subida en el dict entry y borra la anterior. Mismo contrato que
+    ''' <summary>Pone una textura YA subida en la entrada, sobre la del loader (PutComposed). Mismo contrato que
     ''' ApplyPipelineResultToDict (valores lineales, IsSRGB=False). newId = 0 (falló la subida) no toca nada.</summary>
     Private Sub SwapIntoDict(entry As PreviewModel.Texture_Loaded_Class, newId As Integer, w As Integer, h As Integer)
         If entry Is Nothing OrElse newId = 0 OrElse w <= 0 OrElse h <= 0 Then Return
-        Dim oldId = entry.Texture_ID
-        entry.Texture_ID = newId
-        entry.IsSRGB = False
-        entry.Size = New System.Drawing.Size(w, h)
-        If oldId <> 0 AndAlso oldId <> newId Then Try : OpenTK.Graphics.OpenGL4.GL.DeleteTexture(oldId) : Catch : End Try
+        entry.PutComposed(newId, New System.Drawing.Size(w, h))
     End Sub
 
     Private Sub ApplyPipelineResultToDict(model As PreviewModel,
@@ -1568,14 +1559,9 @@ Friend NotInheritable Class NpcFaceTintResolver
                                           chResult As FaceTintCompositor.FaceTintPipelineChannelResult)
         If chResult Is Nothing OrElse Not chResult.IsFresh Then Return
         If entry Is Nothing OrElse model Is Nothing OrElse String.IsNullOrEmpty(texPath) Then Return
-        Dim oldId = entry.Texture_ID
-        If chResult.TextureId = 0 OrElse chResult.TextureId = oldId Then Return
-        entry.Texture_ID = chResult.TextureId
-        ' The composite output is a plain RGBA8 FBO texture sampled RAW (the live path's final
-        ' G22→Linear convert leaves linear values, no sRGB SRV decode). Keep entry.IsSRGB honest so
-        ' anything that reads it post-composite (without a preceding pristine rollback) sees the truth.
-        entry.IsSRGB = False
-        Try : OpenTK.Graphics.OpenGL4.GL.DeleteTexture(oldId) : Catch : End Try
+        If chResult.TextureId = 0 Then Return
+        ' The composite output is a plain RGBA8 FBO texture sampled RAW (the live path's final G22->Linear convert leaves linear values, no sRGB SRV decode).
+        entry.PutComposed(chResult.TextureId)
     End Sub
 
     ''' <summary>Drop every cached face-tint byte buffer and decoded GL texture for the given host. Call this
@@ -1626,7 +1612,6 @@ Friend NotInheritable Class NpcFaceTintResolver
         ' Espejo CPU del cache GL: MISMA vida per-NPC (ver NpcRenderHost.TintCpuDecodeCache). Si se limpiara
         ' uno y no el otro, el modo CPU se quedaria con decodes de la raza/TXST del NPC anterior.
         h.TintCpuDecodeCache.Clear()
-        h.PristineDiffusePixels.Clear()
         ' SSE: MISMA vida que los de FO4 de arriba. Sus caches de TEXTURA (mascara resampleada + fuente
         ' decodificada) son los unicos que pesan de verdad en este modulo, y sin esto sobrevivian toda la
         ' sesion — en la app, que corre SIN techo de presupuesto, eso es memoria que solo crece navegando.
@@ -1638,89 +1623,11 @@ Friend NotInheritable Class NpcFaceTintResolver
         SseFaceTintComposer.ClearTextureCaches()
     End Sub
 
-    ''' <summary>Decode-once snapshot: read the DDS bytes for <paramref name="diffusePath"/>,
-    ''' run them through the native loader to get the level-0 RGBA8 pixel buffer, and stash
-    ''' (pixels, width, height) in <see cref="_hostProvider().PristineDiffusePixels"/>. No-op when a path is
-    ''' already cached — the on-disk DDS doesn't change for the lifetime of an NPC.
-    '''
-    ''' Called from the per-path compositor entry points before the original Texture_ID gets
-    ''' destroyed. The decode happens exactly once per path per NPC; every subsequent live
-    ''' tint refresh just re-uploads the cached pixels without touching the DDS again.</summary>
-    Private Sub CapturePristineDiffusePixels(diffusePath As String, isSRGB As Boolean, Optional host As NpcRenderHost = Nothing)
-        If host Is Nothing Then host = _hostProvider()
-        If String.IsNullOrEmpty(diffusePath) Then Return
-        If host.PristineDiffusePixels.ContainsKey(diffusePath) Then Return
-
-        Dim loc As FilesDictionary_class.File_Location = Nothing
-        If Not FilesDictionary_class.Dictionary.TryGetValue(diffusePath, loc) Then
-            ' Negative cache so we don't keep retrying paths that don't resolve.
-            host.PristineDiffusePixels(diffusePath) = Nothing
-            Return
-        End If
-
-        Dim ddsBytes As Byte() = Nothing
-        Try
-            ddsBytes = loc.GetBytes()
-        Catch
-        End Try
-        If ddsBytes Is Nothing OrElse ddsBytes.Length = 0 Then
-            host.PristineDiffusePixels(diffusePath) = Nothing
-            Return
-        End If
-
-        ' Decode through the native wrapper. ConvertForBitmap gives us the RGBA8 level-0
-        ' pixels straight back (matching what CreateBitmapFromDDS uses internally) — that's
-        ' exactly what we need for a fast TexImage2D upload. We reuse this rather than
-        ' Loader.LoadTextures because we don't want to maintain GL format swizzles / mipmap
-        ' chains; the live tint refresh only needs the level-0 RGBA8 pixels.
-        Dim tex As DirectXTexWrapperCLI.TextureLoaded
-
-        Try
-            tex = DirectXTexWrapperCLI.Loader.ConvertForBitmap(ddsBytes)
-        Catch ex As Exception
-            host.PristineDiffusePixels(diffusePath) = Nothing
-            Return
-        End Try
-        If tex Is Nothing OrElse Not tex.Loaded OrElse tex.Levels Is Nothing OrElse tex.Levels.Count = 0 Then
-            host.PristineDiffusePixels(diffusePath) = Nothing
-            Return
-        End If
-
-        Dim lvl = tex.Levels(0)
-        If lvl Is Nothing OrElse lvl.Data Is Nothing OrElse lvl.Data.Length = 0 Then
-            host.PristineDiffusePixels(diffusePath) = Nothing
-            Return
-        End If
-        ' Copy the bytes off the native object (the wrapper recycles its own buffer); we want
-        ' a managed array that lives independently of the wrapper's lifetime.
-        Dim pixels(lvl.Data.Length - 1) As Byte
-        Buffer.BlockCopy(lvl.Data, 0, pixels, 0, lvl.Data.Length)
-
-        host.PristineDiffusePixels(diffusePath) = New NpcRenderHost.PristinePixels With {
-            .Pixels = pixels,
-            .Width = lvl.Width,
-            .Height = lvl.Height,
-            .DGXFormat_Original = tex.DxgiCodeOriginal,
-            .DGXFormat_Final = tex.DxgiCodeFinal,
-            .IsSRGB = isSRGB
-        }
-
-        ' Free the wrapper's per-level buffers ASAP — we have our own copy now.
-        Try
-            For Each l In tex.Levels
-                l.Data = Nothing
-            Next
-            tex.Levels.Clear()
-        Catch
-        End Try
-    End Sub
-
-    ''' <summary>Live tint refresh path. Restores every captured diffuse to its untinted
+    ''' <summary>Live tint refresh path. Rolls every composed channel back to its untinted
     ''' baseline, re-runs the face tint compositor and the face/body skin SoftLight passes,
     ''' and refreshes the SkinTintColor / HairTintColor uniforms in place. No geometry reload.
     '''
-    ''' Returns False if any pristine path failed to resolve (caller should fall back to a
-    ''' full reload for correctness on this edit).</summary>
+    ''' Returns False with no state to refresh, or without the view's context.</summary>
     Public Function RefreshFaceTintLivePreview(Optional host As NpcRenderHost = Nothing) As Boolean
         Logger.LogLazy(Function() $"[LIVE-EDIT] RefreshFaceTintLivePreview ENTRY")
         If host Is Nothing Then host = _hostProvider()
@@ -1773,16 +1680,8 @@ Friend NotInheritable Class NpcFaceTintResolver
             NpcRenderHost.EscribirEnLasDosCaches(host, Sub(st) st.SkinToneOffset = SkinToneQnamOffset.CloneOrNothing(ov0.SkinToneOffset))
         End If
 
-        ' Stage 1: roll every face/body diffuse cache entry back to its pristine bytes. Each
-        ' entry's Texture_ID currently points to a tinted/softlighted bake; we re-decode the
-        ' original bytes onto a fresh GL texture, swap it into the entry, and delete the stale
-        ' baked one. After this, the next compositor + softlight passes will start from a
-        ' clean baseline.
-        If Not RestoreCapturedDiffusesToPristine(model, host) Then
-            ' Some path lacked pristine bytes (FilesDictionary miss) — the live preview can't
-            ' guarantee correctness without a full reload.
-            Return False
-        End If
+        ' Stage 1: every composed channel of the face back to what the loader uploaded, so the next composition starts from it.
+        If Not RollBackComposedTextures(model, host) Then Return False      ' no context: nothing was touched
 
         ' Stage 2a: TryApplyBodySkinSoftLight reads state.TextureLightingColor and SoftLights
         ' the body diffuse with that colour. ResolveNPCBaseState normally seeds it from the
@@ -1855,132 +1754,29 @@ Friend NotInheritable Class NpcFaceTintResolver
         Return True
     End Function
 
-    ''' <summary>Roll every pristine-cached diffuse back to its untinted baseline by uploading
-    ''' the cached RGBA8 pixels to a fresh GL texture and installing it in the cache entry. The
-    ''' DDS decode happened exactly once when we captured pristine; from then on every refresh
-    ''' is just a 4MB texture upload (~1ms per face/body diffuse).
-    '''
-    ''' Returns False when a captured path's pristine pixels are missing — caller falls back
-    ''' to full reload.</summary>
-    Friend Function RestoreCapturedDiffusesToPristine(model As PreviewModel, Optional host As NpcRenderHost = Nothing) As Boolean
+    ''' <summary>Puts what the loader uploaded back in the place of every composition of Fallout 4's face, the THREE channels: colour, normal and specular. The next composition starts from it, as the first one did.
+    ''' Skyrim SE's compositions never go in through PutComposed (InstallTexture and the facetint write their own entries): none to roll back.
+    ''' <para>False: the view's context cannot be made current, and nothing was touched.</para></summary>
+    Friend Function RollBackComposedTextures(model As PreviewModel, Optional host As NpcRenderHost = Nothing) As Boolean
         If host Is Nothing Then host = _hostProvider()
-        Dim pristineCount = host.PristineDiffusePixels.Count
-        Logger.LogLazy(Function() $"[ROLLBACK] entry pristineCount={pristineCount}")
-        If host.PristineDiffusePixels.Count = 0 Then
-            ' Nothing was ever composited — nothing to restore. The upcoming ApplyFaceTintOverlay
-            ' will run for the first time and CapturePristineDiffusePixels will populate the
-            ' cache as the compositor walks each path.
-            Logger.LogLazy(Function() $"[ROLLBACK] skip: nothing captured yet")
-            Return True
+        ' The textures rolled back here, and what the caller composes on them right after, are THIS view's. A GL name belongs to its context: with another preview's current (the main view drew last) the deletes take
+        ' that one's textures and the new ones are born in it. No context: False, and nothing is touched.
+#If DEBUG Then
+        ' CierreEnLoteNpcGate --mode live-tint's directed mutant: on whatever context is current
+        If Not NpcGateMutant.Activo("live-tint-on-any-context") AndAlso Not host.PreviewCtl.EnsureContextCurrent() Then Return False
+#Else
+        If Not host.PreviewCtl.EnsureContextCurrent() Then Return False
+#End If
+        Dim compuestas = model.Textures_Dictionary.Where(Function(kv) kv.Value IsNot Nothing AndAlso kv.Value.ComposedOverLoader).ToList()
+#If DEBUG Then
+        ' the other directed mutant of --mode live-tint: only the colour goes back
+        If NpcGateMutant.Activo("live-tint-rolls-back-the-colour-only") Then
+            Dim colores = model.meshes.Select(Function(m) FO4UnifiedMaterial_Class.CorrectTexturePath(If(m.MeshData?.Material?.MaterialBase?.Diffuse_or_Base_Texture, ""))).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            compuestas = compuestas.Where(Function(kv) colores.Contains(kv.Key)).ToList()
         End If
-
-        For Each kv In host.PristineDiffusePixels
-            Dim path = kv.Key
-            Dim pristine = kv.Value
-            If pristine Is Nothing OrElse pristine.Pixels Is Nothing OrElse pristine.Pixels.Length = 0 Then
-                ' Negative cache hit — we tried to capture this path before and failed. Bail
-                ' out so the caller can full-reload instead of silently leaving stale tints.
-                Dim pathLog = path
-                Logger.LogLazy(Function() $"[ROLLBACK] FAIL path='{pathLog}' reason=negative-cache (pristine bytes missing)")
-                Return False
-            End If
-            Dim entry As PreviewModel.Texture_Loaded_Class = Nothing
-            If Not model.Textures_Dictionary.TryGetValue(path, entry) Then
-                Dim pathLog2 = path
-                Logger.LogLazy(Function() $"[ROLLBACK] skip path='{pathLog2}' reason=not-in-dict")
-                Continue For
-            End If
-            If entry Is Nothing Then
-                Dim pathLog3 = path
-                Logger.LogLazy(Function() $"[ROLLBACK] skip path='{pathLog3}' reason=entry-Nothing")
-                Continue For
-            End If
-
-            ' Allocate a fresh GL texture and upload the cached RGBA8 pixels straight into it.
-            ' This is the single hot path on every slider tick — if you change anything here
-            ' measure the slider responsiveness afterwards.
-            Dim newId As Integer = 0
-            Dim uploadOk As Boolean = False
-            Try
-                ' Drain any pre-existing GL error so the post-upload check below only
-                ' reports failures attributable to THIS upload.
-                Dim drainGuard As Integer = 0
-                Do While OpenTK.Graphics.OpenGL4.GL.GetError() <> OpenTK.Graphics.OpenGL4.ErrorCode.NoError
-                    drainGuard += 1
-                    If drainGuard > 32 Then Exit Do
-                Loop
-
-                newId = OpenTK.Graphics.OpenGL4.GL.GenTexture()
-                If newId = 0 Then
-                Else
-                    OpenTK.Graphics.OpenGL4.GL.BindTexture(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, newId)
-                    OpenTK.Graphics.OpenGL4.GL.TexParameter(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, OpenTK.Graphics.OpenGL4.TextureParameterName.TextureMinFilter, CInt(OpenTK.Graphics.OpenGL4.TextureMinFilter.Linear))
-                    OpenTK.Graphics.OpenGL4.GL.TexParameter(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, OpenTK.Graphics.OpenGL4.TextureParameterName.TextureMagFilter, CInt(OpenTK.Graphics.OpenGL4.TextureMagFilter.Linear))
-                    OpenTK.Graphics.OpenGL4.GL.TexParameter(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, OpenTK.Graphics.OpenGL4.TextureParameterName.TextureWrapS, CInt(OpenTK.Graphics.OpenGL4.TextureWrapMode.ClampToEdge))
-                    OpenTK.Graphics.OpenGL4.GL.TexParameter(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, OpenTK.Graphics.OpenGL4.TextureParameterName.TextureWrapT, CInt(OpenTK.Graphics.OpenGL4.TextureWrapMode.ClampToEdge))
-                    Dim handle = System.Runtime.InteropServices.GCHandle.Alloc(pristine.Pixels, System.Runtime.InteropServices.GCHandleType.Pinned)
-                    Try
-                        ' El loader produce orden GDI Format32bppArgb, que en memoria es B,G,R,A: hay que subir
-                        ' con PixelFormat.Bgra para que el driver haga el swap. Con Rgba el cuerpo salia azul.
-                        ' Y se re-sube en el MISMO espacio de color que uso la carga original: los pixeles
-                        ' pristine son los bytes sRGB que decodifico el loader, asi que si el original era un SRV
-                        ' sRGB hay que restaurarlo como Srgb8Alpha8 para que la muestra decodifique a lineal.
-                        ' Restaurar como Rgba8 plano con entry.IsSRGB=True desincronizaba
-                        ' baseDiffuseIsLinearOnGpu y corria el tono en el siguiente composite.
-                        Dim internalFmt = If(pristine.IsSRGB,
-                            OpenTK.Graphics.OpenGL4.PixelInternalFormat.Srgb8Alpha8,
-                            OpenTK.Graphics.OpenGL4.PixelInternalFormat.Rgba8)
-                        OpenTK.Graphics.OpenGL4.GL.TexImage2D(
-                            OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, 0,
-                            internalFmt,
-                            pristine.Width, pristine.Height, 0,
-                            OpenTK.Graphics.OpenGL4.PixelFormat.Bgra,
-                            OpenTK.Graphics.OpenGL4.PixelType.UnsignedByte,
-                            handle.AddrOfPinnedObject())
-                    Finally
-                        handle.Free()
-                    End Try
-                    OpenTK.Graphics.OpenGL4.GL.BindTexture(OpenTK.Graphics.OpenGL4.TextureTarget.Texture2D, 0)
-
-                    ' Certify GL accepted the upload. A silent error here means the texture
-                    ' is allocated but contents are undefined (driver typically zeros it =
-                    ' solid black). Refuse to install it in the cache; caller will FullReload.
-                    Dim postErr = OpenTK.Graphics.OpenGL4.GL.GetError()
-                    If postErr <> OpenTK.Graphics.OpenGL4.ErrorCode.NoError Then
-                    Else
-                        uploadOk = True
-                    End If
-                End If
-            Catch ex As Exception
-            End Try
-
-            If Not uploadOk Then
-                If newId <> 0 Then
-                    Try : OpenTK.Graphics.OpenGL4.GL.DeleteTexture(newId) : Catch : End Try
-                End If
-                Dim pathLog4 = path
-                Logger.LogLazy(Function() $"[ROLLBACK] FAIL path='{pathLog4}' reason=upload-failed")
-                Return False
-            End If
-
-            Dim oldId = entry.Texture_ID
-            entry.Texture_ID = newId
-            entry.Size = New Size(pristine.Width, pristine.Height)
-            entry.DGXFormat_Original = pristine.DGXFormat_Original
-            entry.DGXFormat_Final = pristine.DGXFormat_Final
-            ' Restore the sRGB-ness to match the re-uploaded texture so the next composite's
-            ' baseDiffuseIsLinearOnGpu (= entry.IsSRGB) is correct.
-            entry.IsSRGB = pristine.IsSRGB
-            entry.Loaded = True
-            If oldId <> 0 AndAlso oldId <> newId Then
-                Try : OpenTK.Graphics.OpenGL4.GL.DeleteTexture(oldId) : Catch : End Try
-            End If
-            Dim pathLog5 = path
-            Dim oldIdLog = oldId
-            Dim newIdLog = newId
-            Logger.LogLazy(Function() $"[ROLLBACK] restored path='{pathLog5}' oldTex={oldIdLog} → pristineTex={newIdLog}")
-        Next
-        Logger.LogLazy(Function() $"[ROLLBACK] done OK")
+#End If
+        For Each kv In compuestas : kv.Value.RollBackComposed() : Next
+        Logger.LogLazy(Function() $"[ROLLBACK] {compuestas.Count} composed texture(s) back to the loader's: {String.Join(", ", compuestas.Select(Function(kv) kv.Key))}")
         Return True
     End Function
 

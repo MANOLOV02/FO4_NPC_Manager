@@ -1678,11 +1678,11 @@ Friend NotInheritable Class NpcMaterialResolver
         End If
 
         ' Material override pipeline order (matches engine application order, ola 0c pto 17: 0x140255EC0):
-        '   1. ARMA-direct base swap (MaterialSwapFormID per gender on the ARMA record itself — semantically SET).
+        '   1. The model's own swap (MaterialSwapFormID: per gender on the ARMA record itself, or the OMOD's of one of the actor's pieces — semantically SET).
         '   2. OBTS/OMOD resolution from the parent ARMO in the ENGINE'S ORDER (pre-S7 paso 7c, rv-81:
         '      OmodResolutionApplier.PropiedadesEnOrdenDelMotor - priorities NAM1, passes SET / MUL_ADD-REM / ADD, the combination and its
         '      mothers then the included OMOD): swaps edit the instance's list, ColorRemappingIndex goes into the instance's index.
-        '   3. ONE color remapping index per shape: instance > the matched substitution's CNAM > the ARMA's ColorRemapIndex.
+        '   3. ONE color remapping index per shape: instance > the matched substitution's CNAM > the model's ColorRemapIndex.
         '   4. pre-S7 paso 7a (H-MSWP): the reference's pass - the ACTOR's instance (the NPC's Object Template combination, formType NPC_)
         '      over the piece, with the same sequence and no model swap (ShapeMaterialOverrides.ApplyActorInstance).
         ' (5) Texture/Skin/Hair palette overrides happen later in this method and read whatever

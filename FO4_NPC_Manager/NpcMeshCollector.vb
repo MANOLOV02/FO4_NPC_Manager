@@ -155,7 +155,7 @@ Friend NotInheritable Class NpcMeshCollector
     ''' <summary>pre-S7 paso 11 (F1-H4 unidad 2, el colector; respuesta_plan_q4_q5_q15.md § rv-113 «Que arma el colector»): THE PIECES OF THE
     ''' ACTOR'S BIPED for FO4_Base_Library.BipedScaleTargets, and each shape's piece (-1 = the head parts and all that is not a biped entry).
     ''' <list type="bullet">
-    ''' <item>The worn ARMO in the inventory's order (state.LoadoutArmorFormIDs, the realization MainForm.PrendasParaRender builds: the CNTO
+    ''' <item>The worn ARMO in the inventory's order (state.LoadoutArmorFormIDs, without the ones another took off: result.WornGarments; the realization MainForm.PrendasParaRender builds: the CNTO
     ''' and then the outfit; an ARMO listed twice is one entry, "each new object at the end", FO4 0x14034F290 / 0x140504D80), each with ALL its
     ''' ARMA in the record's order (ArmoFO4.Models, [armo+0x2A8]: the declarant's walk 0x140651F26..F45 reads every addon, whatever its
     ''' race). One piece per drawn ARMA of the ARMO (its 3D, the candidate this collection loaded); an ARMO with none drawn still gives one
@@ -188,10 +188,18 @@ Friend NotInheritable Class NpcMeshCollector
             End If
         Next
         Dim vistos As New HashSet(Of UInteger)
+        ' only what is WORN, seen or not (0x140651F05 -> 0x14034A9F0): a garment that another took off is in the inventory and declares no sculpt. One without slots has nobody to take it off
+        Dim puestas = result.WornGarments.SelectMany(Function(p) p.Addons).Select(Function(c) c.SourceFormID).ToHashSet()
         For Each armoId In state.LoadoutArmorFormIDs
             If Not vistos.Add(armoId) Then Continue For
             Dim armo = TryCast(_ctx.GetParsedArmoEfectivo(armoId), Canon.ArmoFO4)
             If armo Is Nothing Then Continue For
+            Dim sacada = armo.SlotMaskDe() <> 0UI AndAlso Not puestas.Contains(armoId)
+#If DEBUG Then
+            ' EstadoAbGate --vestir [worn-sculpt]'s directed mutant: the whole outfit, worn or not
+            If NpcGateMutant.Activo("sculpt-of-what-is-not-worn") Then sacada = False
+#End If
+            If sacada Then Continue For
             Dim addons = armo.Models.Where(Function(m) m.ModelArmorAddon <> 0UI).
                 Select(Function(m) TryCast(_ctx.GetParsedArma(m.ModelArmorAddon), Canon.ArmaFO4)).Where(Function(a) a IsNot Nothing).ToList()
             Dim dibujadas = seleccion.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Outfit AndAlso c.SourceFormID = armoId AndAlso c.ArmorAddonFormID <> 0UI).ToList()
@@ -216,8 +224,9 @@ Friend NotInheritable Class NpcMeshCollector
     Private Function SeleccionDeLaVista(previewVariant As MainForm.PreviewVariantDefinition, result As MainForm.PreviewResolutionResult,
                                         ByRef tablaDelAttach As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
         Dim state = previewVariant.State
+        Dim sinColgar As New List(Of EquipResolver.EquipItem)
         Dim candidates = CollectMeshCandidates(state, result.Warnings, previewVariant.UseFaceGen, previewVariant.OnlyFaceCollect, previewVariant.OnlyOutfitCollect,
-                                               previewVariant.RaceFilterBypassArmaFormID, result.InstanciaDelActor)
+                                               previewVariant.RaceFilterBypassArmaFormID, result.InstanciaDelActor, sinColgar)
         HeadPartPositionsOf(state, candidates, result.HeadPartPositions)
 
         ' Engine-faithful, per-RACE head-part occlusion: RACE.DATA declares which worn biped slot hides each
@@ -250,7 +259,7 @@ Friend NotInheritable Class NpcMeshCollector
 
         ' Per-segment worn-slot occlusion (Fase 2): the garments worn go with their own mask (WornGarments); ApplyRenderToggleVisibility
         ' recomputes the occlusion mask from the ones whose box is on (a render toggle hiding an item drops its slots).
-        Return SelectWinningCandidates(candidates, tablaDelAttach, result.WornGarments, adentro:=state IsNot Nothing AndAlso state.RazaQueSeVe <> 0UI)
+        Return SelectWinningCandidates(candidates, sinColgar, result.Warnings, tablaDelAttach, result.WornGarments, adentro:=state IsNot Nothing AndAlso state.RazaQueSeVe <> 0UI)
     End Function
 
     ''' <summary>pre-S7 paso 7e (rev7e-01): SeleccionDeLaVista for the gates, without a render (EstadoAbGate --ranura and --hermanas-attach): the
@@ -263,7 +272,8 @@ Friend NotInheritable Class NpcMeshCollector
 
     Private Function CollectMeshCandidates(state As MainForm.NPCVisualState, warnings As List(Of ResolutionNotice), Optional useFaceGen As Boolean = False, Optional onlyFaceCollect As Boolean = False, Optional onlyOutfitCollect As Boolean = False,
                                            Optional raceFilterBypassArmaFormID As UInteger = 0UI,
-                                           Optional ByRef instanciaSellada As ObjectTemplateResolver.CombinationResolution = Nothing) As List(Of MainForm.MeshCandidate)
+                                           Optional ByRef instanciaSellada As ObjectTemplateResolver.CombinationResolution = Nothing,
+                                           Optional sinColgar As List(Of EquipResolver.EquipItem) = Nothing) As List(Of MainForm.MeshCandidate)
         Dim candidates As New List(Of MainForm.MeshCandidate)
         Dim order As Integer = 0
         ' Collect scope (Full / OnlyFace / OnlyOutfit):
@@ -290,7 +300,22 @@ Friend NotInheritable Class NpcMeshCollector
             ' --NPC desnudo-- y solo se notaba cuando la primera resolucion no tenia entrada. Una pregunta,
             ' una sede: si manana falta algo, falta en UN lugar y se arregla ahi.
             For Each armoFormID In state.LoadoutArmorFormIDs
+                Dim desde = candidates.Count
                 CollectArmoCandidates(armoFormID, state, MainForm.MeshCandidateKind.Outfit, candidates, order, warnings, raceFilterBypassArmaFormID)
+                ' with nothing of its own on a biped slot it is worn all the same, at its turn (EquipResolver.PutOn)
+                If sinColgar IsNot Nothing AndAlso Not candidates.Skip(desde).Any(Function(c) c.SlotMask <> 0UI) Then
+                    sinColgar.Add(New EquipResolver.EquipItem With {.ArmoFormID = armoFormID, .Order = order, 
+                                                                    .EquipMask = If(_ctx.GetParsedArmoEfectivo(armoFormID)?.SlotMaskDe(), 0UI), .DrawsNothing = True,
+                                                                    .Tag = New List(Of MainForm.MeshCandidate)})
+                    order += 1
+                End If
+                If state.PutOnByPieces.Contains(armoFormID) Then
+                    Dim ranurasDeLaPiel = candidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin).Aggregate(0UI, Function(acc, c) acc Or c.ArmoOwnSlotMask)
+                    For i = desde To candidates.Count - 1
+                        candidates(i).PutOnByPiece = True
+                        candidates(i).OverTheSkin = (candidates(i).ArmoOwnSlotMask And ranurasDeLaPiel) <> 0UI
+                    Next
+                End If
             Next
         End If
 
@@ -455,7 +480,7 @@ Friend NotInheritable Class NpcMeshCollector
                 eleccionArmo = NpcStateResolver.EleccionDePrendaSinEleccion(armoFo4, _ctx.PluginManager, avisoPrenda)
                 If avisoPrenda IsNot Nothing Then
                     Dim edid = _ctx.PluginManager.GetRecord(armoFormID)?.EditorID
-                    warnings.AddOnce(ResolutionNotice.Info($"{If(String.IsNullOrEmpty(edid), armoFormID.ToString("X8"), edid)}: {avisoPrenda}"))
+                    warnings.AddOnce(ResolutionNotice.Info($"{If(String.IsNullOrEmpty(edid), armoFormID.ToString("X8"), edid)}: {avisoPrenda}").OfGarment(armoFormID))
                 End If
                 ' pre-S7 paso 7d (the coordinator's answer of 12-dic, rev7d-03): reading an election is a QUERY - it takes nothing from the
                 ' session's generator (ObjectTemplateSelectorLaw.ResolucionDe: the election without a draw for what the election does not answer)
@@ -807,6 +832,8 @@ Friend NotInheritable Class NpcMeshCollector
                 CollectOmodChunkCandidates(a.OmodResolution, a.ArmoOwnSlotMask, "ARMO", juego, order, a.ActorInstance, a.EsDeServoarmadura, a.ArmoQueLoTrae)
                 For Each p In juego
                     p.PasadaDeArmaFormID = a.ArmorAddonFormID
+                    p.PutOnByPiece = a.PutOnByPiece
+                    p.OverTheSkin = a.OverTheSkin
                     destino.Add(p)
                 Next
             Next
@@ -849,9 +876,8 @@ Friend NotInheritable Class NpcMeshCollector
     ''' sirve para AFIRMAR, nunca para DESCARTAR.</item>
     ''' <item><b>Compite</b> = emitió algún candidate no-Skin con <c>SlotMask &lt;&gt; 0</c>. Es LITERALMENTE
     ''' el filtro con el que el render arma su torneo (<c>slottedCandidates</c>, en
-    ''' <c>ApplyEquipSlotResolution</c>): un ARMO que no aporta ninguno no genera grupo, no genera
-    ''' <c>EquipItem</c> y NO compite — no ocupa slot y no elimina a nadie. Los chunk-mounts salen con
-    ''' <c>SlotMask = 0</c>, así que DIBUJAN SIN PELEAR EL SLOT.</item>
+    ''' <c>ApplyEquipSlotResolution</c>): un ARMO que no aporta ninguno no cuelga nada en un slot. Igual se pone, con su
+    ''' BOD2, y saca a las que pisa (<c>EquipItem.DrawsNothing</c>, EquipResolver.PutOn). Los chunk-mounts salen con <c>SlotMask = 0</c>.</item>
     ''' </list>
     ''' <para>Vive acá, al lado de la ley, y no en el formulario que la necesita: reconstruirla afuera sería
     ''' otra copia del colector, que es lo que <c>ResolverMalla</c> vino a terminar. Es de sólo lectura sobre
@@ -867,25 +893,24 @@ Friend NotInheritable Class NpcMeshCollector
     ''' leen de <c>state.ContextoLlkcDeRopa</c>; el llamador sólo aporta un estado que describe el loadout que está armando.</para>
     '''
     ''' <para>Una pieza ARMO <b>directa</b> no pasó por ningún LLKC: su contexto es el nulo (0x140508776..799), como la piel del WNAM.</para>
-    ''' <para>⛔ Y devuelve TAMBIÉN LAS TRES MÁSCARAS del torneo, porque son la MISMA respuesta y ya
+    ''' <para>⛔ Y devuelve TAMBIÉN LAS DOS MÁSCARAS del torneo, porque son la MISMA respuesta y ya
     ''' estaban calculadas acá adentro. El selector de atuendos las derivaba por su cuenta con
     ''' <c>EquipResolver.BuildFootprint(addonFormIDs:=Nothing)</c> —la unión de TODOS los Models— mientras
     ''' el render las arma con los candidates que EMITIÓ: el grupo INDX que resolvió OBTS y ya pasado por
     ''' todas las ARMA hermanas que pasan la raza (<c>HermanasQueSeEmiten</c>, pre-S7 paso 7e, rev7e-01; antes el dedup «first claims»). Medido sobre FO4
     ''' (con el dedup viejo): 10 de 1.067 ARMO donde ese filtro pierde bits de la unión, así que la fila podía decir «✗ eliminated» sobre una
-    ''' prenda que el render dibuja. Se agregan con las MISMAS tres expresiones del torneo
+    ''' prenda que el render dibuja. Se agregan con las MISMAS expresiones del torneo
     ''' (ver <c>armoGroups</c>/<c>equipItems</c> más abajo en este archivo) y sobre el MISMO filtro: el
     ''' grupo de un ARMO son sus candidates no-Skin con <c>SlotMask &lt;&gt; 0</c>. Una segunda derivación
     ''' es una segunda ley, y ésta ya divergía.</para>
-    ''' <para>Sin candidates que compitan las tres van en 0 — que es lo mismo que el render hace al no
-    ''' generar grupo: el ARMO no entra al torneo, no ocupa slot y no elimina a nadie.</para></summary>
+    ''' <para>Sin candidates que compitan va en 0 la de oclusión; la de equipar es siempre la del ARMO: puesto
+    ''' sin colgar nada, saca a las que pisa (EquipResolver.PutOn).</para></summary>
     Friend Function EmisionDeArmo(armoFormID As UInteger,
                                   state As MainForm.NPCVisualState,
                                   Optional ctx As ObjectTemplateSelectorLaw.Contexto = Nothing,
                                   Optional avisos As List(Of ResolutionNotice) = Nothing) _
-                                  As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger,
-                                      GeometryMask As UInteger, OcclusionMask As UInteger)
-        If armoFormID = 0UI OrElse state Is Nothing Then Return (False, False, 0UI, 0UI, 0UI)
+                                  As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger, OcclusionMask As UInteger)
+        If armoFormID = 0UI OrElse state Is Nothing Then Return (False, False, 0UI, 0UI)
 #If DEBUG Then
         ' pre-S7 paso 7d (rev7d-03): SocketsCacheGate C4 / OutfitDraftSaveGate C35 P4 - the row's context ignored, the emission resolved with
         ' the state's (the defect C35 was written for)
@@ -910,8 +935,7 @@ Friend NotInheritable Class NpcMeshCollector
         Dim grupo = candidates.Where(Function(c) c.Kind <> MainForm.MeshCandidateKind.Skin AndAlso c.SlotMask <> 0UI).ToList()
         Return (Dibuja:=candidates.Count > 0,
                 Compite:=grupo.Count > 0,
-                EquipMask:=If(grupo.Count > 0, grupo(0).ArmoOwnSlotMask, 0UI),
-                GeometryMask:=grupo.Aggregate(0UI, Function(acc, c) acc Or c.ArmaOwnSlotMask),
+                EquipMask:=If(grupo.Count > 0, grupo(0).ArmoOwnSlotMask, If(_ctx.GetParsedArmoEfectivo(armoFormID)?.SlotMaskDe(), 0UI)),
                 OcclusionMask:=grupo.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask))
     End Function
 
@@ -1002,7 +1026,15 @@ Friend NotInheritable Class NpcMeshCollector
                                            actorInstance As ObjectTemplateResolver.CombinationResolution,
                                            Optional delDeServoarmadura As Boolean = False,
                                            Optional armoQueLoTrae As UInteger = 0UI)
-        Dim propia = If(String.Equals(formType, "NPC_", StringComparison.Ordinal), Nothing, resolution)
+        Dim delActor = String.Equals(formType, "NPC_", StringComparison.Ordinal)
+        Dim propia = If(delActor, Nothing, resolution)
+        ' the piece's own paint: the swap (MODS) and the index (MODC) of its OMOD's model, put on when the piece is hung (0x140434FC0..C7 -> 0x140255E00), before the actor's instance. A worn ARMO's
+        ' piece takes its own in the game too, and none installed has any: not carried here (decision of the user of 29-dec: the robots')
+        Dim conPintura = delActor
+#If DEBUG Then
+        ' EstadoAbGate --pieces [own-paint]'s directed mutant: the piece as its file, the app before
+        If NpcGateMutant.Activo("piece-no-own-paint") Then conPintura = False
+#End If
         For i = 0 To resolution.IncludedOmods.Count - 1
             Dim omod = resolution.IncludedOmods(i)
             If omod Is Nothing OrElse String.IsNullOrEmpty(omod.ModelFileName) Then Continue For ' property-only OMODs
@@ -1018,6 +1050,8 @@ Friend NotInheritable Class NpcMeshCollector
                 .ArmoQueLoTrae = armoQueLoTrae,
                 .SourceFormID = omod.FormID,
                 .ChunkOmodFormID = omod.FormID,
+                .MaterialSwapFormID = If(conPintura, omod.ModelMaterialSwap, 0UI),
+                .ColorRemapIndex = If(conPintura AndAlso omod.ModelColorRemappingIndexPresente, CType(omod.ModelColorRemappingIndex, Single?), Nothing),
                 .MountOwnerSlotMask = ownerSlotMask,
                 .MountApIdx = apIdx,
                 .OmodResolution = propia,
@@ -1663,6 +1697,8 @@ Friend NotInheritable Class NpcMeshCollector
     ''' la que el render recompone en cada apply desde los ítems EFECTIVAMENTE dibujados (que es lo único
     ''' que respeta los toggles). Un solo productor de esa máscara: ApplyRenderToggleVisibility.</para></summary>
     Private Function SelectWinningCandidates(candidates As List(Of MainForm.MeshCandidate),
+                                             sinColgar As List(Of EquipResolver.EquipItem),
+                                             avisos As List(Of ResolutionNotice),
                                              ByRef tablaDelAttach As DuenosDeSlot,
                                              ByRef prendas As List(Of (EquipMask As UInteger, Addons As List(Of MainForm.MeshCandidate))),
                                              Optional adentro As Boolean = False) As List(Of MainForm.MeshCandidate)
@@ -1675,14 +1711,6 @@ Friend NotInheritable Class NpcMeshCollector
         Dim visibleCandidates = candidates.ToList()
 
         ' Primera pasada: candidates CON slot.
-        ' En FO4 las capas [U] (36-40) y [A] (41-45) están diseñadas para coexistir, así que el underarmor
-        ' declara bits que las piezas de over-armor solapan parcialmente.
-        ' Regla "extended underarmor": un candidate que declara BODY o algún bit [U] Y ADEMÁS algún bit
-        ' [A] es un underarmor extendido cuya malla YA cubre esos slots [A] (incluye piernas o brazos). No
-        ' puede coexistir con un over-armor puro [A] que reclame los mismos bits: serían dos geometrías
-        ' superpuestas, con clip visible. Por eso RESERVA sus bits [A] y descarta entero al que los pida.
-        ' Las máscaras concretas viven en EquipResolver (FO4_Base_Library).
-
         ' Skin candidates (NPC_.WNAM / RACE.WNAM via state.SkinFormID) representan la base body
         ' geometry del NPC — NO son piezas equipables que compitan por slots con outfits/armor.
         ' El esquema del record confirma que NPC_.WNAM y RACE.WNAM son slots
@@ -1691,7 +1719,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' Conceptualmente: un actor SIEMPRE tiene body mesh; un outfit lo CUBRE visualmente, no
         ' lo desequipa. `unequipall` deja al NPC en NakedTorso/NakedHands, no invisible.
         ' Por lo tanto: Skin candidates bypasean la slot conflict resolution. Siempre se aceptan
-        ' enteros, y NO contribuyen a shieldedSlots/reservedAbits — quedan fuera del torneo. Si la piel
+        ' enteros, y quedan fuera del torneo. Si la piel
         ' se DIBUJA lo decide el render con la tabla de dueños (NpcMeshCollector.EntradaQueCargaElModelo):
         ' el motor la adjunta primero y un worn item le saca la entrada que carga su malla.
         Dim skinCandidates = visibleCandidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin).ToList()
@@ -1727,23 +1755,29 @@ Friend NotInheritable Class NpcMeshCollector
                 grp.Add(c)
             End If
         Next
-        ' LEY ÚNICA (EquipResolver, FO4_Base_Library). Un EquipItem por ARMO equipado, con sus tres
-        ' máscaras: EquipMask = BOD2 crudo del ARMO (con la que el motor decide el mutex, en los DOS juegos)
-        ' · GeometryMask = unión de los BOD2 de las ARMA del grupo (particiones; es lo que mira la excepción
-        ' anti-clipping) · OcclusionMask = lo que el render venía usando como SlotMask (ARMA ∪ headwear del
-        ' ARMO), que es la que consumen la categoría de display y la UI de outfits.
+        ' LEY ÚNICA (EquipResolver, FO4_Base_Library). Un EquipItem por ARMO equipado: EquipMask = BOD2 crudo del ARMO (con la que el motor decide
+        ' el mutex, en los DOS juegos) · OcclusionMask = lo que el render venía usando como SlotMask (ARMA ∪ headwear del ARMO), que es la que
+        ' consumen la categoría de display y la UI de outfits.
         Dim equipItems = armoGroups.Select(Function(g) New EquipResolver.EquipItem With {
             .ArmoFormID = g.First().SourceFormID,
             .Order = g.Min(Function(c) c.Order),
             .EquipMask = g.First().ArmoOwnSlotMask,
-            .GeometryMask = g.Aggregate(0UI, Function(acc, c) acc Or c.ArmaOwnSlotMask),
             .OcclusionMask = g.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask),
-            .Tag = g}).ToList()
-        ' servoarmadura (§10.1, sv-12): the one place the app's «extended underarmor» rule is turned off, inside (LeyDeServoarmadura.OpcionesDeEquipo)
-        Dim slotResolution = EquipResolver.Resolve(equipItems, LeyDeServoarmadura.OpcionesDeEquipo(adentro))
+            .Tag = g,
+            .IsActorSkin = g.First().SourceFormID <> 0UI AndAlso skinCandidates.Any(Function(c) c.SourceFormID = g.First().SourceFormID)}).Concat(sinColgar).ToList()
+        ' inside the power armor they come put on already, in more steps than an outfit (LeyDeServoarmadura.Puestas)
+        Dim slotResolution As New EquipResolver.EquipResolution
+        If adentro Then slotResolution.Winners.AddRange(equipItems.OrderBy(Function(x) x.Order)) Else slotResolution = EquipResolver.Resolve(equipItems)
         For Each it In slotResolution.Winners
             selected.AddRange(DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))
         Next
+        AvisarLoQueNoSeVe(sinColgar, slotResolution, avisos)
+        Dim deQuienSeAvisa = slotResolution.Winners
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-worn]'s directed mutant: the notices of the whole outfit
+        If NpcGateMutant.Activo("notices-of-the-whole-outfit") Then deQuienSeAvisa = equipItems
+#End If
+        If Not adentro Then AvisarPlacasSinMarco(deQuienSeAvisa, avisos)
         ' Máscaras que consume HeadPartHideMask (mecanismo b): el BOD2 del ARMA de cada pieza renderizada,
         ' NO su SlotMask (que es ARMA ∪ bits headwear del ARMO). El writer de la tabla del biped
         ' (SSE @0x140218DB0) guarda el ARMATURE en `entry+0x18` recorriendo los bits del ARMA; un bit que sólo
@@ -1780,7 +1814,15 @@ Friend NotInheritable Class NpcMeshCollector
         ' whole attach, before any NIF loads; the passes go into the slotless pass below, as the collector's first set
         InstanciasDelAttach(skinCandidates.Concat(slotResolution.Winners.SelectMany(Function(it) DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))).ToList(),
                             duenosDelTorneo, visibleCandidates)
-        prendas = slotResolution.Winners.Select(Function(it) (EquipMask:=it.EquipMask, Addons:=DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))).ToList()
+        ' what hides the head is what is WORN, seen or not (FO4 0x14051F530, SSE 0x14022B5A0): a garment with no model for the race hides the hair all the same, with the box it would have if it were seen (user decision of
+        ' 31-dec-2026; 1.10: what a box turns off covers nothing)
+        prendas = slotResolution.Winners.Select(Function(it) (EquipMask:=it.EquipMask, Addons:=If(it.DrawsNothing,
+            New List(Of MainForm.MeshCandidate) From {New MainForm.MeshCandidate With {.Kind = MainForm.MeshCandidateKind.Outfit, .SourceFormID = it.ArmoFormID, .SlotMask = it.EquipMask, .ArmoOwnSlotMask = it.EquipMask}},
+            DirectCast(it.Tag, List(Of MainForm.MeshCandidate))))).ToList()
+#If DEBUG Then
+        ' EstadoAbGate --head-cover [hc-boxes]'s directed mutant: only what is seen hides
+        If NpcGateMutant.Activo("unseen-hides-nothing") Then prendas = prendas.Where(Function(x) x.Addons.Any(Function(c) c.DictKey <> "")).ToList()
+#End If
 
         ' Per-segment "covered by OTHER items" occlusion (ORDER / other-items rule, engine owner-slot
         ' branch 0x14035E54B) is NOT precomputed here anymore: it is rebuilt every render by
@@ -1800,6 +1842,38 @@ Friend NotInheritable Class NpcMeshCollector
 
         Return selected.OrderBy(Function(c) c.Order).ToList()
     End Function
+
+    Private Function NombreDeArmo(fid As UInteger) As String
+        Dim edid = _ctx.PluginManager.GetRecord(fid)?.EditorID
+        Return If(String.IsNullOrEmpty(edid), fid.ToString("X8"), edid)
+    End Function
+
+    ''' <summary>Tells which garment is worn and not seen, and what it took off: the game does the same, so it is information.</summary>
+    Private Sub AvisarLoQueNoSeVe(sinColgar As List(Of EquipResolver.EquipItem), res As EquipResolver.EquipResolution, avisos As List(Of ResolutionNotice))
+        If avisos Is Nothing Then Return
+        For Each it In sinColgar
+            Dim saca = res.Losers.Where(Function(x) res.TakenOffBy(x) Is it).Select(Function(x) NombreDeArmo(x.ArmoFormID)).Distinct().ToList()
+            If saca.Count > 0 Then avisos.AddOnce(ResolutionNotice.Info($"{NombreDeArmo(it.ArmoFormID)} has no model for this race; it is worn unseen and takes off {String.Join(", ", saca)}, as in the game.").OfGarment(it.ArmoFormID))
+        Next
+    End Sub
+
+    ''' <summary>Servoarmadura (decision of the user of 21-dec): an actor outside the power armor that wears power armor pieces and no frame -
+    ''' loose plates its outfit brings - is drawn as the game hangs them (§11.4, re_segunda_vestida.md §4: the bones its skeleton lacks hang from
+    ''' [biped+8], §11.7), and the bar says that those plates need the frame. Of what is worn, <paramref name="puestas"/>, not of what another garment took off (user decision of 31-dec-2026). Fallout 4 only
+    ''' (no other game has the keywords).</summary>
+    Private Sub AvisarPlacasSinMarco(puestas As List(Of EquipResolver.EquipItem), avisos As List(Of ResolutionNotice))
+        If avisos Is Nothing OrElse puestas.Count = 0 OrElse Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return
+        Dim obj = LeyDeServoarmadura.Objetos(_ctx.PluginManager)
+        If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI Then Return
+        Dim sueltas As New List(Of String)
+        For Each it In puestas
+            Dim a = _ctx.GetParsedArmoEfectivo(it.ArmoFormID)
+            If Not LeyDeServoarmadura.EsDeServoarmadura(a, obj.KeywordDeArmadura) Then Continue For
+            If LeyDeServoarmadura.KeywordsDe(a).Contains(obj.KeywordDeMarco) Then Return       ' a frame is worn: no loose plates
+            sueltas.Add(NombreDeArmo(it.ArmoFormID))
+        Next
+        If sueltas.Count > 0 Then avisos.AddOnce(ResolutionNotice.Info($"Power armor: {String.Join(", ", sueltas)} need the power armor frame; drawn without it, as the game does."))
+    End Sub
 
     ''' <summary>THE ONE LAW OF WHAT THE GARMENTS HIDE OF A HEAD PART, both games: the whole piece (Oculta) or, of a Fallout 4 hair with the two parts, one of them (Recorte). <paramref name="worn"/> = the BOD2 of
     ''' the garments in view (<see cref="NpcRenderHost.ConstruirAdjuntos"/>.GroupSlots) and <paramref name="tabla"/> their table of owners: a garment hides what it hides while it is seen, whatever its box - a power
@@ -2171,6 +2245,8 @@ Friend NotInheritable Class NpcMeshCollector
         Dim touchesHand = (slot And HAND_MASK) <> 0UI
         Dim touchesHeadwear = (slot And HEADWEAR) <> 0UI
         Dim touchesBodyParts = touchesBody OrElse touchesU OrElse touchesA OrElse touchesHand
+        ' what a piece of the actor puts on is the actor, no garment of its outfit: over its skin it is its skin, with the skin's box; else it has no box, as a robot's legs
+        If candidate.PutOnByPiece Then Return If(candidate.OverTheSkin, MainForm.ShapeRenderCategory.BodySkin, MainForm.ShapeRenderCategory.Other)
 
         ' Headwear: Kind=Outfit con bits exclusivos cabeza/cara/CUELLO (HairTop/HairLong/FaceGenHead/
         ' Headband/Eyes/Beard/Mouth/Neck) y SIN tocar bits del cuerpo. Las prendas de cuello (slot 50,

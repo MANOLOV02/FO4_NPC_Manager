@@ -16,7 +16,7 @@ Imports OpenTK.Mathematics
 ''' re-applies materials in place (no VBO regen) — then rolls back + re-bakes the face tint + skin
 ''' SoftLight. Orchestrates across resolvers: NpcMeshCollector (CollectArmoCandidates),
 ''' NpcMaterialResolver (ApplyShapeMaterialOverrides / ResolveActorSkinTextureSet / ghoul head-rear),
-''' NpcFaceTintResolver (RestoreCapturedDiffusesToPristine / ApplyFaceTintOverlay). The GL submission
+''' NpcFaceTintResolver (RollBackComposedTextures / ApplyFaceTintOverlay). The GL submission
 ''' (PostTextureUploadAction / MarkDirty / InvalidateRender) goes through host.PreviewCtl. DI: ctx +
 ''' the three resolvers + host-provider + shared _appliedPresets + Func delegates for the MainForm-
 ''' resident LM-skin-template resolver and the live _previewRequestVersion token. Was kept in MainForm
@@ -127,6 +127,8 @@ Friend NotInheritable Class NpcSkinLivePreview
             Dim cat As MainForm.ShapeRenderCategory = MainForm.ShapeRenderCategory.Other
             renderData.ShapeCategory.TryGetValue(shape, cat)
             If cat <> MainForm.ShapeRenderCategory.BodySkin AndAlso cat <> MainForm.ShapeRenderCategory.NakedHands Then Continue For
+            Dim suCandidato As MainForm.MeshCandidate = Nothing
+            If renderData.ShapeCandidate.TryGetValue(shape, suCandidato) AndAlso suCandidato.PutOnByPiece Then Continue For      ' over the skin, and not the skin the record names
             Dim key As String = ""
             renderData.MeshDictKeys.TryGetValue(shape, key)
             If String.IsNullOrEmpty(key) Then Continue For
@@ -273,8 +275,8 @@ Friend NotInheritable Class NpcSkinLivePreview
         ' [TEST: fastpath-skin-softlight] Re-bake softlight + face tints after the skin swap.
         ' Original fastpath called RefreshRender (paint-only) and skipped TryApplyBodySkinSoftLight,
         ' so the new body diffuse rendered without the QNAM softlight that the full render bakes.
-        ' Replicates the RefreshFaceTintLivePreview pattern: rollback every captured diffuse to
-        ' pristine, then route through MarkDirty(Textures) + InvalidateRender so Process_Textures_GL
+        ' Replicates the RefreshFaceTintLivePreview pattern: rollback every composed channel to what
+        ' the loader uploaded, then route through MarkDirty(Textures) + InvalidateRender so Process_Textures_GL
         ' picks up any new diffuse paths (Texture-only branch, async upload + PostTextureUploadAction
         ' hook fires when ready). Caso (1) mismo path → hook sync inmediato; caso (2) path nuevo →
         ' espera al upload y rebakea sobre la textura nueva.
@@ -282,7 +284,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         If model Is Nothing Then
             Return False
         End If
-        If Not _faceTintResolver.RestoreCapturedDiffusesToPristine(model, host) Then
+        If Not _faceTintResolver.RollBackComposedTextures(model, host) Then
             Return False
         End If
 
@@ -420,7 +422,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         ' se lee como un invariante que no existe.
         ' Tampoco pisa FaceGen: la textura compuesta no vive en el material (SSE va por `SseFoldedDiffuseKey`
         ' en MaterialData, FO4 compone en la textura GL keyed por path), y el caller vuelve a correr
-        ' RestoreCapturedDiffusesToPristine + ApplyFaceTintOverlay después de esto.
+        ' RollBackComposedTextures + ApplyFaceTintOverlay después de esto.
         Dim byCandidate As New Dictionary(Of MainForm.MeshCandidate, List(Of IRenderableShape))()
         Dim needsRefresh As New HashSet(Of MainForm.MeshCandidate)()
         For Each shape In renderData.Shapes
