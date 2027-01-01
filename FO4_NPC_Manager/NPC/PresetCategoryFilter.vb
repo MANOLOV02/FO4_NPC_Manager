@@ -721,9 +721,9 @@ Public Module PresetCategoryFilter
 
         End Select
         Throw New ArgumentOutOfRangeException(NameOf(cat), cat,
-            "No hay tabla de canales para esta categoria. Una categoria nueva SIN canales es una que " &
-            "el predicado del COMMIT nunca ve cambiar: el desprendimiento no se latchea y el motor le " &
-            "pisa la edicion al usuario.")
+            "There is no channel table for this category. A new category WITHOUT channels is one " &
+            "the COMMIT predicate never sees change: the detachment does not latch and the engine " &
+            "overwrites the user's edit.")
     End Function
 
     ''' <summary>Los campos de <c>LooksmenuPreset</c>, por nombre. Cacheado: la tabla se recorre por cada
@@ -739,7 +739,7 @@ Public Module PresetCategoryFilter
             ' ⛔ Revienta con nombre en vez de devolver Nothing: un canal mal escrito que se saltea en silencio
             ' es un canal que el predicado del COMMIT no mira, y el sintoma aparece recien en el ESP.
             Throw New InvalidOperationException(
-                "La tabla de canales nombra un campo que LooksmenuPreset no tiene: " & nombre)
+                "The channel table names a field LooksmenuPreset does not have: " & nombre)
         End If
         Return f
     End Function
@@ -847,7 +847,7 @@ Public Module PresetCategoryFilter
                                         cat As PresetCategory, isSse As Boolean,
                                         Optional soloHeredables As Boolean = False,
                                         Optional canalesQueNoCuentan As String() = Nothing) As String
-        If a Is Nothing OrElse b Is Nothing Then Return If(a Is b, Nothing, "(uno de los dos presets es Nothing)")
+        If a Is Nothing OrElse b Is Nothing Then Return If(a Is b, Nothing, "(one of the two presets is Nothing)")
         ' ⛔ Canales que el llamador declara irrelevantes PARA SU PREGUNTA, con su cita. Viaja por aca
         ' y no por una copia del bucle: esta funcion tiene ademas el filtro `EsCanalDeValor`, y una copia
         ' se lo comeria en silencio.

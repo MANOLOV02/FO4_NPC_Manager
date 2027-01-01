@@ -52,7 +52,7 @@ Public Class MswpDraft
     ''' <summary>Un cambio de materiales nuevo, vacío.</summary>
     Public Shared Function Nuevo(formID As UInteger, game As Canon.WbGame) As MswpDraft
         Dim r = Canon.CanonRecords.MswpNuevo(game)
-        Borradores.ExigirRecord(r, "MSWP", $"el formato de {game} no declara ese record")
+        Borradores.ExigirRecord(r, "MSWP", $"the {game} format does not declare that record")
         Return New MswpDraft With {.Record = r,
                                    .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
@@ -65,7 +65,7 @@ Public Class MswpDraft
         Dim abierto = Canon.CanonRecords.Mswp(rec, plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
-        Borradores.ExigirRecord(copia, "MSWP", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "MSWP", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New MswpDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                    .IsOverride = True, .IsNew = False}
     End Function
@@ -90,7 +90,7 @@ Public Class MswpDraft
     ''' <c>TxstDraft</c>; el porqué —incluido el defecto del clon que nacía <c>Deleted</c> por heredar
     ''' <c>RecordFlags</c>— está en <c>ArmoDraft</c>.</summary>
     Private Shared Function ClonDesdeCopia(copia As Canon.IMswp, formIDNuevo As UInteger) As MswpDraft
-        Borradores.ExigirRecord(copia, "MSWP", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "MSWP", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Dim d As New MswpDraft With {.Record = copia, .FormID = formIDNuevo,
                                      .IsOverride = False, .IsNew = True}
         Borradores.ReidentificarComoClon(d.Record, formIDNuevo)
@@ -103,7 +103,7 @@ Public Class MswpDraft
         ' `_openSnapshot = _draft.Clone()`, y `RevertOrDiscardCurrentDraft` lo vuelve a meter en el
         ' mapa que consultan el render y el guardado.
         Dim copiaClone = Record?.Copia()
-        Borradores.ExigirRecord(copiaClone, "MSWP", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copiaClone, "MSWP", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New MswpDraft With {
             .Record = copiaClone,
             .FormID = FormID,

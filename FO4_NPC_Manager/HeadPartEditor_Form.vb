@@ -148,8 +148,8 @@ Public Class HeadPartEditor_Form
         _res = mainForm.HeadPartsResolution
         If _res Is Nothing Then
             Throw New InvalidOperationException(
-                "El editor de head parts necesita la sede de resolución de MainForm: sin ella no vería " &
-                "los borradores ni en los pickers ni en el preview.")
+                "The head part editor needs MainForm's resolution: without it, it would see " &
+                "the drafts neither in the pickers nor in the preview.")
         End If
         _npcFormID = npcFormID
         _raceFormID = raceFormID

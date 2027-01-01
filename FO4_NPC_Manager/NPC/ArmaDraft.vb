@@ -55,7 +55,7 @@ Public Class ArmaDraft
     ''' <summary>Un complemento de armadura nuevo, vacío.</summary>
     Public Shared Function Nuevo(formID As UInteger, game As Canon.WbGame) As ArmaDraft
         Dim r = Canon.CanonRecords.ArmaNuevo(game)
-        Borradores.ExigirRecord(r, "ARMA", $"el formato de {game} no declara ese record")
+        Borradores.ExigirRecord(r, "ARMA", $"the {game} format does not declare that record")
         Return New ArmaDraft With {.Record = r,
                                    .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
@@ -68,7 +68,7 @@ Public Class ArmaDraft
         Dim abierto = Canon.CanonRecords.Arma(rec, plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
-        Borradores.ExigirRecord(copia, "ARMA", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "ARMA", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New ArmaDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                    .IsOverride = True, .IsNew = False}
     End Function
@@ -92,7 +92,7 @@ Public Class ArmaDraft
     ''' <summary>La cola COMÚN de todo clon: exigir la copia y darle identidad nueva. Gemela de la de
     ''' <c>ArmoDraft</c>; el porqué está allá.</summary>
     Private Shared Function ClonDesdeCopia(copia As Canon.IArma, formIDNuevo As UInteger) As ArmaDraft
-        Borradores.ExigirRecord(copia, "ARMA", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "ARMA", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Dim d As New ArmaDraft With {.Record = copia, .FormID = formIDNuevo,
                                      .IsOverride = False, .IsNew = True}
         Borradores.ReidentificarComoClon(d.Record, formIDNuevo)
@@ -105,8 +105,8 @@ Public Class ArmaDraft
     Public Shared Function ClonDeBorrador(origen As ArmaDraft, formIDNuevo As UInteger) As ArmaDraft
         If origen Is Nothing OrElse origen.Record Is Nothing Then
             Throw New ArgumentException(
-                "ClonDeBorrador necesita un borrador CON record: sin él no hay árbol que copiar y el " &
-                "editor abriría vacío en vez de con la copia que el usuario pidió.", NameOf(origen))
+                "ClonDeBorrador needs a draft WITH a record: without it there is no tree to copy and the " &
+                "editor would open empty instead of with the copy the user asked for.", NameOf(origen))
         End If
         Return ClonDesdeCopia(origen.Record.Copia(), formIDNuevo)
     End Function
@@ -121,7 +121,7 @@ Public Class ArmaDraft
         ' `_openSnapshot = _draft.Clone()`, y `RevertOrDiscardCurrentDraft` lo vuelve a meter en el
         ' mapa que consultan el render y el guardado.
         Dim copiaClone = Record?.Copia()
-        Borradores.ExigirRecord(copiaClone, "ARMA", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copiaClone, "ARMA", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New ArmaDraft With {
             .Record = copiaClone,
             .FormID = FormID,

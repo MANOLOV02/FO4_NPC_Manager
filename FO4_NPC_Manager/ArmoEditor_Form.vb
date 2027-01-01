@@ -755,7 +755,7 @@ Public Class ArmoEditor_Form
         ' terminal. `GetParsedArmoForEditor` consulta el borrador primero.
         If _mainForm Is Nothing Then Return $"[{fid:X8}]"
         Dim v = _mainForm.GetParsedArmoForEditor(fid)
-        If v Is Nothing Then Return $"[{fid:X8}] (no resuelve)"
+        If v Is Nothing Then Return $"[{fid:X8}] (does not resolve)"
         If String.IsNullOrEmpty(v.EditorID) Then Return $"[{fid:X8}]"
         Return $"{v.EditorID} [{fid:X8}]"
     End Function
@@ -1253,8 +1253,8 @@ Public Class ArmoEditor_Form
         ' sin recorrer: la forma exacta en que un gate pasa en vacío.
         If rec Is Nothing OrElse v Is Nothing Then
             Throw New ArgumentException(
-                "AplicarReferencias necesita el record de ARMO y su portador: con alguno en Nothing el " &
-                "volcado no corre y el editor descartaría en silencio lo que el usuario acaba de escribir.")
+                "AplicarReferencias needs the ARMO record and its carrier: with either of them Nothing the " &
+                "dump does not run and the editor would silently discard what the user just typed.")
         End If
         Dim fo4 = TryCast(rec, Canon.ArmoFO4)
         Canon.CanonInterpretacion.PonerReferenciaRequerida(v.Raza, Sub(x) rec.Race = x)

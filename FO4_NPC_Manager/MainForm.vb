@@ -1962,30 +1962,18 @@ Public Class MainForm
         ' Clip seleccionado = PAUSADO en frame 0 (no es "playing"). PlayingAnimation sigue la lógica
         ' del botón Play (True solo al reproducir), igual que WM — si no, el RenderTimer queda parado
         ' en pausa y no se puede rotar/zoom. Acá NO se setea True.
-        ' El motor NO reproduce el tramo que el hkbClipGenerator recorta (cropStart/cropEnd), ni loopea un
-        ' clip PING_PONG: rebota. Las dos cosas las resuelve el player; acá solo se le pasan los SEGUNDOS
-        ' declarados y se lee el rango que salga. ⛔ Este metodo NO divide: toda la aritmetica vive en
-        ' SetPlayableRange, para que el snap y el clamp esten en un solo lugar.
-        _animPlayer.SetPlayableRange(clip.CropStartLocalTime, clip.CropEndLocalTime)
+        ' El archivo se reproduce ENTERO (la lista no ofrece recortes: decision del usuario del 31-dic); un clip PING_PONG no loopea, rebota: lo resuelve el player.
         _animPlayer.PingPong = clip.IsPingPong
-        Dim primerFrame = _animPlayer.FirstPlayableFrame
-        Dim ultimoFrame = _animPlayer.LastPlayableFrame
+        Dim ultimoFrame = Math.Max(0, _animPlayer.FrameCount - 1)
         _animSuppress = True
-        ' ⛔ Maximum PRIMERO: el setter de Minimum hace `If _maximum < _minimum Then _maximum = _minimum`
-        ' (TinySliderTextBox.vb:104), asi que subir el minimo con el maximo viejo abajo lo ARRASTRA. Y el
-        ' setter de Value levanta ValueChanged (:146): por eso las tres van dentro del mismo _animSuppress.
+        ' El setter de Value levanta ValueChanged (TinySliderTextBox.vb:146): por eso las tres van dentro del mismo _animSuppress.
         SliderAnimFrame.Maximum = ultimoFrame
-        SliderAnimFrame.Minimum = primerFrame
-        SliderAnimFrame.Value = primerFrame
+        SliderAnimFrame.Minimum = 0
+        SliderAnimFrame.Value = 0
         _animSuppress = False
-        ' ⛔ > Minimum, no > 0: con crop el minimo deja de ser 0, y un clip cuyo rango honrado sea de UN
-        ' solo frame en un indice > 0 habilitaria Play sobre algo congelado (OnAppIdle girando en Sleep(1)).
-        ' Medido: 155 de 212 clips con crop dejan Minimum > 0, y hay 3 clips vanilla con rango de 1 frame
-        ' (Actors\LibertyPrime\Animations\Idle.hkx, clips Equip y Unequip). Que esos queden sin transporte
-        ' es engine-faithful: el motor tampoco tiene nada que reproducir ahi.
-        SliderAnimFrame.Enabled = ultimoFrame > primerFrame
-        NumericAnimFrameMs.Enabled = ultimoFrame > primerFrame
-        ButtonAnimPlay.Enabled = ultimoFrame > primerFrame
+        SliderAnimFrame.Enabled = ultimoFrame > 0
+        NumericAnimFrameMs.Enabled = ultimoFrame > 0
+        ButtonAnimPlay.Enabled = ultimoFrame > 0
         ' Velocidad AUTORADA del clip. ⛔ La ley de "que velocidad se reproduce de verdad" (0/NaN/Inf => x1,
         ' el resto tal cual CON SIGNO) vive en UN solo lugar: BehaviorClipEnumerator.VelocidadEfectiva, que
         ' deja el resultado en clip.VelocidadReproduccion. Es la MISMA que usa la clave del dedup. Repetirla
@@ -1993,7 +1981,7 @@ Public Class MainForm
         ' reproducen igual (o al reves) y ningun gate lo veria.
         _animClipSpeed = CDbl(clip.VelocidadReproduccion)
         ApplyAnimPlaybackInterval()   ' FPS por defecto = FPS nativo × playbackSpeed (editable después)
-        ApplyAnimFrame(primerFrame)
+        ApplyAnimFrame(0)
         ' Al cambiar de clip, re-encuadra la cámara RESPETANDO los flags de cámara (Settings_Camara:
         ' FreezeCamera / ResetZoom / ResetAngles) — igual que WM/el pipeline en selección. ResetCamera()
         ' sin Force honra esos flags (si FreezeCamera está on, no toca la cámara).
@@ -2333,7 +2321,7 @@ Public Class MainForm
         ' Se limpian los caracteres que no sobreviven a un nombre de pose (la flecha y el punto medio).
         ' the mirrored entry keeps its words without the parentheses the name adds around the suffix
         Dim rotulo = If(clip Is Nothing OrElse clip.Generador Is Nothing, "", BehaviorClipEnumerator.RotuloDeEspejos(clip.Generador.CuantosEspejos))
-        Dim v = If(clip Is Nothing, "", clip.VarianteSufijo).Replace(" · ", " ").Replace("◀", "rev").Replace("↔", "pp")
+        Dim v = If(clip Is Nothing, "", clip.VarianteSufijo).Replace(" · ", " ").Replace("◀ reversed", "reversed").Replace("◀", "reversed").Replace("↔ ", "")
         If rotulo <> "" Then v = v.Replace(rotulo, rotulo.Trim("("c, ")"c))
         v = v.Trim()
         Return If(v = "", $"{nm}_f{frame}", $"{nm} ({v})_f{frame}")

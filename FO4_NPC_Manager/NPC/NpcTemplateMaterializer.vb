@@ -284,7 +284,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                                           Optional plantillaDeLaRaiz As UInteger = 0UI) As TraitsResolution
         Dim res As New TraitsResolution
         If firmaDe Is Nothing Then Throw New ArgumentNullException(NameOf(firmaDe),
-            "La sede de cadena necesita la firma del record: sin ella un puntero a LVLN y uno ilegible son la misma clase.")
+            "The chain resolution needs the record's signature: without it a pointer to an LVLN and an unreadable one are the same class.")
         If npc Is Nothing OrElse npc.Record Is Nothing Then
             res.Outcome = MaterializeOutcome.Unresolvable
             res.LogReason = "no NPC record"
@@ -330,7 +330,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                 (Not String.Equals(firma, "NPC_", StringComparison.Ordinal) AndAlso
                  Not String.Equals(firma, "LVLN", StringComparison.Ordinal))
             If srcFid = 0UI Then
-                porQueMurio = $"el eslabon 0x{current.FormID:X8} tiene el bit sin TPLT/TPTA"
+                porQueMurio = $"link 0x{current.FormID:X8} has the bit without TPLT/TPTA"
             Else
                 If Not seen.Add(srcFid) Then
                     res.Outcome = MaterializeOutcome.Unresolvable
@@ -345,7 +345,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                     Dim pick As UInteger = 0UI
                     If resolveLvlnPick IsNot Nothing Then pick = resolveLvlnPick(category, srcFid)
                     If pick = 0UI Then
-                        porQueMurio = $"el eslabon 0x{srcFid:X8} no resuelve (ilegible, o lista sin hoja)"
+                        porQueMurio = $"link 0x{srcFid:X8} does not resolve (unreadable, or a list without a leaf)"
                     Else
                         If Not seen.Add(pick) Then
                             res.Outcome = MaterializeOutcome.Unresolvable
@@ -354,7 +354,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                         End If
                         next_ = getParsedNpc(pick)
                         If next_ Is Nothing Then
-                            porQueMurio = $"la hoja 0x{pick:X8} no se puede parsear"
+                            porQueMurio = $"leaf 0x{pick:X8} cannot be parsed"
                         Else
                             wentThroughLeveledList = True
                         End If
@@ -399,7 +399,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
                                      MaterializeOutcome.MaterializedFromLeveledPick,
                                      MaterializeOutcome.Materialized)
                     res.Source = current
-                    res.LogReason = $"{porQueMurio}; se toma el ultimo resuelto 0x{current.FormID:X8}"
+                    res.LogReason = $"{porQueMurio}; the last one resolved is used, 0x{current.FormID:X8}"
                     Return res
                 End If
                 ' A profundidad 0 no se resolvio NADA: devolver el propio NPC como su fuente seria decir que
@@ -1049,7 +1049,7 @@ Friend NotInheritable Class NpcTemplateMaterializer
         Dim copiados = d.CopiarCamposDeSubrecord(s, "AIDT", If(EsSse(d), CamposAidtSse, CamposAidtFo4))
         If copiados = 0 AndAlso Canon.WbEdit.FindSubrecord(TryCast(s, Canon.CanonView)?.Node, "AIDT") IsNot Nothing Then
             Throw New InvalidOperationException(
-                "MaterializeAIData: el origen trae AIDT y no se copio ningun campo (nombres del esquema cambiados?)")
+                "MaterializeAIData: the source has AIDT and no field was copied (were the schema's names changed?)")
         End If
         CopiarReferencia(d, s.CombatStylePresente, s.CombatStyle, "ZNAM", Sub(v) d.CombatStyle = v)
         CopiarReferencia(d, s.GiftFilterPresente, s.GiftFilter, "GNAM", Sub(v) d.GiftFilter = v)

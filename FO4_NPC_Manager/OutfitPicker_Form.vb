@@ -274,8 +274,8 @@ Public Class OutfitPicker_Form
         ' sobre ESTE NPC, y sin él no hay a quién preguntarle. Tiraría igual una línea más abajo al leer
         ' la raza, pero callado y sin decir qué faltó.
         If visualState Is Nothing Then Throw New ArgumentNullException(NameOf(visualState),
-            "El selector de atuendos necesita el estado con el que el render dibujó al NPC: sin él no puede " &
-            "preguntarle al colector qué prenda se ve y cuál pelea el slot.")
+            "The outfit picker needs the state the render drew the NPC with: without it, it cannot " &
+            "ask the collector which piece is seen and which one fights for the slot.")
         _visualState = visualState
         _raceFormID = visualState.RaceFormID
         _isFemale = visualState.IsFemale
@@ -1003,7 +1003,7 @@ Public Class OutfitPicker_Form
             ' dar todo por vivo repone el defecto. Las dos direcciones son destructivas, así que se tira.
             If tieneReferrerFuera Is Nothing Then
                 Throw New ArgumentNullException(NameOf(tieneReferrerFuera),
-                    "PlanDeCierreDeListas necesita el censo de referrers para decidir qué lista creada quedó abandonada.")
+                    "PlanDeCierreDeListas needs the referrers census to decide which created list was left abandoned.")
             End If
             ' ⛔ BARRIDO SOBRE LAS CREADAS ÚNICAMENTE. Las PROMOVIDAS no entran: no las creó este
             ' diálogo, el usuario aceptó sus ediciones, y darlas por abandonadas le borra el trabajo.
@@ -1434,9 +1434,9 @@ Public Class OutfitPicker_Form
                 Dim filas = TryCast(it.Tag, List(Of Object))
                 If filas Is Nothing Then
                     Throw New InvalidOperationException(
-                        "El Tag de la unidad de equip no es la lista de filas que `AgruparPorArmo` escribe. " &
-                        "Es un cambio de contrato: el veredicto y la máscara saldrían incompletos y nadie " &
-                        "se enteraría.")
+                        "The equip unit's Tag is not the list of rows `AgruparPorArmo` writes. " &
+                        "It is a contract change: the verdict and the mask would come out incomplete and nobody " &
+                        "would notice.")
                 End If
                 Dim mascara = EquipResolver.MutexMaskOf(it)
                 For Each o In filas
@@ -1885,11 +1885,11 @@ Public Class OutfitPicker_Form
     Private Sub ExigirGrillaLimpiaParaSembrar()
         If _pieces.Count = 0 Then Return
         Throw New InvalidOperationException(
-            $"SembrarInam corrió con {_pieces.Count} pieza(s) ya en la grilla. Asume `_pieces` limpio: " &
-            "sobre esa premisa el contexto de toda prenda es la lista vacía (al sembrar no hay ninguna " &
-            "realización sorteada). Con piezas vivas, el mapa trae los contextos de las filas VIEJAS y " &
-            "las nuevas se marcan con ellos — hay que decidir la ley del contexto para ese caso, no " &
-            "dejar que la herede por accidente.")
+            $"SembrarInam ran with {_pieces.Count} piece(s) already in the grid. It assumes a clean `_pieces`: " &
+            "on that premise the context of every piece is the empty list (when seeding there is no " &
+            "rolled realization). With live pieces, the map brings the contexts of the OLD rows and " &
+            "the new ones are marked with them — the context's law for that case has to be decided, not " &
+            "left to be inherited by accident.")
     End Sub
 
     ''' <summary>Siembra en la grilla lo que el plan diga. NO decide nada: la decisión entera vive en
@@ -2252,7 +2252,7 @@ Public Class OutfitPicker_Form
         ' cableado roto en el defecto de re-sortear de más, callado y con el gate en verde.
         If listaEditada <> TodasLasListas AndAlso dependeDe Is Nothing Then
             Throw New ArgumentNullException(NameOf(dependeDe),
-                "PlanDeReMuestreo necesita el predicado de dependencia para decidir sobre una lista concreta.")
+                "PlanDeReMuestreo needs the dependency predicate to decide on a concrete list.")
         End If
         If piezas Is Nothing Then Return
         Dim i As Integer = -1

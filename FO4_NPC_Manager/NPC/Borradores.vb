@@ -79,8 +79,8 @@ Public Module Borradores
     Public Sub ExigirRecord(Of T As Class)(record As T, tipo As String, motivo As String)
         If record IsNot Nothing Then Return
         Throw New BorradorSinRecordException(
-            $"No se puede armar un borrador de {tipo}: {motivo}. Un borrador sin record no es un " &
-            "borrador — se registraría igual y lo consultarían el render y el guardado.")
+            $"Cannot build a {tipo} draft: {motivo}. A draft without a record is not a " &
+            "draft — it would be registered anyway and the render and the save would query it.")
     End Sub
 
     ''' <summary>Sin <c>PluginManager</c> NO HAY BORRADOR: tira.
@@ -95,8 +95,8 @@ Public Module Borradores
     Public Sub ExigirPluginsNormalizados(plugins As PluginManager)
         If plugins IsNot Nothing Then Return
         Throw New ArgumentNullException(NameOf(plugins),
-            "Un árbol sin normalizar no es un borrador editable: sus referencias quedan en el espacio " &
-            "LOCAL del archivo de origen y el guardado las reindexaría una segunda vez.")
+            "A tree that is not normalized is not an editable draft: its references stay in the source file's " &
+            "LOCAL space and the save would reindex them a second time.")
     End Sub
 
     ''' <summary>Le da a un record COPIADO la identidad de un CLON: identificador nuevo, sin el del
@@ -127,9 +127,9 @@ Public Module Borradores
         ' exactamente el defecto que esta función vino a cerrar, por la puerta de al lado.
         If v Is Nothing OrElse v.Context Is Nothing Then
             Throw New ArgumentException(
-                "ReidentificarComoClon necesita el RECORD (una vista canónica), no el borrador que lo " &
-                "contiene ni Nothing: sin él no hay contexto que reidentificar y el clon nacería con la " &
-                "identidad —y las banderas— de su fuente.", NameOf(record))
+                "ReidentificarComoClon needs the RECORD (a canonical view), not the draft that " &
+                "holds it nor Nothing: without it there is no context to re-identify and the clone would be born with the " &
+                "identity —and the flags— of its source.", NameOf(record))
         End If
         ' El emisor reporta sus avisos con el FormID y el EditorId del CONTEXTO: un clon que arrastre
         ' los de la fuente los publica con la identidad equivocada.
@@ -295,8 +295,8 @@ Public Module Borradores
         ' puerta de al lado. Un buscador en Nothing es error de LLAMADOR, no un dato posible.
         If buscar Is Nothing Then
             Throw New ArgumentNullException(NameOf(buscar),
-                "Sin buscador de borradores no hay adopción ni clon: el editor leería del disco un " &
-                "FormID que tiene borrador, que es exactamente el defecto que esta ley cierra.")
+                "Without a draft finder there is no adoption or clone: the editor would read from disk a " &
+                "FormID that has a draft, which is exactly the defect this law closes.")
         End If
         borrador = buscar(fid)
         If borrador Is Nothing Then Return AccionAlAbrir.IrAlDisco

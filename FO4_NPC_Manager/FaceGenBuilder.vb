@@ -392,14 +392,14 @@ Public Module FaceGenBuilder
         Next
         ' Lo que queda DESPUES de abrir records/clone/morph-skin: parseo de materiales, oclusion de slots,
         ' contadores y el armado del shell. Si este renglon vuelve a ser grande, hay otra fase que nombrar.
-        sb.AppendLine($"   {"other",-16} {tot - medido,10:F1} s  ({100.0 * (tot - medido) / tot,5:F1} % of total)  (materiales/oclusion/shell)")
+        sb.AppendLine($"   {"other",-16} {tot - medido,10:F1} s  ({100.0 * (tot - medido) / tot,5:F1} % of total)  (materials/occlusion/shell)")
         sb.AppendLine($"   {"TOTAL",-16} {tot,10:F1} s  n={_phaseHits(CInt(BakePhase.Total))}")
         ' Ancho SIMD efectivo + paridad del espejo vectorial. Va en el reporte porque el tiempo de arriba no
         ' se puede leer sin saber por que camino corrio: 4,05x con AVX2, 2,30x con SSE2, y los tres anchos dan
         ' los MISMOS bytes. Un MISMATCH aca invalida la corrida entera — se marca, no se degrada en silencio.
         ' El ancho REAL lo decide Vector(Of T), no la presencia de AVX2: con DOTNET_MaxVectorTBitWidth=128
         ' sobre una CPU con AVX2, decir "Vector256 (8 lanes)" contradecia al `lanes=` de la misma linea.
-        Dim simd = If(FastPow.AcceleratedV, $"Vector(Of T) de {FastPow.LaneCount * 32} bits", "scalar (sin SIMD)")
+        Dim simd = If(FastPow.AcceleratedV, $"Vector(Of T) of {FastPow.LaneCount * 32} bits", "scalar (no SIMD)")
         ' Los DIEZ self-tests de paridad, no sólo el del compose: cada módulo vectorizado tiene el suyo y
         ' un MISMATCH en cualquiera invalida la corrida. El de overlays importa especialmente porque el
         ' corpus VANILLA no tiene overlays de RaceMenu ⇒ un barrido A/B no los ejercita nunca; y el del pack
@@ -934,7 +934,7 @@ Public Module FaceGenBuilder
         ' NPC y dejaría correr un barrido entero escribiendo NIF sin texturas. Son dos cosas distintas.
         Dim fallaWrapper = DirectXTexWrapperGate.Verificar()
         If fallaWrapper <> "" Then
-            RecordTextureFailure(result, "componente nativo de texturas incompatible: " &
+            RecordTextureFailure(result, "incompatible native texture component: " &
                                          fallaWrapper.Replace(vbCrLf, " ").Trim())
         End If
 

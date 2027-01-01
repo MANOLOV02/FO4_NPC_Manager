@@ -165,7 +165,7 @@ Friend NotInheritable Class NpcStateFactory
     ''' error de cableado que reventaría el día que ese camino corra en SSE: por eso la guarda tira en los dos.</param>
     Public Shared Function CreateOwnTraitsState(npc As NPC_Data, pm As PluginManager,
                                                 <System.Runtime.CompilerServices.CallerMemberName> Optional llamador As String = "") As MainForm.TraitsState
-        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"CreateOwnTraitsState: el PluginManager es obligatorio en los dos juegos (llamador: {llamador}).")
+        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"CreateOwnTraitsState: the PluginManager is required in both games (caller: {llamador}).")
         ' [TEST: TPLT-traits-bucket] HeadTexture/HairColor/FacialHairColor/HeadParts/QNAM
         ' now seeded here so they ride the Traits chain walk.
         Dim state As New MainForm.TraitsState With {
@@ -404,7 +404,7 @@ Friend NotInheritable Class NpcStateFactory
                                            Optional traitsSourceFid As UInteger = 0UI,
                                            <System.Runtime.CompilerServices.CallerMemberName> Optional llamador As String = "") _
                                            As (Estado As MainForm.NPCVisualState, Traits As MainForm.TraitsState)
-        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"ProyectarEstado: el PluginManager es obligatorio en los dos juegos (llamador: {llamador}).")
+        If pm Is Nothing Then Throw New ArgumentNullException(NameOf(pm), $"ProyectarEstado: the PluginManager is required in both games (caller: {llamador}).")
         Dim traits = CreateOwnTraitsState(npcData, pm)
         If traitsSourceFid <> 0UI Then traits.SourceFormID = traitsSourceFid
 

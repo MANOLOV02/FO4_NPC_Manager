@@ -55,7 +55,7 @@ Public Class FlstDraft
     ''' <summary>Una lista de formularios nueva, vacía.</summary>
     Public Shared Function Nuevo(formID As UInteger, game As Canon.WbGame) As FlstDraft
         Dim r = Canon.CanonRecords.FlstNuevo(game)
-        Borradores.ExigirRecord(r, "FLST", $"el formato de {game} no declara ese record")
+        Borradores.ExigirRecord(r, "FLST", $"the {game} format does not declare that record")
         Return New FlstDraft With {.Record = r, .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
 
@@ -67,7 +67,7 @@ Public Class FlstDraft
         Dim abierto = Canon.CanonRecords.Flst(rec, plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
-        Borradores.ExigirRecord(copia, "FLST", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "FLST", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New FlstDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                    .IsOverride = True, .IsNew = False}
     End Function
@@ -90,7 +90,7 @@ Public Class FlstDraft
     ''' <c>ArmoDraft</c>; el porqué —incluido el defecto del clon que nacía <c>Deleted</c> por heredar
     ''' <c>RecordFlags</c>— está allá.</summary>
     Private Shared Function ClonDesdeCopia(copia As Canon.IFlst, formIDNuevo As UInteger) As FlstDraft
-        Borradores.ExigirRecord(copia, "FLST", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "FLST", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Dim d As New FlstDraft With {.Record = copia, .FormID = formIDNuevo,
                                      .IsOverride = False, .IsNew = True}
         Borradores.ReidentificarComoClon(d.Record, formIDNuevo)
@@ -103,8 +103,8 @@ Public Class FlstDraft
     Public Shared Function ClonDeBorrador(origen As FlstDraft, formIDNuevo As UInteger) As FlstDraft
         If origen Is Nothing OrElse origen.Record Is Nothing Then
             Throw New ArgumentException(
-                "ClonDeBorrador necesita un borrador CON record: sin él no hay árbol que copiar y el " &
-                "editor abriría vacío en vez de con la copia que el usuario pidió.", NameOf(origen))
+                "ClonDeBorrador needs a draft WITH a record: without it there is no tree to copy and the " &
+                "editor would open empty instead of with the copy the user asked for.", NameOf(origen))
         End If
         Return ClonDesdeCopia(origen.Record.Copia(), formIDNuevo)
     End Function
@@ -118,7 +118,7 @@ Public Class FlstDraft
         ' Nothing por los mismos tres caminos. Su resultado se registra en producción (el snapshot de
         ' apertura que la reversión vuelve a meter en el mapa que consultan el render y el guardado).
         Dim copiaClone = Record?.Copia()
-        Borradores.ExigirRecord(copiaClone, "FLST", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copiaClone, "FLST", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New FlstDraft With {
             .Record = copiaClone,
             .FormID = FormID,
