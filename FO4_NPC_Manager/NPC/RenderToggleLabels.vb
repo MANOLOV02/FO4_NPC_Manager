@@ -1,7 +1,7 @@
 Imports System.Windows.Forms
 Imports FO4_Base_Library
 
-''' <summary>Texto + tooltip GAME-AWARE de los checkboxes de render/morphs. Los 11 canales de
+''' <summary>Texto + tooltip GAME-AWARE de los checkboxes de render/morphs. Los 10 canales de
 ''' <see cref="RenderToggles"/> son los mismos en los dos juegos, pero lo que cuelga de cada canal NO:
 '''
 '''   canal            FO4                              Skyrim (SSE)
@@ -14,7 +14,6 @@ Imports FO4_Base_Library
 '''   RenderUnderarmor outfit [U]/BODY + guantes        el outfit (no hay capa [U]/[A] en Skyrim)
 '''   RenderArmor      [A] over-armor + Pipboy          accesorios: ring/shield/tail/mod-slots
 '''   RenderGore       meatcaps (HDPT 7 + SubIndex)     NO EXISTE → checkbox deshabilitado
-'''   RenderEffects    NO SE LEE → deshabilitado        lo que muestran sus habilidades permanentes
 '''
 ''' Skyrim no tiene meatcaps: sus HDPT son Misc/Face/Eyes/Hair/Facial Hair/Scar/Eyebrows
 ''' y BSSubIndexTriShape es un bloque FO4. El gore de Skyrim son
@@ -36,16 +35,10 @@ Public Module RenderToggleLabels
         Return Not IsSse()
     End Function
 
-    ''' <summary>«Render effects» has something to show only in Skyrim SE (AbilityVisualsLaw).</summary>
-    Public Function EffectsEnabledForGame() As Boolean
-        Return IsSse()
-    End Function
-
     ''' <summary>Rotula los checkboxes que el form tenga (cualquiera puede venir Nothing: EditBody sólo
-    ''' tiene 5, EditFace sólo gore).</summary>
+    ''' tiene 4, EditFace sólo gore).</summary>
     Public Sub Apply(boneMorphs As CheckBox, vertexMorphs As CheckBox, bodyWeight As CheckBox, sculpt As CheckBox, bodyTri As CheckBox,
-                     renderBody As CheckBox, renderUnderarmor As CheckBox, renderArmor As CheckBox, renderHeadwear As CheckBox, renderGore As CheckBox,
-                     renderEffects As CheckBox)
+                     renderBody As CheckBox, renderUnderarmor As CheckBox, renderArmor As CheckBox, renderHeadwear As CheckBox, renderGore As CheckBox)
         Dim sse = IsSse()
 
         SetLabel(boneMorphs,
@@ -95,12 +88,7 @@ Public Module RenderToggleLabels
                  If(sse, "Not applicable in Skyrim: there are no meatcaps (Skyrim's HDPT have no Meatcap type and the gore is separate decapitation meshes, outside the preview).",
                          "Meatcaps: SECTIONCAP/TORSOCAP sub-segments of BSSubIndexTriShape and HDPT type 7."))
 
-        SetLabel(renderEffects, "Render effects",
-                 If(sse, "What the NPC's permanent abilities show on it, from its spells, its race and its perks: a ghost's glow. What only a script does (a ghost's transparency) is not shown.",
-                         "Not applicable in Fallout 4: its abilities are not read."))
-
         If renderGore IsNot Nothing Then renderGore.Enabled = GoreEnabledForGame()
-        If renderEffects IsNot Nothing Then renderEffects.Enabled = EffectsEnabledForGame()
     End Sub
 
     Private Sub SetLabel(cb As CheckBox, text As String, tip As String)

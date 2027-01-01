@@ -51,7 +51,6 @@ Partial Class MainForm
         PanelPreviewLayout = New TableLayoutPanel()
         PanelPreviewToolbar = New TableLayoutPanel()
         CheckBoxRenderGore = New CheckBox()
-        CheckBoxRenderEffects = New CheckBox()
         CheckBoxBodyTri = New CheckBox()
         LabelPreviewMode = New Label()
         ComboBoxPreviewMode = New ComboBox()
@@ -505,17 +504,15 @@ Partial Class MainForm
         ' 
         PanelPreviewToolbar.AutoSize = True
         PanelPreviewToolbar.AutoSizeMode = AutoSizeMode.GrowAndShrink
-        PanelPreviewToolbar.ColumnCount = 8
+        PanelPreviewToolbar.ColumnCount = 7
         PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 70F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
-        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 16.666666F))
+        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 20F))
+        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 20F))
+        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 20F))
+        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 20F))
+        PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 20F))
         PanelPreviewToolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 30F))
         PanelPreviewToolbar.Controls.Add(CheckBoxRenderGore, 5, 3)
-        PanelPreviewToolbar.Controls.Add(CheckBoxRenderEffects, 6, 3)
         PanelPreviewToolbar.Controls.Add(CheckBoxBodyTri, 4, 2)
         PanelPreviewToolbar.Controls.Add(LabelPreviewMode, 0, 0)
         PanelPreviewToolbar.Controls.Add(PanelListas, 1, 0)
@@ -530,9 +527,9 @@ Partial Class MainForm
         PanelPreviewToolbar.Controls.Add(CheckBoxRenderUnderarmor, 2, 3)
         PanelPreviewToolbar.Controls.Add(CheckBoxRenderArmor, 3, 3)
         PanelPreviewToolbar.Controls.Add(CheckBoxRenderHeadwear, 4, 3)
-        PanelPreviewToolbar.Controls.Add(ButtonRandomNPC, 7, 0)
-        PanelPreviewToolbar.Controls.Add(ButtonReroll, 7, 1)
-        PanelPreviewToolbar.Controls.Add(ButtonLightRig, 7, 2)
+        PanelPreviewToolbar.Controls.Add(ButtonRandomNPC, 6, 0)
+        PanelPreviewToolbar.Controls.Add(ButtonReroll, 6, 1)
+        PanelPreviewToolbar.Controls.Add(ButtonLightRig, 6, 2)
         PanelPreviewToolbar.Controls.Add(CheckBoxApplySculpt, 5, 2)
         PanelPreviewToolbar.Dock = DockStyle.Top
         PanelPreviewToolbar.Location = New Point(11, 9)
@@ -556,18 +553,6 @@ Partial Class MainForm
         CheckBoxRenderGore.Size = New Size(90, 19)
         CheckBoxRenderGore.TabIndex = 19
         CheckBoxRenderGore.Text = "Render gore"
-        '
-        ' CheckBoxRenderEffects
-        '
-        CheckBoxRenderEffects.AutoSize = True
-        CheckBoxRenderEffects.Checked = True
-        CheckBoxRenderEffects.CheckState = CheckState.Checked
-        CheckBoxRenderEffects.Location = New Point(1076, 91)
-        CheckBoxRenderEffects.Margin = New Padding(2, 1, 8, 1)
-        CheckBoxRenderEffects.Name = "CheckBoxRenderEffects"
-        CheckBoxRenderEffects.Size = New Size(100, 19)
-        CheckBoxRenderEffects.TabIndex = 20
-        CheckBoxRenderEffects.Text = "Render effects"
         ' 
         ' CheckBoxBodyTri
         ' 
@@ -651,7 +636,7 @@ Partial Class MainForm
         ' middle (Anchor without Top/Bottom); the preview and gender columns AutoSize (their combos' own width; 19-dic, the user) and the
         ' dropdowns of PanelVariant sharing the rest by what their longest entry needs (MainForm.MostrarEnLaBarra).
         ' 
-        PanelPreviewToolbar.SetColumnSpan(PanelListas, 6)
+        PanelPreviewToolbar.SetColumnSpan(PanelListas, 5)
         PanelListas.Anchor = AnchorStyles.Left Or AnchorStyles.Right
         PanelListas.AutoSize = True
         PanelListas.AutoSizeMode = AutoSizeMode.GrowAndShrink
@@ -758,7 +743,7 @@ Partial Class MainForm
         ' 
         ' ComboBoxOutfit
         ' 
-        PanelPreviewToolbar.SetColumnSpan(ComboBoxOutfit, 6)
+        PanelPreviewToolbar.SetColumnSpan(ComboBoxOutfit, 5)
         ComboBoxOutfit.Dock = DockStyle.Fill
         ComboBoxOutfit.DropDownStyle = ComboBoxStyle.DropDownList
         ComboBoxOutfit.Location = New Point(72, 32)
@@ -1689,7 +1674,6 @@ Partial Class MainForm
     Friend WithEvents SplitContainer2 As SplitContainer
     Friend WithEvents CheckBoxBodyTri As CheckBox
     Friend WithEvents CheckBoxRenderGore As CheckBox
-    Friend WithEvents CheckBoxRenderEffects As CheckBox
     Friend WithEvents ButtonLightRig As System.Windows.Forms.Button
     Friend WithEvents Label1 As Label
     Friend WithEvents Label2 As Label

@@ -286,7 +286,12 @@ Friend NotInheritable Class NpcStateFactory
         proy.Estado.ModelSourceFormID = npcFormID
         ' Fallbacks de raza del motor (WNAM=0 -> RACE.SkinFormID, partes/textura/pelo -> defaults de la
         ' raza, centinela de MWGT). ⛔ Con el `traits` de LA PROYECCION, no con uno recalculado.
-        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, pluginManager)
+        Dim esPrenda = lectura.EsPrenda
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-race-skin]'s directed mutant: the bake does not know the garments being edited
+        If NpcGateMutant.Activo("bake-skin-by-load-order") Then esPrenda = Nothing
+#End If
+        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, pluginManager, esPrenda:=esPrenda)
         EleccionesDelHorneado(proy.Estado, npcFormID, lectura, pluginManager)
 #If DEBUG Then
         ' mutant horneado-atuendo-del-terminal (§3s, rev6-32, EstadoAbGate --g16 G16-c): the bake takes the outfit from the record of the

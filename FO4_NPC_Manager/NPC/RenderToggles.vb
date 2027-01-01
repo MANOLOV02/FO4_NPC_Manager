@@ -8,7 +8,7 @@
 ''' <see cref="FullBody"/>. Both editor presets force every render/morph toggle ON except
 ''' RenderGore which is read from the main form (the user's gore preference is global).
 ''' </summary>
-''' <para><b>Los 11 son CANALES, no campos de un juego.</b> El canal es el mismo en FO4 y en Skyrim;
+''' <para><b>Los 10 son CANALES, no campos de un juego.</b> El canal es el mismo en FO4 y en Skyrim;
 ''' lo que cuelga de él NO. El rótulo que ve el usuario lo pone <see cref="RenderToggleLabels"/> según
 ''' Config_App.Current.Game, y cada propiedad documenta abajo su semántica por juego.</para>
 Public Class RenderToggles
@@ -66,10 +66,6 @@ Public Class RenderToggles
     ''' globally — see <see cref="OnlyFace"/> / <see cref="FullBody"/>.</summary>
     Public Property RenderGore As Boolean = False
 
-    ''' <summary>What the actor's permanent abilities show on it (AbilityVisualsLaw): the shader on its body, and the art objects they hang. Skyrim SE only: Fallout 4's abilities are not read, so its checkbox is disabled there and the
-    ''' stored value is kept.</summary>
-    Public Property RenderEffects As Boolean = True
-
     ''' <summary>Snapshot the toggles from the MainForm checkboxes. Single point of read so a
     ''' code path can ask "what does the user have on right now?" without coupling to the form's
     ''' control hierarchy.</summary>
@@ -84,8 +80,7 @@ Public Class RenderToggles
             .RenderUnderarmor = form.CheckBoxRenderUnderarmor.Checked,
             .RenderBody = form.CheckBoxRenderBody.Checked,
             .RenderHeadwear = form.CheckBoxRenderHeadwear.Checked,
-            .RenderGore = form.CheckBoxRenderGore.Checked,
-            .RenderEffects = form.CheckBoxRenderEffects.Checked
+            .RenderGore = form.CheckBoxRenderGore.Checked
         }
     End Function
 

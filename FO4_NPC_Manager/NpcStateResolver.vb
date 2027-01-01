@@ -505,7 +505,8 @@ Friend NotInheritable Class NpcStateResolver
         ' FUERA de la sede, y por eso solo la hacia el render: el horneado y el preview de piel llaman a
         ' `ApplyRaceFallbacks` directo y se quedaban con la lista sucia. Medido por G16-d: 147 NPC de
         ' Skyrim horneaban con una parte de cabeza REPETIDA. Ahora vive adentro.
-        ApplyRaceFallbacks(state, traits, _ctx.PluginManager, AddressOf _ctx.ParseRaceCanonCached)
+        Dim pielPedida = state.SkinFormID
+        ApplyRaceFallbacks(state, traits, _ctx.PluginManager, AddressOf _ctx.ParseRaceCanonCached, AddressOf EsUnaPrenda)
 
         ' Apply per-NPC LooksMenu overlay (if any) AFTER the template chain + race fallbacks ran.
         ' This is what makes the preset visible in the preview: HeadParts / HairColor / Weight in
@@ -551,13 +552,9 @@ Friend NotInheritable Class NpcStateResolver
             '      already (HeadPartFormIDs were just overwritten above; HeadTextureFormID is set
             '      below if the LM template carries one).
             If overlayPreset.SkinFormIDOverride.HasValue Then
-                state.SkinFormID = overlayPreset.SkinFormIDOverride.Value
-                If state.SkinFormID = 0UI Then
-                    Dim raceRec2 = _ctx.PluginManager.GetRecord(state.RaceFormID)
-                    If raceRec2 IsNot Nothing AndAlso raceRec2.Header.Signature = "RACE" Then
-                        state.SkinFormID = Canon.CanonInterpretacion.SkinDe(_ctx.ParseRaceCanonCached(raceRec2))
-                    End If
-                End If
+                Dim raceRec2 = _ctx.PluginManager.GetRecord(state.RaceFormID)
+                pielPedida = overlayPreset.SkinFormIDOverride.Value
+                state.SkinFormID = If(raceRec2 Is Nothing OrElse raceRec2.Header.Signature <> "RACE", pielPedida, PielOLaDeLaRaza(pielPedida, _ctx.ParseRaceCanonCached(raceRec2), AddressOf EsUnaPrenda))
             End If
             ' Face TXST del preset (.jslot actor.headTexture, skee64 PresetInterface.cpp:158-160 escribe
             ' npc->headData->headTexture). Sin esto el preset se HORNEABA y se escribía al ESP —el shadow lo
@@ -631,7 +628,10 @@ Friend NotInheritable Class NpcStateResolver
             If Not String.IsNullOrEmpty(overlayPreset.SkinTemplateId) Then
                 Dim tpl = _resolveLmSkinTemplate(overlayPreset.SkinTemplateId)
                 If tpl IsNot Nothing Then
-                    If tpl.SkinArmoFormID <> 0UI Then state.SkinFormID = tpl.SkinArmoFormID
+                    If tpl.SkinArmoFormID <> 0UI Then
+                        state.SkinFormID = tpl.SkinArmoFormID
+                        pielPedida = tpl.SkinArmoFormID
+                    End If
                     Dim genderIdx As Integer = If(state.IsFemale, 1, 0)
                     If tpl.FaceTxstFormID(genderIdx) <> 0UI Then
                         state.HeadTextureFormID = tpl.FaceTxstFormID(genderIdx)
@@ -785,6 +785,7 @@ Friend NotInheritable Class NpcStateResolver
         state.RanurasElegidasAMano.Clear()
         state.RanurasElegidasAMano.UnionWith(ranurasAMano)
         state.AbilityVisuals = VisualesDeSusHabilidades(npc, state.RaceFormID, warnings)
+        AvisarDeLaPiel(pielPedida, state.SkinFormID, warnings)
         ' §3r (rev6-26): the resolution's map (list -> leaf), every list the slots and the chains of Traits, Inventory and Spell List touched, COPIED (the
         ' thread's cache is reset by the next resolution or a harness walking alone on this thread)
         state.HojasPorLista.Clear()
@@ -1240,8 +1241,8 @@ Friend NotInheritable Class NpcStateResolver
     ''' <param name="parseRace">Optional cached RACE parser (NpcRenderContext.ParseRaceCanonCached). Falls back to a
     ''' direct <c>Canon.CanonRecords.Race</c> when Nothing — keeps the offline bake path pure.</param>
     Friend Shared Sub ApplyRaceFallbacks(state As MainForm.NPCVisualState, traits As MainForm.TraitsState, pluginManager As PluginManager,
-                                         Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing)
-        AplicarFallbacksDeRazaCore(state, traits, pluginManager, parseRace)
+                                         Optional parseRace As Func(Of PluginRecord, Canon.IRace) = Nothing, Optional esPrenda As Func(Of UInteger, Boolean) = Nothing)
+        AplicarFallbacksDeRazaCore(state, traits, pluginManager, parseRace, If(esPrenda, Function(f) EsArmoDelOrdenDeCarga(pluginManager, f)))
         ' ⛔⛔ LA LIMPIEZA DE LA LISTA DE PARTES, ADENTRO DE LA SEDE. Estaba escrita en el RENDER,
         ' una linea despues de la llamada, asi que los otros tres llamadores --el horneado, el preview de
         ' piel y la sonda-- se quedaban con la lista sucia. Medido por G16-d en su primera corrida valida:
@@ -1253,9 +1254,41 @@ Friend NotInheritable Class NpcStateResolver
         End If
     End Sub
 
+    ''' <summary>THE SKIN AN ACTOR IS DRAWN WITH, both games: its own, and its race's when it has none or the one it names is not in the load order or is not an ARMO. The game leaves such a link at 0 when it
+    ''' loads the record (Skyrim SE 0x1401DB940, called at 0x1403C1689; Fallout 4 0x140308210) and takes the race's when it puts the skin on (Skyrim SE 0x1403C541E..43C; Fallout 4 0x140654FD0..FE8). The record
+    ''' keeps what it says. <paramref name="esPrenda"/>: the form is an ARMO, one being edited included. Gate: EstadoAbGate --notices [ntc-race-skin].</summary>
+    Friend Shared Function PielOLaDeLaRaza(piel As UInteger, race As Canon.IRace, esPrenda As Func(Of UInteger, Boolean)) As UInteger
+        Dim esta = piel <> 0UI AndAlso esPrenda(piel)
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-race-skin]'s directed mutant: an NPC without a body, as before
+        If NpcGateMutant.Activo("missing-skin-kept") Then esta = piel <> 0UI
+#End If
+        Return If(esta, piel, Canon.CanonInterpretacion.SkinDe(race))
+    End Function
+
+    Friend Shared Function EsArmoDelOrdenDeCarga(pluginManager As PluginManager, formID As UInteger) As Boolean
+        Return String.Equals(pluginManager.GetRecord(formID)?.Header.Signature, "ARMO", StringComparison.Ordinal)
+    End Function
+
+    ''' <summary>An ARMO of the load order, or one being edited.</summary>
+    Private Function EsUnaPrenda(formID As UInteger) As Boolean
+        Return _ctx.GetParsedArmoCrudo(formID) IsNot Nothing
+    End Function
+
+    ''' <summary>The NPC names a skin that is not there (<see cref="PielOLaDeLaRaza"/>): a warning when its race has one, which is what is seen, and a fault when it has none. A race's that is not there either is
+    ''' said by who collects it (NpcMeshCollector.CollectArmoCandidates).</summary>
+    Private Sub AvisarDeLaPiel(pedida As UInteger, puesta As UInteger, warnings As List(Of ResolutionNotice))
+        If pedida = 0UI OrElse pedida = puesta OrElse EsUnaPrenda(pedida) Then Return
+        If puesta = 0UI Then
+            warnings.AddOnce(ResolutionNotice.Fault($"Skin {pedida:X8} missing or not ARMO"))
+        ElseIf EsUnaPrenda(puesta) Then
+            warnings.AddOnce(ResolutionNotice.Warning($"Skin {pedida:X8} missing or not ARMO: the race's skin is used, as in the game"))
+        End If
+    End Sub
+
     Private Shared Sub AplicarFallbacksDeRazaCore(state As MainForm.NPCVisualState, traits As MainForm.TraitsState,
                                                   pluginManager As PluginManager,
-                                                  parseRace As Func(Of PluginRecord, Canon.IRace))
+                                                  parseRace As Func(Of PluginRecord, Canon.IRace), esPrenda As Func(Of UInteger, Boolean))
         If state Is Nothing OrElse state.RaceFormID = 0UI Then Return
 
         Dim raceRec = pluginManager.GetRecord(state.RaceFormID)
@@ -1281,9 +1314,7 @@ Friend NotInheritable Class NpcStateResolver
 
         ' Por SkinDe y no por race.Skin a pelo: la misma ley la usa ahora el camino de ESCRITURA, y
         ' ahí la raza SÍ puede ser nula. Una sola versión, con guarda, para los dos.
-        If state.SkinFormID = 0UI Then
-            state.SkinFormID = Canon.CanonInterpretacion.SkinDe(race)
-        End If
+        state.SkinFormID = PielOLaDeLaRaza(state.SkinFormID, race, esPrenda)
 
         ' FTST PROPIO del NPC (0 si no tiene), capturado ANTES del fallback DFTM de abajo. Acá
         ' state.HeadTextureFormID aún es el FTST del record; las líneas siguientes lo pisan con DFTM cuando es 0.

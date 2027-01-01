@@ -508,7 +508,7 @@ Friend Class NpcRenderHost
         Dim candidatoDibujado = CandidatoDibujadoDe(candidatosDeLaArma, tablaDeSlots)
         ' An art object with only particles has no shape below: its NIF knows whether the actor has it (the notice of its particles reads it)
         For Each kv In LastRenderData.CandidateNif.Where(Function(x) x.Key.Kind = MainForm.MeshCandidateKind.ArtObject)
-            kv.Value.ActorEffectHung = EfectoColgado(kv.Key, candidatoDibujado) AndAlso (kv.Key.EffectOwners IsNot Nothing OrElse Toggles.RenderEffects)
+            kv.Value.ActorEffectHung = EfectoColgado(kv.Key, candidatoDibujado)
         Next
         EscribirElShaderDelActor(LastRenderData)
         Dim CoveredForShape As Func(Of String, UInteger) =
@@ -672,8 +672,6 @@ Friend Class NpcRenderHost
             ' Los toggles siguen mandando por construcción: una prenda apagada no se adjunta, así que no le
             ' saca la entrada a la piel y la piel reaparece (el efecto `unequipall`).
             If Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO), or for any ARMA that names this art object")
-            ' "Render effects" off: what the actor's permanent abilities hang from it (their shader: EscribirElShaderDelActor)
-            If Not Toggles.RenderEffects AndAlso EsDeUnaHabilidad(LastRenderData, shape) Then hide = True : AnotarMotivo(motivos, "Render effects off: an ability's art object")
             ' HeadPart que tapa una prenda a la vista → hide (pelo bajo casco, etc). Vuelve cuando ninguna de las que se ven lo tapa.
             If occludedByHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
 
@@ -811,14 +809,13 @@ Friend Class NpcRenderHost
         EscribirElShaderDelActor(rd)
     End Sub
 
-    ''' <summary>Skyrim SE: the state of the shader an ability keeps on the actor (Nifcontent_Class_Manolo.ActorShader) in each of its NIF: whether its box shows it, and whether the model counts in the actor's
+    ''' <summary>Skyrim SE, for the shader an ability keeps on the actor (Nifcontent_Class_Manolo.ActorShader): whether the model of each of its NIF counts in the actor's
     ''' bound - what the actor hangs with every box on, so a box does not move the texture the shader lays over it.</summary>
     Friend Sub EscribirElShaderDelActor(rd As MainForm.PreviewResolutionResult)
         If rd?.ActorShader Is Nothing Then Return
         Dim adj = ConstruirAdjuntos(rd, conTodasLasCasillas:=True)
         Dim dibujado = CandidatoDibujadoDe(adj.CandidatosDeLaArma, NpcMeshCollector.TablaDeDuenosPorSlot(adj.Adjuntos, Config_App.Current.Game))
         For Each shape In rd.Shapes.Where(Function(s) s?.NifContent?.ActorShader IsNot Nothing)
-            shape.NifContent.ActorShaderShown = Toggles.RenderEffects
             shape.NifContent.InTheActorsBound = ModeloCargadoDe(rd, shape, dibujado)
         Next
     End Sub
@@ -854,12 +851,6 @@ Friend Class NpcRenderHost
     ''' <summary>One of the ARMA that name the art object <paramref name="efecto"/> loads its model in the table of this moment (<paramref name="dibujado"/>); an ability's has no owner: always.</summary>
     Private Shared Function EfectoColgado(efecto As MainForm.MeshCandidate, dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
         Return efecto.EffectOwners Is Nothing OrElse efecto.EffectOwners.Any(Function(d) dibujado.ContainsKey(d.ArmorAddonFormID))
-    End Function
-
-    ''' <summary><paramref name="shape"/> is of an art object a permanent ability shows (Skyrim SE; NpcMeshCollector.ArtObjectsDeLasHabilidades).</summary>
-    Private Shared Function EsDeUnaHabilidad(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape) As Boolean
-        Dim c As MainForm.MeshCandidate = Nothing
-        Return rd.ShapeCandidate.TryGetValue(shape, c) AndAlso c.Kind = MainForm.MeshCandidateKind.ArtObject AndAlso c.EffectOwners Is Nothing
     End Function
 
     ''' <summary>S5 F2.1 (A3, P-2; rev-13): THE WRITER of a shape's ActorAssembly - the fact, never the game's order (PreviewModel's

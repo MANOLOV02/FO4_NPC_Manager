@@ -88,7 +88,7 @@ Friend NotInheritable Class NpcSkinLivePreview
                                                    NpcStateFactory.CreateOwnInventoryState(sombra), preset,
                                                    raw, baseArmadaDesde:=Nothing, baseArmadaDesdeTerminal:=Nothing)
         ' La caida a RACE.WNAM es UNA rama de esto, no una ley aparte.
-        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, _ctx.PluginManager)
+        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, _ctx.PluginManager, esPrenda:=Function(f) _ctx.GetParsedArmoCrudo(f) IsNot Nothing)
         Return proy.Estado.SkinFormID
     End Function
 

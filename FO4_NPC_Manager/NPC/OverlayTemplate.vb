@@ -81,11 +81,7 @@ Public NotInheritable Class OverlayTemplateCache
             For Each pluginName In pluginsInEngineOrder
                 If String.IsNullOrEmpty(pluginName) Then Continue For
                 Dim rel = $"{OverlaysDir}\{pluginName}\overlays.json"
-                Dim bytes As Byte() = Nothing
-                Try
-                    bytes = FilesDictionary_class.GetBytes(rel)
-                Catch
-                End Try
+                Dim bytes = DataFile.TryReadBytes(rel, dataPath, "LM-OVERLAYS")
                 If bytes IsNot Nothing AndAlso bytes.Length > 0 Then LoadTemplates(bytes, rel)
             Next
         End If

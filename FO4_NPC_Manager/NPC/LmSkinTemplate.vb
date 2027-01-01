@@ -45,27 +45,29 @@ End Class
 ''' SkinInterface.cpp:534-608).</summary>
 Public Module LmSkinTemplateLoader
 
+    ''' <summary>The folder of the templates, relative to Data (SkinInterface.cpp:463).</summary>
+    Private Const SkinDir As String = "F4SE\Plugins\F4EE\Skin"
+
     ''' <summary>Discover and parse every F4SE LooksMenu skin template reachable from
     ''' <paramref name="dataPath"/>. Mirrors f4ee/SkinInterface.cpp:461-488 (LoadSkinMods): each loaded
-    ''' plugin's <c>Data\F4SE\Plugins\F4EE\Skin\&lt;pluginName&gt;\skin.json</c> plus the loose
-    ''' <c>Skin\Loose\*.json</c> folder. Never Nothing — an absent Skin dir yields an empty list.
+    ''' plugin's <c>Data\F4SE\Plugins\F4EE\Skin\&lt;pluginName&gt;\skin.json</c>, loose or inside a .ba2
+    ''' (:492 opens it through the game's resource system: <see cref="DataFile"/>), plus the
+    ''' <c>Skin\Loose\*.json</c> folder, from the disk only (IDirectoryIterator). Never Nothing — without any it yields an empty list.
     '''
     ''' <para>Shared by MainForm (GUI) and the headless bake (Program.HeadlessBakeAll) so both resolve
     ''' LM SkinTemplate ids against the identical template set.</para></summary>
     Public Function BuildCache(dataPath As String, pluginManager As PluginManager) As List(Of LmSkinTemplate)
         Dim result As New List(Of LmSkinTemplate)
         If String.IsNullOrEmpty(dataPath) OrElse pluginManager Is Nothing Then Return result
-        Dim baseSkinDir = Path.Combine(dataPath, "F4SE", "Plugins", "F4EE", "Skin")
-        If Not Directory.Exists(baseSkinDir) Then Return result
         ' Per-plugin templates: Skin\<pluginName>\skin.json
         For Each plugin In pluginManager.Plugins
-            Dim p = Path.Combine(baseSkinDir, plugin.FileName, "skin.json")
-            If File.Exists(p) Then LoadFromFile(p, pluginManager, result)
+            Dim bytes = DataFile.TryReadBytes(Path.Combine(SkinDir, plugin.FileName, "skin.json"), dataPath, "LM-SKIN")
+            If bytes IsNot Nothing Then LoadFromBytes(bytes, pluginManager, result)
         Next
         ' Loose templates: Skin\Loose\*.json, in f4ee's order - a std::set<std::string> of the full paths (SkinInterface.cpp:476-487;
         ' its std::transform to lower case runs over an empty range, path.begin()..path.begin(), so the paths keep their case): byte
         ' order (strcmp). The order counts: a later file MODIFIES a template an earlier one registered.
-        Dim looseDir = Path.Combine(baseSkinDir, "Loose")
+        Dim looseDir = Path.Combine(dataPath, SkinDir, "Loose")
         If Directory.Exists(looseDir) Then
             Dim sueltos = Directory.EnumerateFiles(looseDir, "*.json", SearchOption.TopDirectoryOnly).ToList()
             sueltos.Sort(Jsoncpp.ComparadorStrcmp.Instancia)
@@ -136,10 +138,21 @@ Public Module LmSkinTemplateLoader
     Public Function LoadFromFile(filePath As String, pluginManager As PluginManager,
                                   sink As List(Of LmSkinTemplate)) As Integer
         If Not File.Exists(filePath) Then Return 0
+        Dim bytes As Byte()
+        Try
+            bytes = File.ReadAllBytes(filePath)
+        Catch
+            Return 0
+        End Try
+        Return LoadFromBytes(bytes, pluginManager, sink)
+    End Function
+
+    ''' <summary><see cref="LoadFromFile"/> on the bytes of the file.</summary>
+    Private Function LoadFromBytes(bytes As Byte(), pluginManager As PluginManager, sink As List(Of LmSkinTemplate)) As Integer
         Dim raiz As Jsoncpp.JsonValor
         Try
             Dim transcodificado As Boolean
-            raiz = Jsoncpp.LeerF4ee(Jsoncpp.BytesComoLosVeJsoncpp(File.ReadAllBytes(filePath), transcodificado))
+            raiz = Jsoncpp.LeerF4ee(Jsoncpp.BytesComoLosVeJsoncpp(bytes, transcodificado))
         Catch
             Return 0
         End Try

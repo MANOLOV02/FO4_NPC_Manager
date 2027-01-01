@@ -2081,21 +2081,10 @@ Module Program
         Return (real, noop)
     End Function
 
-    ''' <summary>True si dos rutas apuntan al MISMO directorio. Normaliza separador ('/' vs '\'), barra
-    ''' final y mayusculas via GetFullPath. Si alguna no se puede resolver (ruta invalida) cae a una
-    ''' comparacion textual tolerante en vez de tirar: esto alimenta un WARN, no una decision.</summary>
+    ''' <summary>True si dos rutas apuntan al MISMO directorio (DataFile.SameFolder: separador, barra final y mayusculas no
+    ''' cuentan). Esto alimenta un WARN, no una decision.</summary>
     Private Function SamePath(a As String, b As String) As Boolean
-        Dim norm = Function(s As String) As String
-                       If String.IsNullOrWhiteSpace(s) Then Return ""
-                       Dim t = s.Trim()
-                       Try
-                           t = IO.Path.GetFullPath(t)
-                       Catch
-                           t = t.Replace("/"c, "\"c)
-                       End Try
-                       Return t.TrimEnd("\"c, "/"c)
-                   End Function
-        Return String.Equals(norm(a), norm(b), StringComparison.OrdinalIgnoreCase)
+        Return DataFile.SameFolder(a, b)
     End Function
 
     Private Function Fo4DdsRmsThreshold() As Double

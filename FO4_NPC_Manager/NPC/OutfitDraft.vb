@@ -1,6 +1,16 @@
 ﻿Imports FO4_Base_Library
 Imports FO4_Base_Library.Canon.CanonInterpretacion
 
+''' <summary>One draw of a leveled list an outfit being edited has, kept with what it could not find (OutfitResolver's notices): a garment the list names and the load order does not have is told while the outfit
+''' is being edited, as when it is saved (MainForm.AvisosDelBorrador; user decision of 31-dec-2026). <see cref="OutfitDraft.ClonarPicks"/> carries them with the garments.</summary>
+Friend NotInheritable Class SorteoDePrendas
+    Inherits List(Of OutfitArmorPick)
+    Friend ReadOnly Avisos As IReadOnlyList(Of ResolutionNotice)
+    Friend Sub New(avisos As IReadOnlyList(Of ResolutionNotice))
+        Me.Avisos = If(avisos, Array.Empty(Of ResolutionNotice)())
+    End Sub
+End Class
+
 ''' <summary>Un atuendo que se está armando y todavía no se guardó.
 '''
 ''' <para>El borrador NO copia el record: LO ES. <see cref="Record"/> es el árbol de campos, y
@@ -251,7 +261,7 @@ Public Class OutfitDraft
     ''' copia lleva ahora el CAMINO, que antes no copiaba (un pick clonado quedaba con el contexto nulo).</para></summary>
     Friend Shared Function ClonarPicks(picks As List(Of OutfitArmorPick)) As List(Of OutfitArmorPick)
         If picks Is Nothing Then Return Nothing
-        Dim salida As New List(Of OutfitArmorPick)
+        Dim salida As New SorteoDePrendas(TryCast(picks, SorteoDePrendas)?.Avisos)
         For Each pk In picks
             If pk Is Nothing Then Continue For
             salida.Add(New OutfitArmorPick With {.ArmoFormID = pk.ArmoFormID, .Camino = pk.Camino})

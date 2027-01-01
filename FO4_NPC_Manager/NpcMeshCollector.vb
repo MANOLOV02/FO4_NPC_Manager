@@ -103,11 +103,21 @@ Friend NotInheritable Class NpcMeshCollector
             LoadNifShapes(candidate, previewVariant.State, result)
         Next
         For Each efecto In ArtObjectsDeLasAdjuntas(result, tablaDelAttach).Concat(ArtObjectsDeLasHabilidades(previewVariant, result))
+            Dim antes = result.Warnings.Count
             LoadNifShapes(efecto, previewVariant.State, result)
             Dim nifDelEfecto As Nifcontent_Class_Manolo = Nothing
-            If Not result.CandidateNif.TryGetValue(efecto, nifDelEfecto) Then Continue For
-            Dim sinTrazar = ArtObjectLaw.HangsOf(nifDelEfecto).Untraced
+            result.CandidateNif.TryGetValue(efecto, nifDelEfecto)
+            Dim sinTrazar = If(nifDelEfecto Is Nothing, Nothing, ArtObjectLaw.HangsOf(nifDelEfecto).Untraced)
             If sinTrazar IsNot Nothing Then result.Warnings.AddOnce(ResolutionNotice.Warning($"{Path.GetFileName(efecto.DictKey)}: attach technique ""{sinTrazar}"" not supported; hung from the actor's root"))
+            ' what is said of it goes with it («Render effects / art objects»)
+            Dim marcar = True
+#If DEBUG Then
+            ' EstadoAbGate --render-effects [re-notices]'s directed mutant
+            If NpcGateMutant.Activo("art-object-notice-unmarked") Then marcar = False
+#End If
+            If marcar Then
+                For i = antes To result.Warnings.Count - 1 : result.Warnings(i) = result.Warnings(i).OfEffects() : Next
+            End If
         Next
         PiezasDelBiped(state, selectedCandidates, tablaDelAttach, result)
 
@@ -429,7 +439,16 @@ Friend NotInheritable Class NpcMeshCollector
         ' letra muerta. Medido: 2 records del orden de carga cambian lo que se dibuja, en las DOS
         ' direcciones, y alcanzables solo en las razas que declaran esas ARMA.
         Dim armo = _ctx.GetParsedArmoEfectivo(armoFormID)
-        If armo Is Nothing Then Return
+        If armo Is Nothing Then
+            ' a garment that is not there is said by who resolved the outfit; the skin has nobody else to say it (user decision of 31-dec-2026)
+            Dim avisa = kind = MainForm.MeshCandidateKind.Skin
+#If DEBUG Then
+            ' EstadoAbGate --notices [ntc-skin]'s directed mutant: an NPC without a body, and nothing says why
+            If NpcGateMutant.Activo("missing-skin-untold") Then avisa = False
+#End If
+            If avisa AndAlso warnings IsNot Nothing Then warnings.AddOnce(ResolutionNotice.Fault($"Skin {armoFormID:X8} missing or not ARMO"))
+            Return
+        End If
 
         ' Head-occlusion slots THIS NPC's race actually declares (RACE.DATA A/B/C via RaceUtil), so an
         ' ARMO that occludes a head-part on a NON-standard biped slot (modded races — e.g. hair on 41)
@@ -1015,7 +1034,7 @@ Friend NotInheritable Class NpcMeshCollector
             Logger.LogLazy(Function() $"[ACTOR-INSTANCE] npc=0x{stateFid:X8} race=0x{stateRace:X8} combos={otCount} npcAPPR={apSlotCount}={apSlotStr}")
         End If
         If state.ObjectTemplateEleccion Is Nothing Then
-            If warnings IsNot Nothing Then warnings.AddOnce(ResolutionNotice.Fault($"{state.FormID:X8}: the state carries no Object Template election; its pieces are not drawn."))
+            If warnings IsNot Nothing Then warnings.AddOnce(ResolutionNotice.Fault($"{state.FormID:X8}: no combination of its pieces was chosen; not drawn."))
             Return New ObjectTemplateResolver.CombinationResolution()
         End If
         ' pre-S7 paso 7d (rev7d-03): reading the published election is a QUERY: nothing from the session's generator

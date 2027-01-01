@@ -110,6 +110,8 @@ Module Program
         Config_App.DefaultDrawHiddenSegments = False
         ' User decision 25-dec-2026: NPC Manager always draws with every bone; the box «Single bone skinning» is shown disabled.
         Config_App.SingleBoneViewAvailable = False
+        ' User decision 1-jan-2027: the box «Render effects / art objects» is this app's, the one that draws characters with what the game hangs on them.
+        Config_App.ActorEffectsAvailable = True
     End Sub
 
     <MethodImpl(MethodImplOptions.NoInlining)>

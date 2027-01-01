@@ -5222,7 +5222,7 @@ Public Class EditFace_Form
 
         ' Tooltip game-aware + deshabilitado del gore bajo Skyrim (no hay meatcaps). Mismo criterio que
         ' la toolbar del MainForm — ver RenderToggleLabels.
-        RenderToggleLabels.Apply(Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, CheckBoxRenderGore, Nothing)
+        RenderToggleLabels.Apply(Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, Nothing, CheckBoxRenderGore)
 
         ' Seed the per-editor gore checkbox from MainForm so the embedded preview opens with
         ' the user's global gore preference. _seedingToggles short-circuits the CheckedChanged
