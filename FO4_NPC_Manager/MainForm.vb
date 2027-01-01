@@ -7632,13 +7632,19 @@ Public Class MainForm
             If _previewControl IsNot Nothing Then form.ActiveViewSize = _previewControl.ClientSize
             AddHandler form.LightsChanged, AddressOf OnLightRigChanged
             AddHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+            AddHandler form.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             Try
                 form.ShowDialog(Me)
             Finally
                 RemoveHandler form.LightsChanged, AddressOf OnLightRigChanged
                 RemoveHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+                RemoveHandler form.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             End Try
         End Using
+    End Sub
+
+    Private Sub OnGlowCutoffChanged()
+        If _previewControl IsNot Nothing AndAlso Not _previewControl.IsDisposed Then _previewControl.FrameForGlowCutoff()
     End Sub
 
     Private Sub OnLightRigChanged()
