@@ -81,6 +81,12 @@ Friend NotInheritable Class NpcMeshCollector
         result.Warnings.AddOnce(previewVariant.Warnings)
         result.SkeletonKey = _stateResolver.ResolveSkeletonKey(previewVariant.State, result.Warnings)
 
+        ' the last shader put on the body is the one it has (0x14026D4E0)
+        If previewVariant.ShowsEffects Then
+            Dim puestos = state.AbilityVisuals.Where(Function(v) v.Shown AndAlso v.Shader <> 0UI).Select(Function(v) ActorEffectShader.FromRecord(v.Shader, _ctx.PluginManager)).Where(Function(x) x IsNot Nothing).ToList()
+            result.ActorShader = If(puestos.LastOrDefault(Function(x) x.OnTheBody), puestos.LastOrDefault())      ' one with bit 0 puts nothing on: it does not take the place of another (0x1405E0D55)
+        End If
+
         ' pre-S7 paso 7e (rev7e-01): the collection and the selection - the attach decided before any NIF loads (SeleccionDeLaVista)
         Dim tablaDelAttach As DuenosDeSlot = Nothing
         Dim selectedCandidates = SeleccionDeLaVista(previewVariant, result, tablaDelAttach)
@@ -96,7 +102,7 @@ Friend NotInheritable Class NpcMeshCollector
         For Each candidate In selectedCandidates
             LoadNifShapes(candidate, previewVariant.State, result)
         Next
-        For Each efecto In ArtObjectsDeLasAdjuntas(result, tablaDelAttach)
+        For Each efecto In ArtObjectsDeLasAdjuntas(result, tablaDelAttach).Concat(ArtObjectsDeLasHabilidades(previewVariant, result))
             LoadNifShapes(efecto, previewVariant.State, result)
             Dim nifDelEfecto As Nifcontent_Class_Manolo = Nothing
             If Not result.CandidateNif.TryGetValue(efecto, nifDelEfecto) Then Continue For
@@ -140,6 +146,28 @@ Friend NotInheritable Class NpcMeshCollector
             orden += 1
         Next
         Return r
+    End Function
+
+    ''' <summary>Skyrim SE: the art objects the actor's permanent abilities show (AbilityVisualsLaw), one for each effect - two of the same ARTO are two (0x1405DB1A0) -, hung after the biped's pieces (the
+    ''' effects run once the actor has its 3D, 0x1405BCDE0). None in the views of a part of the actor.</summary>
+    Private Function ArtObjectsDeLasHabilidades(previewVariant As MainForm.PreviewVariantDefinition, result As MainForm.PreviewResolutionResult) As List(Of MainForm.MeshCandidate)
+        Dim r As New List(Of MainForm.MeshCandidate)
+        If Not previewVariant.ShowsEffects Then Return r
+        Dim orden = result.AttachedCandidates.Select(Function(c) c.Order).DefaultIfEmpty(-1).Max() + 1
+        For Each v In previewVariant.State.AbilityVisuals.Where(Function(x) x.Shown AndAlso x.ArtObject <> 0UI)
+            Dim arto = TryCast(Canon.CanonRecords.Arto(_ctx.PluginManager.GetRecord(v.ArtObject), _ctx.PluginManager), Canon.ArtoSSE)
+            If arto Is Nothing OrElse String.IsNullOrEmpty(arto.ModelFileName) Then Continue For
+            r.Add(New MainForm.MeshCandidate With {.Kind = MainForm.MeshCandidateKind.ArtObject, .DictKey = arto.ModelFileName, .SourceFormID = v.ArtObject, .ArtObjectFormID = v.ArtObject, .Order = orden})
+            orden += 1
+        Next
+        Return r
+    End Function
+
+    ''' <summary>The editor IDs of the keywords of the race of <paramref name="state"/> (Nifcontent_Class_Manolo.RaceAttachKeywords).</summary>
+    Private Function PalabrasClaveDe(state As MainForm.NPCVisualState) As List(Of String)
+        Dim raza = RazaDe(state)
+        If raza Is Nothing Then Return New List(Of String)
+        Return raza.Keywords.Select(Function(k) _ctx.PluginManager.GetRecord(k.Keyword)?.EditorID).Where(Function(e) Not String.IsNullOrEmpty(e)).ToList()
     End Function
 
     ''' <summary>The skin's fast path: <paramref name="nuevo"/> in the place of <paramref name="viejo"/> among what the biped has on and among the owners of an art object.</summary>
@@ -2337,6 +2365,8 @@ Friend NotInheritable Class NpcMeshCollector
                                   candidate.OmodResolution IsNot Nothing AndAlso candidate.OmodResolution.IncludedOmods.Any(Function(o) o IsNot Nothing AndAlso Not String.IsNullOrEmpty(o.ModelFileName))
             nif.IsActorEffect = candidate.Kind = MainForm.MeshCandidateKind.ArtObject
             If nif.IsActorEffect Then nif.PutOnAnActor = True          ' an effect with only particles has no shape to write it from (NpcRenderHost)
+            If nif.IsActorEffect AndAlso candidate.EffectOwners Is Nothing Then nif.RaceAttachKeywords = PalabrasClaveDe(state)
+            If Not nif.IsActorEffect Then nif.ActorShader = result.ActorShader      ' an art object is hung after: the walk that puts the shader on (0x14026C600) does not meet it
             If candidate.ChunkOmodFormID <> 0UI OrElse modeloConPiezas OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy OrElse nif.IsActorEffect Then
                 result.CandidateNif(candidate) = nif
             End If

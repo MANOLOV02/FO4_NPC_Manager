@@ -232,11 +232,11 @@ Friend Class NpcRenderHost
     ''' <summary>What a worn garment covers with the boxes as they are: its ARMO's BOD2 without the slots only its hidden ARMA have (a hooded robe with «Render headwear» off keeps the robe's and
     ''' gives back the hood's: the head is covered while what covers it is seen, user decision of 29-dec-2026). A slot no ARMA has goes with any of them. With every box on, the BOD2 as the engine reads
     ''' it. Nothing: none of its ARMA is in view.</summary>
-    Private Function RanurasALaVista(equipMask As UInteger, addons As List(Of MainForm.MeshCandidate)) As UInteger?
+    Private Function RanurasALaVista(equipMask As UInteger, addons As List(Of MainForm.MeshCandidate), conTodasLasCasillas As Boolean) As UInteger?
         Dim todas = 0UI, vistas = 0UI, alguna = False
         For Each c In addons
             todas = todas Or c.ArmaOwnSlotMask
-            If Not CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(c)) Then Continue For
+            If Not CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(c), conTodasLasCasillas) Then Continue For
             vistas = vistas Or c.ArmaOwnSlotMask : alguna = True
         Next
         If Not alguna Then Return Nothing
@@ -247,8 +247,9 @@ Friend Class NpcRenderHost
         Return equipMask And (vistas Or Not todas)
     End Function
 
-    ''' <summary>The box of what a worn item is (its display category) is on.</summary>
-    Private Function CategoriaALaVista(cat As MainForm.ShapeRenderCategory) As Boolean
+    ''' <summary>The box of what a worn item is (its display category) is on; <paramref name="conTodasLasCasillas"/>: every box is.</summary>
+    Private Function CategoriaALaVista(cat As MainForm.ShapeRenderCategory, conTodasLasCasillas As Boolean) As Boolean
+        If conTodasLasCasillas Then Return True
         Select Case cat
             Case MainForm.ShapeRenderCategory.ArmorOver : Return Toggles.RenderArmor
             Case MainForm.ShapeRenderCategory.Underarmor, MainForm.ShapeRenderCategory.GloveOutfit : Return Toggles.RenderUnderarmor
@@ -258,7 +259,8 @@ Friend Class NpcRenderHost
         Return True
     End Function
 
-    Friend Function ConstruirAdjuntos(rd As MainForm.PreviewResolutionResult) As AdjuntosDelRender
+    ''' <summary>The biped's attach list of what the boxes show; <paramref name="conTodasLasCasillas"/>: of all the actor has on, whatever the boxes say.</summary>
+    Friend Function ConstruirAdjuntos(rd As MainForm.PreviewResolutionResult, Optional conTodasLasCasillas As Boolean = False) As AdjuntosDelRender
         ' --- Per-segment worn-slot occlusion, recomputed from the items CURRENTLY rendered ---
         ' Engine-faithful ORDER / other-items rule (resolver 0x14035E3B0, owner-slot branch 0x14035E54B),
         ' made toggle-aware: an item hidden by a render toggle (e.g. the Pipboy when "Render armor" is OFF)
@@ -344,14 +346,14 @@ Friend Class NpcRenderHost
         ' `WinterholdJailFrostAtronach` salía con covered=0xFFFFFFFF y 1944/1944 triángulos ocultos.
         ' `SkinAtronachFrost` (0005B2E7) declara BOD2 = 0x1 = sólo el slot 30. Alcance del corpus:
         ' 22 de 224 razas de Skyrim y 5 de 109 de Fallout tienen la piel así.
-        If Toggles.RenderBody Then
+        If conTodasLasCasillas OrElse Toggles.RenderBody Then
             For Each c In rd.AttachedCandidates.Where(Function(x) x.Kind = MainForm.MeshCandidateKind.Skin) : Adjuntar(c) : Next
         End If
 
         ' LA MÁSCARA WORN DEL MOTOR: el BOD2 de cada ARMO puesto, traiga lo que traiga su modelo -vacío, ausente o que no carga-: recorre el INVENTARIO antes de cargar ninguno
         ' (FO4 0x14051F530, desde 0x140506460; SSE 0x14022B5A0). La prenda cuenta mientras alguna de sus ARMA tenga su casilla encendida, y con lo que tapan las que se ven (RanurasALaVista).
         For i = 0 To rd.WornGarments.Count - 1
-            Dim prenda = rd.WornGarments(i), aLaVista = RanurasALaVista(prenda.EquipMask, prenda.Addons)
+            Dim prenda = rd.WornGarments(i), aLaVista = RanurasALaVista(prenda.EquipMask, prenda.Addons, conTodasLasCasillas)
             If Not aLaVista.HasValue Then Continue For
 #If DEBUG Then
             ' EstadoAbGate --art-objects [worn-mask]'s directed mutant: the garments counted by the shapes they brought
@@ -378,7 +380,7 @@ Friend Class NpcRenderHost
             groupSlots(i) = aLaVista.Value
         Next
         ' Los worn items van después de la piel y por eso ganan el empate. Corre en los DOS juegos: SSE 0x140218AE0 y FO4 0x1403597E0 escriben los dos el modelo por slot ganado.
-        For Each c In rd.AttachedCandidates.Where(Function(x) x.Kind = MainForm.MeshCandidateKind.Outfit AndAlso CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(x)))
+        For Each c In rd.AttachedCandidates.Where(Function(x) x.Kind = MainForm.MeshCandidateKind.Outfit AndAlso CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(x), conTodasLasCasillas))
             Adjuntar(c)
         Next
         Return New AdjuntosDelRender With {.GroupSlots = groupSlots, .Adjuntos = adjuntos, .CandidatosDeLaArma = candidatosDeLaArma}
@@ -506,8 +508,9 @@ Friend Class NpcRenderHost
         Dim candidatoDibujado = CandidatoDibujadoDe(candidatosDeLaArma, tablaDeSlots)
         ' An art object with only particles has no shape below: its NIF knows whether the actor has it (the notice of its particles reads it)
         For Each kv In LastRenderData.CandidateNif.Where(Function(x) x.Key.Kind = MainForm.MeshCandidateKind.ArtObject)
-            kv.Value.ActorEffectHung = EfectoColgado(kv.Key, candidatoDibujado)
+            kv.Value.ActorEffectHung = EfectoColgado(kv.Key, candidatoDibujado) AndAlso (kv.Key.EffectOwners IsNot Nothing OrElse Toggles.RenderEffects)
         Next
+        EscribirElShaderDelActor(LastRenderData)
         Dim CoveredForShape As Func(Of String, UInteger) =
             Function(shapeKey As String) NpcMeshCollector.SlotsCubiertosPorOtroModelo(tablaDeSlots, shapeKey)
         ' Estado del slot occluder para ESTE actor: uno solo, derivado de la tabla de dueños y del BOD2 del
@@ -669,6 +672,8 @@ Friend Class NpcRenderHost
             ' Los toggles siguen mandando por construcción: una prenda apagada no se adjunta, así que no le
             ' saca la entrada a la piel y la piel reaparece (el efecto `unequipall`).
             If Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO), or for any ARMA that names this art object")
+            ' "Render effects" off: what the actor's permanent abilities hang from it (their shader: EscribirElShaderDelActor)
+            If Not Toggles.RenderEffects AndAlso EsDeUnaHabilidad(LastRenderData, shape) Then hide = True : AnotarMotivo(motivos, "Render effects off: an ability's art object")
             ' HeadPart que tapa una prenda a la vista → hide (pelo bajo casco, etc). Vuelve cuando ninguna de las que se ven lo tapa.
             If occludedByHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
 
@@ -803,6 +808,19 @@ Friend Class NpcRenderHost
             If shape Is Nothing Then Continue For
             EscribirEnsamblajeDe(rd, shape, tabla, ModeloCargadoDe(rd, shape, dibujado))
         Next
+        EscribirElShaderDelActor(rd)
+    End Sub
+
+    ''' <summary>Skyrim SE: the state of the shader an ability keeps on the actor (Nifcontent_Class_Manolo.ActorShader) in each of its NIF: whether its box shows it, and whether the model counts in the actor's
+    ''' bound - what the actor hangs with every box on, so a box does not move the texture the shader lays over it.</summary>
+    Friend Sub EscribirElShaderDelActor(rd As MainForm.PreviewResolutionResult)
+        If rd?.ActorShader Is Nothing Then Return
+        Dim adj = ConstruirAdjuntos(rd, conTodasLasCasillas:=True)
+        Dim dibujado = CandidatoDibujadoDe(adj.CandidatosDeLaArma, NpcMeshCollector.TablaDeDuenosPorSlot(adj.Adjuntos, Config_App.Current.Game))
+        For Each shape In rd.Shapes.Where(Function(s) s?.NifContent?.ActorShader IsNot Nothing)
+            shape.NifContent.ActorShaderShown = Toggles.RenderEffects
+            shape.NifContent.InTheActorsBound = ModeloCargadoDe(rd, shape, dibujado)
+        Next
     End Sub
 
     ''' <summary>The candidate whose mesh the engine loads for each ARMA (ApplyRenderToggleVisibility's law, one seat): the last attached whose
@@ -822,7 +840,7 @@ Friend Class NpcRenderHost
     End Function
 
     ''' <summary>Does the engine load the mesh of <paramref name="shape"/>'s candidate? What goes through the biped table (skin, worn items): the candidate the table draws for its ARMA
-    ''' (CandidatoDibujadoDe). An art object: while one of the ARMA that name it loads its model. Anything else: True.</summary>
+    ''' (CandidatoDibujadoDe). An art object: while one of the ARMA that name it loads its model; an ability's, always. Anything else: True.</summary>
     Private Shared Function ModeloCargadoDe(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape,
                                             dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
         Dim cand As MainForm.MeshCandidate = Nothing
@@ -833,9 +851,15 @@ Friend Class NpcRenderHost
         Return dibujado.TryGetValue(cand.ArmorAddonFormID, elegido) AndAlso elegido Is cand
     End Function
 
-    ''' <summary>One of the ARMA that name the art object <paramref name="efecto"/> loads its model in the table of this moment (<paramref name="dibujado"/>).</summary>
+    ''' <summary>One of the ARMA that name the art object <paramref name="efecto"/> loads its model in the table of this moment (<paramref name="dibujado"/>); an ability's has no owner: always.</summary>
     Private Shared Function EfectoColgado(efecto As MainForm.MeshCandidate, dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
-        Return efecto.EffectOwners IsNot Nothing AndAlso efecto.EffectOwners.Any(Function(d) dibujado.ContainsKey(d.ArmorAddonFormID))
+        Return efecto.EffectOwners Is Nothing OrElse efecto.EffectOwners.Any(Function(d) dibujado.ContainsKey(d.ArmorAddonFormID))
+    End Function
+
+    ''' <summary><paramref name="shape"/> is of an art object a permanent ability shows (Skyrim SE; NpcMeshCollector.ArtObjectsDeLasHabilidades).</summary>
+    Private Shared Function EsDeUnaHabilidad(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape) As Boolean
+        Dim c As MainForm.MeshCandidate = Nothing
+        Return rd.ShapeCandidate.TryGetValue(shape, c) AndAlso c.Kind = MainForm.MeshCandidateKind.ArtObject AndAlso c.EffectOwners Is Nothing
     End Function
 
     ''' <summary>S5 F2.1 (A3, P-2; rev-13): THE WRITER of a shape's ActorAssembly - the fact, never the game's order (PreviewModel's
@@ -863,8 +887,8 @@ Friend Class NpcRenderHost
         ElseIf candAsm.Kind = MainForm.MeshCandidateKind.Attachment Then
             ensamblaje = ActorAssembly.Skeleton
         ElseIf candAsm.Kind = MainForm.MeshCandidateKind.ArtObject Then
-            ' the lowest slot that brings it: the biped creates it there, and the ones after find it made (FO4 0x140DBAC90)
-            Dim ranuras = candAsm.EffectOwners.Select(Function(d) NpcMeshCollector.EntradaQueCargaElModelo(tabla, d.ArmorAddonFormID)).Where(Function(b) b >= 0).ToList()
+            ' the lowest slot that brings it: the biped creates it there, and the ones after find it made (FO4 0x140DBAC90). An ability's has none: hung after the biped's walk
+            Dim ranuras = If(candAsm.EffectOwners, New List(Of MainForm.MeshCandidate)).Select(Function(d) NpcMeshCollector.EntradaQueCargaElModelo(tabla, d.ArmorAddonFormID)).Where(Function(b) b >= 0).ToList()
             ensamblaje = ActorAssembly.Effect(If(ranuras.Count = 0, ActorAssembly.EntryNeverWalked, ranuras.Min()))
         Else
             Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
@@ -891,9 +915,13 @@ Friend Class NpcRenderHost
         End Get
     End Property
 
+    ''' <summary>The view is over: its form closes (every editor disposes its host then).</summary>
+    Public Event Released(host As NpcRenderHost)
+
     Public Sub Dispose() Implements IDisposable.Dispose
         If _disposed Then Return
         _disposed = True
+        RaiseEvent Released(Me)
 
         ' Drop refs so large graphs become GC-eligible. The PreviewControl itself is owned
         ' by the host Form and is NOT disposed here.

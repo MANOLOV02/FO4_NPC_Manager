@@ -177,6 +177,7 @@ Partial Class EditBody_Form
         CheckBoxRenderArmor = New CheckBox()
         CheckBoxRenderHeadwear = New CheckBox()
         CheckBoxRenderGore = New CheckBox()
+        CheckBoxRenderEffects = New CheckBox()
         PreviewHostPanel = New Panel()
         ToolTipSseNode = New ToolTip(components)
         ToolTipSseSkin = New ToolTip(components)
@@ -2379,6 +2380,7 @@ Partial Class EditBody_Form
         RenderTogglesPanel.Controls.Add(CheckBoxRenderArmor)
         RenderTogglesPanel.Controls.Add(CheckBoxRenderHeadwear)
         RenderTogglesPanel.Controls.Add(CheckBoxRenderGore)
+        RenderTogglesPanel.Controls.Add(CheckBoxRenderEffects)
         RenderTogglesPanel.Dock = DockStyle.Fill
         RenderTogglesPanel.Location = New Point(3, 3)
         RenderTogglesPanel.Name = "RenderTogglesPanel"
@@ -2425,6 +2427,16 @@ Partial Class EditBody_Form
         CheckBoxRenderGore.Size = New Size(90, 19)
         CheckBoxRenderGore.TabIndex = 3
         CheckBoxRenderGore.Text = "Render gore"
+        '
+        ' CheckBoxRenderEffects
+        '
+        CheckBoxRenderEffects.AutoSize = True
+        CheckBoxRenderEffects.Location = New Point(488, 4)
+        CheckBoxRenderEffects.Margin = New Padding(4, 2, 8, 2)
+        CheckBoxRenderEffects.Name = "CheckBoxRenderEffects"
+        CheckBoxRenderEffects.Size = New Size(100, 19)
+        CheckBoxRenderEffects.TabIndex = 4
+        CheckBoxRenderEffects.Text = "Render effects"
         ' 
         ' PreviewHostPanel
         ' 
@@ -2545,6 +2557,7 @@ Partial Class EditBody_Form
     Friend WithEvents CheckBoxRenderArmor As System.Windows.Forms.CheckBox
     Friend WithEvents CheckBoxRenderHeadwear As System.Windows.Forms.CheckBox
     Friend WithEvents CheckBoxRenderGore As System.Windows.Forms.CheckBox
+    Friend WithEvents CheckBoxRenderEffects As System.Windows.Forms.CheckBox
     Friend WithEvents PreviewHostPanel As System.Windows.Forms.Panel
     Friend WithEvents RootLayout As System.Windows.Forms.TableLayoutPanel
     Friend WithEvents TabsBody As System.Windows.Forms.TabControl

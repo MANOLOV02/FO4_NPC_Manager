@@ -16,6 +16,9 @@ Public Class NPC_Config
     ''' the form has always shown.</summary>
     Public Property RenderGore As Boolean = True
 
+    ''' <summary>"Render effects" toggle in the preview toolbar (Skyrim SE). Default = True, as the designer's.</summary>
+    Public Property RenderEffects As Boolean = True
+
     ''' <summary>BA2 header version written when packing the baked CharGen for FO4 (per-app setting).
     ''' See Ba2VersionUI for the values. Passed to NpcFaceGenPacker.PackBatch → PackagerRequest.Ba2Version
     ''' (skipped when 0 = Loose-only sentinel).</summary>

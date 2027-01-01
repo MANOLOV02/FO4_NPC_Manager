@@ -3722,7 +3722,7 @@ Public Class EditBody_Form
         ' Rótulos + tooltips game-aware de las 4 visibilidades del editor (bajo Skyrim: "Render outfit" /
         ' "Render accessories", y gore deshabilitado — no hay meatcaps). Mismo helper que el MainForm.
         RenderToggleLabels.Apply(Nothing, Nothing, Nothing, Nothing, Nothing, Nothing,
-                                 CheckBoxRenderUnderarmor, CheckBoxRenderArmor, CheckBoxRenderHeadwear, CheckBoxRenderGore)
+                                 CheckBoxRenderUnderarmor, CheckBoxRenderArmor, CheckBoxRenderHeadwear, CheckBoxRenderGore, CheckBoxRenderEffects)
 
         _seedingToggles = True
         Try
@@ -3730,12 +3730,13 @@ Public Class EditBody_Form
             CheckBoxRenderArmor.Checked = _mainForm.CheckBoxRenderArmor.Checked
             CheckBoxRenderHeadwear.Checked = _mainForm.CheckBoxRenderHeadwear.Checked
             CheckBoxRenderGore.Checked = _mainForm.CheckBoxRenderGore.Checked
+            CheckBoxRenderEffects.Checked = _mainForm.CheckBoxRenderEffects.Checked
         Finally
             _seedingToggles = False
         End Try
 
         ' Toggle preset uses FullBody as the morph/sculpt baseline (everything ON), then
-        ' OVERWRITES the 4 visibility flags from the editor's own checkboxes. The editor
+        ' OVERWRITES the 5 visibility flags from the editor's own checkboxes. The editor
         ' checkboxes own the truth post-seed; CheckedChanged handlers below mutate them and
         ' rebuild the same way. _mainGore is no longer special — the editor's gore checkbox
         ' replaces it as the visibility input.
@@ -3808,10 +3809,10 @@ Public Class EditBody_Form
         EditPreviewControl = Nothing
     End Sub
 
-    ''' <summary>Snapshot the editor's 4 visibility checkboxes into a fresh RenderToggles. The
+    ''' <summary>Snapshot the editor's 5 visibility checkboxes into a fresh RenderToggles. The
     ''' morph/sculpt/body-weight/body-tri baseline is taken from FullBody (everything ON — body
     ''' editing wants the full pipeline running so the user can judge MWGT/MRSV/BodySlide
-    ''' against the outfit). Only the 4 visibility flags come from the editor checkboxes;
+    ''' against the outfit). Only the 5 visibility flags come from the editor checkboxes;
     ''' RenderBody stays True (the editor never exposes the master-gate-of-3 toggle).</summary>
     Private Function BuildTogglesFromEditorCheckboxes() As RenderToggles
         Dim t = RenderToggles.FullBody(False) ' mainGore ignored — overwritten below.
@@ -3819,18 +3820,20 @@ Public Class EditBody_Form
         t.RenderArmor = CheckBoxRenderArmor.Checked
         t.RenderHeadwear = CheckBoxRenderHeadwear.Checked
         t.RenderGore = CheckBoxRenderGore.Checked
+        t.RenderEffects = CheckBoxRenderEffects.Checked
         Return t
     End Function
 
     ''' <summary>Single CheckedChanged handler for all 4 render-visibility checkboxes. Same
     ''' shape MainForm uses (rebuild Toggles → ApplyRenderToggleVisibility) but pointed at
     ''' the editor's host instead of _renderHost. _seedingToggles short-circuits during the
-    ''' Shown seed so we don't run 4 redundant visibility passes.</summary>
+    ''' Shown seed so we don't run 5 redundant visibility passes.</summary>
     Private Sub OnRenderToggleChanged(sender As Object, e As EventArgs) _
         Handles CheckBoxRenderUnderarmor.CheckedChanged,
                 CheckBoxRenderArmor.CheckedChanged,
                 CheckBoxRenderHeadwear.CheckedChanged,
-                CheckBoxRenderGore.CheckedChanged
+                CheckBoxRenderGore.CheckedChanged,
+                CheckBoxRenderEffects.CheckedChanged
         If _seedingToggles Then Return
         If _editorHost Is Nothing Then Return
         _editorHost.Toggles = BuildTogglesFromEditorCheckboxes()
@@ -3840,5 +3843,6 @@ Public Class EditBody_Form
         Else
             _editorHost.ApplyRenderToggleVisibility()
         End If
+        If sender Is CheckBoxRenderEffects Then _mainForm?.ReescribirLineaDeLaVista(_editorHost)
     End Sub
 End Class

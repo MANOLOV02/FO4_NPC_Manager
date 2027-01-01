@@ -553,8 +553,8 @@ Public Class MainForm
         ''' ChunkOmodFormID>0, SlotMask=0). Bypasea slot conflict resolution (mount via
         ''' socket, no via armor slot) y NO debe forzar SkinTint (ShouldForceSkinTint).</summary>
         Attachment = 3
-        ''' <summary>Fallout 4: the art object an attached ARMA names (ArtObjectLaw): a model of its own hung from the actor. Not in the biped's table: shown while one of its owners
-        ''' (<see cref="MeshCandidate.EffectOwners"/>) loads its model.</summary>
+        ''' <summary>An art object (ArtObjectLaw): a model of its own hung from the actor. Fallout 4: the one an attached ARMA names; not in the biped's table: shown while one of its owners
+        ''' (<see cref="MeshCandidate.EffectOwners"/>) loads its model. Skyrim SE: the one a permanent ability shows (AbilityVisualsLaw), with no owner: its box is «Render effects».</summary>
         ArtObject = 4
     End Enum
 
@@ -665,7 +665,7 @@ Public Class MainForm
         Public PielDeSuRanura As UInteger = 0UI
         ''' <summary>For an ARMA: the ARTO it names (ArtObjectLaw.ArtObjectOf), 0 = none. For an art object: its own ARTO.</summary>
         Public ArtObjectFormID As UInteger
-        ''' <summary>For an art object: the attached ARMA that name its ARTO, one effect for all of them (FO4 0x140DBAC90); Nothing for any other candidate.</summary>
+        ''' <summary>For an art object of Fallout 4: the attached ARMA that name its ARTO, one effect for all of them (0x140DBAC90); Nothing for an ability's and for any other candidate.</summary>
         Public EffectOwners As List(Of MeshCandidate)
         ''' <summary>Its NIF loaded and gave no shape the app draws (an empty model the ARMA uses to occupy its slots or to bring an art object). Written by NpcMeshCollector.LoadNifShapes.</summary>
         Public ModelWithoutShapes As Boolean
@@ -741,6 +741,17 @@ Public Class MainForm
         ''' <summary>When True, <see cref="CollectMeshCandidates"/> collects ONLY the outfit (skips Skin,
         ''' HeadParts and robot chunks) — used by the Edit Outfit "selected piece only" preview.</summary>
         Public OnlyOutfitCollect As Boolean = False
+        ''' <summary>The view shows what the actor's abilities do (Skyrim SE): their shader, their art objects and, in the bar, their notices. Not the views of a part of the actor: a piece by itself is on no
+        ''' actor, and the face by itself is not the whole body the texture is laid over (0x1415582E6..324).</summary>
+        Public ReadOnly Property ShowsEffects As Boolean
+            Get
+#If DEBUG Then
+                ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+                If NpcGateMutant.Activo("only-face-shows-effects") Then Return Not OnlyOutfitCollect
+#End If
+                Return Not OnlyOutfitCollect AndAlso Not OnlyFaceCollect
+            End Get
+        End Property
         ''' <summary>Preview-only: collect THIS ARMA even if its race doesn't match the actor's
         ''' (<see cref="NpcRenderHost.RaceFilterBypassArmaFormID"/>). 0 = the engine rule applies to every ARMA.</summary>
         Public RaceFilterBypassArmaFormID As UInteger = 0UI
@@ -801,6 +812,8 @@ Public Class MainForm
 
     Friend Class PreviewResolutionResult
         Public ReadOnly Shapes As New List(Of IRenderableShape)
+        ''' <summary>Skyrim SE: the shader an ability keeps on the actor's body (NPCVisualState.AbilityVisuals), Nothing without one. Every NIF of the actor carries it (Nifcontent_Class_Manolo.ActorShader).</summary>
+        Public ActorShader As ActorEffectShader
         ''' <summary>pre-S7 paso 7a (rev7a-04): the actor's instance this render sealed on its candidates (NpcMeshCollector.InstanciaDelActor;
         ''' Nothing = none). The skin's fast path reads it from the host's LastRenderData: it does not build it again (no draw of the session's
         ''' generator from a gesture that is not a draw, and the same instance as the full render).</summary>
@@ -1111,6 +1124,8 @@ Public Class MainForm
         ''' <summary>What the actor's pieces put on it (ForcedInventoryLaw), drawn: anchored like the stand's plates, kept while its pieces ask for the same. Not public, as they: the bake is a head's
         ''' business and does not see it.</summary>
         Friend ForcedItems As ForcedItems
+        ''' <summary>Skyrim SE: what the actor's permanent abilities show on it (AbilityVisualsLaw), from the leaf of its Spell List slot. Not public, as they: the bake does not see it.</summary>
+        Friend AbilityVisuals As IReadOnlyList(Of AbilityVisualsLaw.Visual) = Array.Empty(Of AbilityVisualsLaw.Visual)()
         ''' <summary>The worn ARMO that came from <see cref="ForcedItems"/> alone (not the outfit's too), at the end of <see cref="LoadoutArmorFormIDs"/>. Written only by VestirParaRender.</summary>
         Friend PutOnByPieces As IReadOnlyList(Of UInteger) = Array.Empty(Of UInteger)()
         ''' <summary>pre-S7 paso 6 (rev6-13; rv-66, pre_s7\propuesta_pre_s7.md:603; rev6-36): per worn ARMO that came through LVLI of the
@@ -1397,6 +1412,14 @@ Public Class MainForm
         If _renderHost Is Nothing Then Return
         _renderHost.Toggles = RenderToggles.FromMainCheckBoxes(Me)
         _renderHost.ApplyRenderToggleVisibility()
+    End Sub
+
+    ''' <summary>"Render effects" (Skyrim SE): what the actor's permanent abilities show on it.</summary>
+    Private Sub CheckBoxRenderEffects_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxRenderEffects.CheckedChanged
+        If _renderHost Is Nothing Then Return
+        _renderHost.Toggles = RenderToggles.FromMainCheckBoxes(Me)
+        _renderHost.ApplyRenderToggleVisibility()
+        ReescribirLineaDeLaVista(_renderHost)
     End Sub
 
 
@@ -2643,7 +2666,7 @@ Public Class MainForm
         ' Logger init both live in Program.Main, BEFORE the preflight loads any plugin — this
         ' follows a configure → load → edit order. Do NOT re-init either here; that would run
         ' AFTER the preflight already loaded plugins, and would lose every startup-time log.
-        ' Rótulos + tooltips de los 10 toggles según el juego pineado en el Preflight: los canales son los
+        ' Rótulos + tooltips de los 11 toggles según el juego pineado en el Preflight: los canales son los
         ' mismos, pero lo que cuelga de cada uno no (FMRS vs node transforms, MWGT vs NAM7, ARMA SCLP vs
         ' sculpt RaceMenu, [U]/[A] vs outfit/accesorios). Ver RenderToggleLabels.
         ApplyRenderToggleLabelsForGame()
@@ -2655,6 +2678,7 @@ Public Class MainForm
         ' Restore persisted UI toggles BEFORE InitializePreview (Shown handler snapshots
         ' checkbox state into _renderHost.Toggles via RenderToggles.FromMainCheckBoxes).
         CheckBoxRenderGore.Checked = NPC_Config.Current.RenderGore
+        CheckBoxRenderEffects.Checked = NPC_Config.Current.RenderEffects
         ' "Show:" category filters (Section 1 of the tree) are likewise persisted. The CategoryFilter
         ' CheckedChanged handler is wired via Handles, so these assignments may fire PopulateNPCTree before
         ' LoadDataAsync has any data — harmless (it guards on _allNPCs.Count and just rebuilds an empty tree,
@@ -4844,10 +4868,12 @@ Public Class MainForm
     End Function
 
     ''' <summary>Render toggles for the Edit Outfit picker preview: FullBody baseline (every
-    ''' morph/sculpt/body-weight stage ON so the outfit is judged against the real body), with gore read
-    ''' from the user's global checkbox. Same baseline EditBody_Form uses for its embedded preview.</summary>
+    ''' morph/sculpt/body-weight stage ON so the outfit is judged against the real body), with gore and
+    ''' effects read from the user's global checkboxes. Same baseline EditBody_Form uses for its embedded preview.</summary>
     Friend Function BuildOutfitPickerToggles() As RenderToggles
-        Return RenderToggles.FullBody(CheckBoxRenderGore.Checked)
+        Dim t = RenderToggles.FullBody(CheckBoxRenderGore.Checked)
+        t.RenderEffects = CheckBoxRenderEffects.Checked
+        Return t
     End Function
 
     ''' <summary>Remove an in-memory outfit draft (by FormID). Used by the Edit Outfit picker to drop the
@@ -8013,38 +8039,8 @@ Public Class MainForm
         Return prendas
     End Function
 
-    Private Async Function RenderCurrentStateAsync(requestVersion As Integer, Optional host As NpcRenderHost = Nothing) As Task
-        If host Is Nothing Then host = _renderHost
-        If host.CurrentBaseState Is Nothing Then Return
-        Dim _swR As System.Diagnostics.Stopwatch = If(Logger.Enabled, System.Diagnostics.Stopwatch.StartNew(), Nothing)
-
-        ' Build final state with selected outfit
-        Dim state = _stateResolver.CloneVisualState(host.CurrentBaseState)
-        ' pre-S7 paso 6c (P-LVLN, propuesta §2.10.4: «en SSE la vista no muestra actor y avisa»): a slot's list gave no actor (SSE deletes
-        ' the reference, 0x1401DCEE0): nothing is drawn, the state is published (it is what is on screen: anchors and notices) and the bar
-        ' shows the notice
-        If NpcStateResolver.SinActor(state) Then
-            If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
-            host.PreviewCtl.RenderShapes(Array.Empty(Of IRenderableShape)())
-            ' nothing drawn: the render data of the previous NPC goes with it (the morph / pose handlers read them with the state)
-            host.LastRenderData = Nothing
-            host.LastSkeletonInstance = Nothing
-            host.LastShapeToSkel = Nothing
-            PublicarEstadoMostrado(host, state)
-            SetStatus("", state.Avisos)
-            Return
-        End If
-        ' ⛔⛔ UNA sola resolucion del atuendo, la de `PrendasParaRender`, aplicada por su sede `VestirParaRender`. Ver su doc: leer
-        ' solo la entrada seleccionada dejaba al NPC desnudo cuando en ese instante no habia ninguna.
-        VestirParaRender(state, host)
-
-        ' Cualquier re-render del preview principal (cualquier path: wrapper, RenderFromCurrentSelection,
-        ' etc.) invalida la animación en curso y refresca la barra al NPC actual. Imprescindible para que el combo NO quede con clips de la
-        ' raza anterior. servoarmadura (sv-07): DESPUES de vestir, con el estado vestido: entrar, salir o cambiar la casilla «Armor» cambia
-        ' el proyecto de animación (la raza que se ve), y la barra corta el clip de la otra raza y rehace la lista.
-        If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
-        Logger.LogLazy(Function() $"[PERF-R] RefreshAnimBar @ {_swR.ElapsedMilliseconds}ms")
-
+    ''' <summary>What a view of <paramref name="state"/> in <paramref name="host"/> collects: the render's one definition of it.</summary>
+    Friend Function VarianteDeLaVista(state As NPCVisualState, host As NpcRenderHost) As PreviewVariantDefinition
         ' Gate de FaceGen = RACE.DATA bit 0x2 "FaceGen Head", el discriminador canónico de 0 excepciones
         ' (RaceUtil.RaceSupportsFaceGen) — el MISMO que habilita el botón Edit Face (UpdateEditFaceEnabled),
         ' que gatea el bake (FaceGenBuilder) y que deja entrar las head parts (NpcMeshCollector.
@@ -8063,7 +8059,7 @@ Public Class MainForm
         Dim onlyFaceCollect = host.OnlyFaceCollect OrElse (host Is _renderHost AndAlso CurrentPreviewMode = PreviewMode.OnlyFace)
         Dim onlyOutfitCollect = host.OnlyOutfitCollect
 
-        Dim previewVariant As New PreviewVariantDefinition With {
+        Return New PreviewVariantDefinition With {
             .RootNpcFormID = state.FormID,
             .VariantId = 1,
             .DisplayName = $"{NpcManagerFormat.DescribeNpc(_ctx.GetParsedNpc(state.FormID))} | {ComboBoxOutfit.Text}",
@@ -8073,8 +8069,42 @@ Public Class MainForm
             .OnlyOutfitCollect = onlyOutfitCollect,
             .RaceFilterBypassArmaFormID = host.RaceFilterBypassArmaFormID
         }
+    End Function
 
-        SetStatus($"Rendering {previewVariant.DisplayName}...")
+    Private Async Function RenderCurrentStateAsync(requestVersion As Integer, Optional host As NpcRenderHost = Nothing) As Task
+        If host Is Nothing Then host = _renderHost
+        If host.CurrentBaseState Is Nothing Then Return
+        Dim _swR As System.Diagnostics.Stopwatch = If(Logger.Enabled, System.Diagnostics.Stopwatch.StartNew(), Nothing)
+
+        ' Build final state with selected outfit
+        Dim state = _stateResolver.CloneVisualState(host.CurrentBaseState)
+        ' pre-S7 paso 6c (P-LVLN, propuesta §2.10.4: «en SSE la vista no muestra actor y avisa»): a slot's list gave no actor (SSE deletes
+        ' the reference, 0x1401DCEE0): nothing is drawn, the state is published (it is what is on screen: anchors and notices) and the bar
+        ' shows the notice
+        If NpcStateResolver.SinActor(state) Then
+            If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
+            host.PreviewCtl.RenderShapes(Array.Empty(Of IRenderableShape)())
+            ' nothing drawn: the render data of the previous NPC goes with it (the morph / pose handlers read them with the state)
+            host.LastRenderData = Nothing
+            host.LastSkeletonInstance = Nothing
+            host.LastShapeToSkel = Nothing
+            PublicarEstadoMostrado(host, state)
+            AvisarSinPersonaje(state, host)
+            Return
+        End If
+        ' ⛔⛔ UNA sola resolucion del atuendo, la de `PrendasParaRender`, aplicada por su sede `VestirParaRender`. Ver su doc: leer
+        ' solo la entrada seleccionada dejaba al NPC desnudo cuando en ese instante no habia ninguna.
+        VestirParaRender(state, host)
+
+        ' Cualquier re-render del preview principal (cualquier path: wrapper, RenderFromCurrentSelection,
+        ' etc.) invalida la animación en curso y refresca la barra al NPC actual. Imprescindible para que el combo NO quede con clips de la
+        ' raza anterior. servoarmadura (sv-07): DESPUES de vestir, con el estado vestido: entrar, salir o cambiar la casilla «Armor» cambia
+        ' el proyecto de animación (la raza que se ve), y la barra corta el clip de la otra raza y rehace la lista.
+        If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
+        Logger.LogLazy(Function() $"[PERF-R] RefreshAnimBar @ {_swR.ElapsedMilliseconds}ms")
+
+        Dim previewVariant = VarianteDeLaVista(state, host)
+        AvisarQueSeDibuja(previewVariant, host)
         ' Serialize the CPU compute (no two BuildRenderPlan concurrently) and freeze the render toggles
         ' for the main host while it runs, so a checkbox toggle can't reassign host.Toggles mid-compute
         ' (BuildRenderPlan + the morph resolvers read host.Toggles on the background thread). The gate is
@@ -8092,7 +8122,7 @@ Public Class MainForm
         Logger.LogLazy(Function() $"[PERF-R] BuildRenderPlan (Task.Run) returned @ {_swR.ElapsedMilliseconds}ms")
         If requestVersion <> _previewRequestVersion Then Return
         If plan Is Nothing OrElse plan.RenderData Is Nothing OrElse plan.RenderData.Shapes.Count = 0 Then
-            SetStatus("No meshes found", AvisosDeLaVista(state, plan?.RenderData))
+            EscribirLineaDeLaVista("No meshes found", AvisosDeLaVista(state, plan?.RenderData), host, previewVariant.ShowsEffects)
             Return
         End If
         Dim renderData = plan.RenderData
@@ -8224,7 +8254,7 @@ Public Class MainForm
 
         ' pre-S7 paso 6c (rv-87, rv-88, P6-2): the notices of the resolution (an anchor re-rolled, the gender filter with no leaf, the
         ' fallback actor) and what is missing (user decision of 28-dec-2026: always, not only when nothing is drawn) go to the bar, in English, after the render line
-        SetStatus($"Rendered {previewVariant.DisplayName} ({renderData.Shapes.Count} shapes)", AvisosDeLaVista(state, renderData))
+        EscribirLineaDeLaVista($"Rendered {previewVariant.DisplayName} ({renderData.Shapes.Count} shapes)", AvisosDeLaVista(state, renderData), host, previewVariant.ShowsEffects)
         Logger.LogLazy(Function() $"[PERF-R] ========== RenderCurrentStateAsync TOTAL = {_swR.ElapsedMilliseconds}ms ==========")
     End Function
 
@@ -8484,15 +8514,21 @@ Public Class MainForm
         ' Gore: en Skyrim queda deshabilitado SIEMPRE (no hay meatcaps que ocultar), así que el re-enable
         ' post-render no puede resucitarlo. El valor persistido se conserva igual.
         CheckBoxRenderGore.Enabled = enabled AndAlso RenderToggleLabels.GoreEnabledForGame()
+        CheckBoxRenderEffects.Enabled = enabled AndAlso RenderToggleLabels.EffectsEnabledForGame()
     End Sub
 
-    ''' <summary>Rótulos + tooltips game-aware de los 10 checkboxes de la toolbar de preview, y deshabilitado
+    ''' <summary>Rótulos + tooltips game-aware de los 11 checkboxes de la toolbar de preview, y deshabilitado
     ''' del gore bajo Skyrim. Se llama en Load (el juego ya viene pineado del Preflight).</summary>
-    Private Sub ApplyRenderToggleLabelsForGame()
+    Friend Sub ApplyRenderToggleLabelsForGame()
         RenderToggleLabels.Apply(CheckBoxApplyBoneMorphs, CheckBoxApplyVertexMorphs, CheckBoxApplyBodyWeight,
                                  CheckBoxApplySculpt, CheckBoxBodyTri,
                                  CheckBoxRenderBody, CheckBoxRenderUnderarmor, CheckBoxRenderArmor,
-                                 CheckBoxRenderHeadwear, CheckBoxRenderGore)
+                                 CheckBoxRenderHeadwear, CheckBoxRenderGore, CheckBoxRenderEffects)
+        ' the columns of the boxes share the bar by what their longest text needs, so none is cut while they all fit; when they do not, each gives way in the same proportion and every box stays at hand
+        ' (AutoSize columns would push the last ones out of a narrow bar)
+        Dim need = Enumerable.Range(1, PanelPreviewToolbar.ColumnCount - 2).Select(Function(c) PanelPreviewToolbar.Controls.OfType(Of CheckBox)().Where(Function(x) PanelPreviewToolbar.GetColumn(x) = c).
+                                                                                                   Max(Function(x) x.PreferredSize.Width + x.Margin.Horizontal)).ToList()
+        For c = 1 To need.Count : PanelPreviewToolbar.ColumnStyles(c).Width = 100.0F * need(c - 1) / need.Sum() : Next
         ' servoarmadura (sv-13): the frame follows the drawn outfit
         ToolTipVariant.SetToolTip(ButtonReroll, If(RenderToggleLabels.IsSse(), "Re-roll the outfit's leveled lists.",
             "Re-roll the outfit's leveled lists and the plates of the power armor stand. The power armor frame follows the drawn outfit, so re-rolling the outfit can change it."))
@@ -10003,6 +10039,7 @@ Public Class MainForm
     ''' <summary>⛔ Costura de arnes (T3): deja el MainForm de arnes como estaba (sin preview).</summary>
     Friend Sub QuitarPreviewDeArnes()
         _renderHost = Nothing
+        _vistas.Clear()
     End Sub
 #End If
 
@@ -10078,6 +10115,125 @@ Public Class MainForm
         Dim todo = ToolStripStatusLabel1.ToolTipText
         Logger.LogLazy(Function() "[VIEW-NOTICES] " & todo)
     End Sub
+
+    ''' <summary>A line a view wrote in the bar: whose view, its text, every notice of it, whether that view has effects to show, and the bar as the line left it.</summary>
+    Private NotInheritable Class LineaDeVista
+        Public Host As NpcRenderHost
+        Public Texto As String
+        Public Avisos As IReadOnlyList(Of ResolutionNotice)
+        Public ConEfectos As Boolean
+        ''' <summary>The view is being drawn: the line is not of anything it shows.</summary>
+        Public Dibujando As Boolean
+        Public Barra As String
+    End Class
+
+    ''' <summary>The line in the bar now, whatever view wrote it; and every view that is open with the line of what it has drawn, in the order they opened - the main one and, over it, an editor and the one it
+    ''' opened -: when a view closes the bar goes back to the last one (<see cref="AlSoltarUnEditor"/>). A view being drawn has no line: what it had is no longer of anyone.</summary>
+    Private _lineaEnLaBarra As LineaDeVista
+    Private ReadOnly _vistas As New List(Of (Host As NpcRenderHost, Linea As LineaDeVista))
+    ''' <summary>The bar had the notice of a clip when an editor took it: it comes back over the main view's line.</summary>
+    Private _clipTapado As Boolean
+
+    ''' <summary>The line of what <paramref name="host"/> has drawn: <paramref name="text"/> and its notices, without the ones about effects when the view shows none - it has none (<paramref name="conEfectos"/>
+    ''' False, PreviewVariantDefinition.ShowsEffects) or its «Render effects» is off.</summary>
+    Private Sub EscribirLineaDeLaVista(text As String, avisos As IReadOnlyList(Of ResolutionNotice), host As NpcRenderHost, conEfectos As Boolean)
+        EscribirEnLaBarra(New LineaDeVista With {.Host = host, .Texto = text, .Avisos = avisos, .ConEfectos = conEfectos})
+    End Sub
+
+    ''' <summary>A view begins to be drawn.</summary>
+    Private Sub AvisarQueSeDibuja(previewVariant As PreviewVariantDefinition, host As NpcRenderHost)
+        EscribirEnLaBarra(New LineaDeVista With {.Host = host, .Texto = $"Rendering {previewVariant.DisplayName}...", .Avisos = Array.Empty(Of ResolutionNotice)(), .Dibujando = True})
+    End Sub
+
+    ''' <summary>A list gave no actor: nothing is drawn, whatever its abilities.</summary>
+    Private Sub AvisarSinPersonaje(state As NPCVisualState, host As NpcRenderHost)
+        Dim conEfectos = False
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("no-actor-says-effects") Then conEfectos = True
+#End If
+        EscribirLineaDeLaVista("", state.Avisos, host, conEfectos)
+    End Sub
+
+    ''' <summary>The one writing of a view's line. Nothing for a view that closed while it was being resolved or drawn: its load comes back after <see cref="AlSoltarUnEditor"/>, and nobody would take its line
+    ''' away.</summary>
+    Private Sub EscribirEnLaBarra(v As LineaDeVista, Optional bajoElClip As Boolean = False)
+        Dim cerrada = v.Host.IsDisposed
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("closed-editor-writes") Then cerrada = False
+#End If
+        If cerrada Then Return
+        Dim i = _vistas.FindIndex(Function(x) x.Host Is v.Host), suya = (v.Host, If(v.Dibujando, Nothing, v))
+        If i >= 0 Then _vistas(i) = suya Else _vistas.Add(suya)
+        If v.Host Is _renderHost Then
+            _clipTapado = False
+        Else
+            If _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip Then _clipTapado = True
+            RemoveHandler v.Host.Released, AddressOf AlSoltarUnEditor
+            AddHandler v.Host.Released, AddressOf AlSoltarUnEditor
+        End If
+        Dim seVen = v.ConEfectos AndAlso v.Host.Toggles.RenderEffects
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("effects-notice-always") Then seVen = True
+#End If
+        SetStatus(v.Texto, v.Avisos.Where(Function(n) seVen OrElse Not n.AboutEffects).ToList())
+        v.Barra = ToolStripStatusLabel1.Text
+        _lineaEnLaBarra = v
+        If bajoElClip Then
+            _estadoAntesDelAviso = ToolStripStatusLabel1.Text : _globoAntesDelAviso = ToolStripStatusLabel1.ToolTipText
+            SetStatus(_avisoDeClip)
+        End If
+    End Sub
+
+    ''' <summary>The line of <paramref name="host"/> again, its boxes as they are now: «Render effects» changes what is shown without resolving the view again. Only if the bar still has that line, or the
+    ''' notice of a clip has it under (<see cref="AvisarClipNoReproducido"/>): another message stays.</summary>
+    Friend Sub ReescribirLineaDeLaVista(host As NpcRenderHost)
+        Dim v = _lineaEnLaBarra
+        If v Is Nothing OrElse v.Host IsNot host Then Return
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant: only the main view's box
+        If host IsNot _renderHost AndAlso NpcGateMutant.Activo("editor-box-not-said") Then Return
+#End If
+        Dim tapada = _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip AndAlso _estadoAntesDelAviso = v.Barra
+        If tapada OrElse ToolStripStatusLabel1.Text = v.Barra Then EscribirEnLaBarra(v, tapada)
+    End Sub
+
+    ''' <summary>The one place a view gives the bar back when it closes (every editor disposes its host then, with OK or without): the line of the view that is left in sight, the last one still open.
+    ''' Another message stays.</summary>
+    Private Sub AlSoltarUnEditor(host As NpcRenderHost)
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("editor-keeps-the-bar") Then Return
+#End If
+        _vistas.RemoveAll(Function(x) x.Host Is host)
+        Dim v = _lineaEnLaBarra
+        If v Is Nothing OrElse v.Host IsNot host Then Return
+        _lineaEnLaBarra = Nothing
+        If ToolStripStatusLabel1.Text <> v.Barra Then Return
+        Dim queda = _vistas.LastOrDefault().Linea
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant: always the main view's
+        If NpcGateMutant.Activo("nested-editor-gives-the-main") Then queda = _vistas.FirstOrDefault().Linea
+#End If
+        If queda Is Nothing Then SetStatus("") Else EscribirEnLaBarra(queda, queda.Host Is _renderHost AndAlso _clipTapado AndAlso _avisoDeClip IsNot Nothing)
+    End Sub
+
+#If DEBUG Then
+    ''' <summary>Costura de arnes (EstadoAbGate --ability-visuals [av-bar]): a view of <paramref name="state"/> as the render takes it to the bar, with what the render itself decides of it
+    ''' (<see cref="VarianteDeLaVista"/>); <paramref name="host"/> Nothing = the main view's, <paramref name="datos"/> Nothing = a list that gave no actor.</summary>
+    Friend Sub LlevarALaBarraParaArnes(state As NPCVisualState, datos As PreviewResolutionResult, host As NpcRenderHost)
+        If host Is Nothing Then
+            PublicarEstadoMostradoParaArnes(state)
+            host = _renderHost
+        End If
+        If datos Is Nothing Then AvisarSinPersonaje(state, host) : Return
+        Dim previewVariant = VarianteDeLaVista(state, host)
+        AvisarQueSeDibuja(previewVariant, host)
+        EscribirLineaDeLaVista($"Rendered {previewVariant.DisplayName}", AvisosDeLaVista(state, datos), host, previewVariant.ShowsEffects)
+    End Sub
+#End If
 
     ''' <summary>Every notice of a view, each once: its resolution's (the state) and its render's; without the ones about a garment that another one took off (user decision of 31-dec-2026): it is not on the actor.</summary>
     Friend Shared Function AvisosDeLaVista(state As NPCVisualState, renderData As PreviewResolutionResult) As List(Of ResolutionNotice)
@@ -10275,6 +10431,7 @@ Public Class MainForm
         ' Config_App compartido (los escribe en memoria LightRigForm); RenderGore es NPC-only y vive
         ' en NPC_Config.
         NPC_Config.Current.RenderGore = CheckBoxRenderGore.Checked
+        NPC_Config.Current.RenderEffects = CheckBoxRenderEffects.Checked
         NPC_Config.Current.ShowCatUnique = CheckBoxCatUnique.Checked
         NPC_Config.Current.ShowCatGeneric = CheckBoxCatGeneric.Checked
         NPC_Config.Current.ShowCatTemplate = CheckBoxCatTemplate.Checked
@@ -14784,6 +14941,7 @@ Public Class MainForm
                    vbCrLf & result.EscalaHorneadaDetails, MessageBoxIcon.Information))
         End If
         r.AddRange(caras.Select(Function(c) ("Export OK. " & c, MessageBoxIcon.Information)))
+        If result.ConShaderDeHabilidad Then r.Add(("Export OK. The ability's effect is not in the file: a NIF cannot hold it.", MessageBoxIcon.Warning))
 
         ' Residuo del skin tone: el export salió bien igual (los shapes se escribieron), pero en esos el
         ' modelo NO va a matchear al preview, que es justo lo que la opción prometía. Silenciarlo sería

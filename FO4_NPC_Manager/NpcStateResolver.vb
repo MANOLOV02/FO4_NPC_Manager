@@ -784,7 +784,8 @@ Friend NotInheritable Class NpcStateResolver
         ' rev6e-11: the slots whose leaf chosen by hand was kept (a re-rolled one is a draw again)
         state.RanurasElegidasAMano.Clear()
         state.RanurasElegidasAMano.UnionWith(ranurasAMano)
-        ' §3r (rev6-26): the resolution's map (list -> leaf), every list the slots and the chains of Traits and Inventory touched, COPIED (the
+        state.AbilityVisuals = VisualesDeSusHabilidades(npc, state.RaceFormID, warnings)
+        ' §3r (rev6-26): the resolution's map (list -> leaf), every list the slots and the chains of Traits, Inventory and Spell List touched, COPIED (the
         ' thread's cache is reset by the next resolution or a harness walking alone on this thread)
         state.HojasPorLista.Clear()
         For Each kv In _lvlnPickCache
@@ -1207,6 +1208,7 @@ Friend NotInheritable Class NpcStateResolver
         clone.RazaQueSeVe = state.RazaQueSeVe
         clone.PlacasDelMueble = state.PlacasDelMueble
         clone.ForcedItems = state.ForcedItems
+        clone.AbilityVisuals = state.AbilityVisuals
         clone.PutOnByPieces = state.PutOnByPieces
         ' pre-S7 paso 6 (rv-84, rev6-13, rev6-36): the elections and the clothes' context, in depth (an Eleccion and a Contexto are immutable;
         ' the dictionaries are new, so two states never share one)
@@ -1365,6 +1367,23 @@ Friend NotInheritable Class NpcStateResolver
         If npc Is Nothing Then Return Nothing
         Dim fuente = FuenteDelRender(npc, NPC_TemplateCategory.Inventory, warnings)
         Return NpcStateFactory.CreateOwnInventoryState(If(fuente, npc))
+    End Function
+
+    ''' <summary>Skyrim SE: what the permanent abilities of <paramref name="npc"/> show on it (AbilityVisualsLaw): the spells and perks of the leaf of its Spell List slot - its live record, so what the session
+    ''' edited is what is seen - and the spells of the race it is drawn with. What the view leaves out goes to <paramref name="warnings"/>.</summary>
+    Private Function VisualesDeSusHabilidades(npc As NPC_Data, raza As UInteger, warnings As List(Of ResolutionNotice)) As IReadOnlyList(Of AbilityVisualsLaw.Visual)
+        If JuegoDe(npc) <> LeveledListLaw.Juego.SkyrimSE Then Return Array.Empty(Of AbilityVisualsLaw.Visual)()
+        Dim hoja = If(FuenteDelRender(npc, NPC_TemplateCategory.SpellList, warnings), npc).Record
+        Dim recRaza = If(raza = 0UI, Nothing, _ctx.PluginManager.GetRecord(raza))
+        Dim deLaRaza = If(recRaza Is Nothing OrElse recRaza.Header.Signature <> "RACE", Nothing, _ctx.ParseRaceCanonCached(recRaza))
+        Dim hechizos = hoja.EfectosDeActor()
+        If deLaRaza IsNot Nothing Then hechizos.AddRange(deLaRaza.ActorEffects.Select(Function(e) e.ActorEffect))
+        Dim r = AbilityVisualsLaw.VisualsOf(_ctx.PluginManager, hechizos, hoja.Perks.Select(Function(p) p.Perk))
+        If r.Any(Function(v) v.Conditional) Then warnings.AddOnce(ResolutionNotice.Warning("Conditional ability effect not drawn").OfEffects())
+        If r.Where(Function(v) v.Shown).Select(Function(v) ActorEffectShader.FromRecord(v.Shader, _ctx.PluginManager)).Any(Function(x) x IsNot Nothing AndAlso x.KeepsParticles) Then
+            warnings.AddOnce(ResolutionNotice.Info("Ability effect particles not drawn").OfEffects())
+        End If
+        Return r
     End Function
 
 #If DEBUG Then

@@ -69,6 +69,8 @@ Public NotInheritable Class SceneNifExporter
         ''' <summary>User decision 23-dec-2026: the face points at its installed bake, but the session changed its texture and that change is not baked; the
         ''' notice's text. Nothing for a face nobody edited.</summary>
         Public CaraEditada As String
+        ''' <summary>The view shows an ability's shader on the actor (Nifcontent_Class_Manolo.ActorShader), which a NIF has no place for.</summary>
+        Public ConShaderDeHabilidad As Boolean
     End Structure
 
     ''' <summary>THE APP'S RULE of the exported shape names (user decision 22-dec-2026; not the engine's: the game hangs one piece several times
@@ -1363,7 +1365,8 @@ Public NotInheritable Class SceneNifExporter
             .EscalaHorneada = nEscalaHorneada,
             .EscalaHorneadaDetails = escalaHorneada.ToString(),
             .CaraSinHornear = caraSinHornear,
-            .CaraEditada = caraEditada
+            .CaraEditada = caraEditada,
+            .ConShaderDeHabilidad = escritas.Any(Function(e) e.Malla.MeshData.Shape.NifContent.ShowsActorShader)
         }
     End Function
 
