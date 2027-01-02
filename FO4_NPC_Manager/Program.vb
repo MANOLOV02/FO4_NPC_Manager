@@ -107,9 +107,14 @@ Module Program
     ''' (P-S5-9). La llama RealMain antes de los cinco LoadConfig del ensamblado (RealMain y lo que cuelga de el; ParityGate
     ''' hidden-segments-source), y CierreEnLoteNpcGate por el InternalsVisibleTo (rev-L3-6: la sede unica de la declaracion, no una copia).</summary>
     Friend Sub DeclararVistaCompuesta()
+        ' NPC Manager es un VISOR: no dibuja helper shapes (colisiones, marcadores, emisores) salvo que el usuario prenda la casilla «Render hidden shapes». Aca y no en RealMain (rev-187): los
+        ' arneses que dibujan su vista llaman a esta sede, y la que se declaraba aparte se les olvidaba. Ver Config_App.DefaultShowHelperShapes: si un host se la olvida, LoadConfig lo delata.
+        Config_App.DefaultShowHelperShapes = False
         Config_App.DefaultDrawHiddenSegments = False
         ' User decision 25-dec-2026: NPC Manager always draws with every bone; the box «Single bone skinning» is shown disabled.
         Config_App.SingleBoneViewAvailable = False
+        ' User decision 1-jan-2027: the box «Render effects / art objects» is this app's, the one that draws characters with what the game hangs on them.
+        Config_App.ActorEffectsAvailable = True
     End Sub
 
     <MethodImpl(MethodImplOptions.NoInlining)>
@@ -126,12 +131,7 @@ Module Program
         ' Debug: FO4_DEBUG_FAIL_STAGE_ONCE shows the program error card and its Retry (PreviewControl.DebugFailStageOnceFromEnvironment).
         PreviewControl.DebugFailStageOnceFromEnvironment()
 #End If
-        ' NPC Manager es un VISOR: no dibuja helper shapes (colisiones, marcadores, emisores) salvo que
-        ' el usuario prenda la casilla. UNA sola linea acá porque los CUATRO Config_App.LoadConfig del
-        ' archivo y el --bake-all cuelgan todos de RealMain. Ver Config_App.DefaultShowHelperShapes:
-        ' si un host se la olvida, LoadConfig lo delata en el log en vez de asumir en silencio.
-        Config_App.DefaultShowHelperShapes = False
-        ' S5 F4.6 (D-S5-3): la declaracion del inicial de la vista compuesta, antes de todo LoadConfig (DeclararVistaCompuesta).
+        ' S5 F4.6 (D-S5-3): las declaraciones de la vista compuesta, antes de todo LoadConfig: los CUATRO del archivo y el --bake-all cuelgan de RealMain (DeclararVistaCompuesta).
         DeclararVistaCompuesta()
         ' --- HEADLESS bake-ALL mode ----------------------------------------------------------------
         ' NPC_Manager_FO4.exe --bake-all [--game fo4|sse] [--windowed]

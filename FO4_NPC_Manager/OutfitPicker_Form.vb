@@ -274,8 +274,8 @@ Public Class OutfitPicker_Form
         ' sobre ESTE NPC, y sin él no hay a quién preguntarle. Tiraría igual una línea más abajo al leer
         ' la raza, pero callado y sin decir qué faltó.
         If visualState Is Nothing Then Throw New ArgumentNullException(NameOf(visualState),
-            "El selector de atuendos necesita el estado con el que el render dibujó al NPC: sin él no puede " &
-            "preguntarle al colector qué prenda se ve y cuál pelea el slot.")
+            "The outfit picker needs the state the render drew the NPC with: without it, it cannot " &
+            "ask the collector which piece is seen and which one fights for the slot.")
         _visualState = visualState
         _raceFormID = visualState.RaceFormID
         _isFemale = visualState.IsFemale
@@ -1003,7 +1003,7 @@ Public Class OutfitPicker_Form
             ' dar todo por vivo repone el defecto. Las dos direcciones son destructivas, así que se tira.
             If tieneReferrerFuera Is Nothing Then
                 Throw New ArgumentNullException(NameOf(tieneReferrerFuera),
-                    "PlanDeCierreDeListas necesita el censo de referrers para decidir qué lista creada quedó abandonada.")
+                    "PlanDeCierreDeListas needs the referrers census to decide which created list was left abandoned.")
             End If
             ' ⛔ BARRIDO SOBRE LAS CREADAS ÚNICAMENTE. Las PROMOVIDAS no entran: no las creó este
             ' diálogo, el usuario aceptó sus ediciones, y darlas por abandonadas le borra el trabajo.
@@ -1239,16 +1239,6 @@ Public Class OutfitPicker_Form
                 ' se manda a dibujar NO sale de acá: sale de `VolcarPiezasEn`, y el torneo que vale lo corre
                 ' el render. Cuando este filtro decidía las dos cosas, la prenda que no compite desaparecía
                 ' del preview aunque dibujara.
-                ' ⚠️ LÍMITE MEDIDO, y son DOS canales, no uno. La fila arma el footprint con
-                ' `BuildFootprint(addonFormIDs:=Nothing)` —TODOS los Models— y el render sólo con el grupo
-                ' INDX que resolvió OBTS y además pasado por el dedup intra-ARMO `coveredSlots`, que
-                ' `BuildFootprint` NO hace (lo declara ahí mismo). Medido sobre FO4:
-                '   · grupo INDX con BOD2 distinto de la unión total ....: 0 de 39     ⇒ canal MUERTO
-                '   · ARMO donde `coveredSlots` pierde bits de la unión .: 10 de 1.067 ⇒ canal VIVO
-                '     (Armor_Raider_Suit_02B_GlovesC 000732B9: unión 0x40200038, render 0x40000008)
-                ' O sea que la fila PUEDE decir «✗ eliminated» sobre una prenda que el render dibuja, si el
-                ' bit perdido cae en el `shielded`/`reservedA` de un extended-underarmor aceptado antes.
-                ' Eso último NO está medido: queda declarado, no dado por imposible.
                 ' NO SE FILTRA ACA. El filtro `Compite` corria POR APARICION y el agrupamiento venia
                 ' despues, asi que "gana la primera" se evaluaba sobre una lista YA PODADA: si la primera
                 ' aparicion no competia, la unidad se armaba con el contexto de la SEGUNDA y la fila
@@ -1261,7 +1251,7 @@ Public Class OutfitPicker_Form
         Return AgruparPorArmo(conTerminales,
                               Function(f, ctx)
                                   Dim e = EmisionDe(f, ctx, memo, ctxPasada)
-                                  Return (e.Compite, e.EquipMask, e.GeometryMask, e.OcclusionMask)
+                                  Return (e.Compite, e.EquipMask, e.OcclusionMask)
                               End Function)
     End Function
 
@@ -1333,17 +1323,15 @@ Public Class OutfitPicker_Form
     ''' pueda mapear de vuelta a TODAS.</para></summary>
     Friend Shared Function AgruparPorArmo(
             conTerminales As IEnumerable(Of (Fid As UInteger, Ctx As ObjectTemplateSelectorLaw.Contexto, Fila As Object)),
-            emision As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto, (Compite As Boolean, EquipMask As UInteger, GeometryMask As UInteger, OcclusionMask As UInteger))) _
+            emision As Func(Of UInteger, ObjectTemplateSelectorLaw.Contexto, (Compite As Boolean, EquipMask As UInteger, OcclusionMask As UInteger))) _
             As List(Of EquipResolver.EquipItem)
         Dim units As New List(Of EquipResolver.EquipItem)
         If conTerminales Is Nothing Then Return units
-        ' ⛔ `porArmo` guarda la unidad o Nothing: el ARMO se registra APENAS SE LO VE, compita o no. Si
-        ' solo se registraran los que compiten, una aparicion posterior del MISMO ARMO volveria a
-        ' consultar y crearia la unidad — que es el defecto de orden por la puerta de atras.
-        ' ⛔ El `orden` cuenta apariciones CRUDAS, asi que sus valores absolutos cambiaron al sacar el
-        ' filtro de afuera. No importa: `EquipResolver.Resolve` usa el orden RELATIVO (last-equipped-
-        ' wins) y las no-competidoras no producen unidad, asi que el orden relativo de los
-        ' supervivientes es identico. Queda escrito porque es la parte que se rompe sin ruido.
+        ' ⛔ `porArmo` guarda la unidad o Nothing: el ARMO se registra APENAS SE LO VE, se vea o no. Si no,
+        ' una aparicion posterior del MISMO ARMO volveria a consultar y crearia la unidad — que es el
+        ' defecto de orden por la puerta de atras.
+        ' ⛔ El `orden` cuenta apariciones CRUDAS: `EquipResolver.Resolve` usa el orden RELATIVO, y la que no se
+        ' ve tiene el suyo: se pone en su turno y saca a las que pisa (EquipResolver.PutOn).
         Dim porArmo As New Dictionary(Of UInteger, EquipResolver.EquipItem)
         Dim orden As Integer = 0
         For Each t In conTerminales
@@ -1361,21 +1349,20 @@ Public Class OutfitPicker_Form
                 If ya IsNot Nothing Then DirectCast(ya.Tag, List(Of Object)).Add(t.Fila)
                 Continue For
             End If
-            Dim m = If(emision Is Nothing, (Compite:=False, EquipMask:=0UI, GeometryMask:=0UI, OcclusionMask:=0UI), emision(t.Fid, t.Ctx))
-            ' ⛔ EL GATE DE COMPETENCIA VA ACA, DESPUES de decidir la identidad. Un ARMO cuya PRIMERA
-            ' aparicion no emite candidates slotted no genera grupo en el render, asi que no genera
-            ' unidad ni ocupa slot -aunque una aparicion POSTERIOR si hubiera competido: el motor
-            ' resuelve el ARMO una sola vez, con el contexto de la primera-. Filtrar antes de agrupar
-            ' dejaba que la segunda armara la unidad.
-            If Not m.Compite Then
+            Dim m = If(emision Is Nothing, (Compite:=False, EquipMask:=0UI, OcclusionMask:=0UI), emision(t.Fid, t.Ctx))
+            ' ⛔ SI SE VE O NO SE PREGUNTA ACA, DESPUES de decidir la identidad. Un ARMO cuya PRIMERA aparicion no
+            ' tiene nada que colgar queda puesto igual, sin verse (DrawsNothing) -aunque una aparicion POSTERIOR
+            ' si se hubiera visto: el motor resuelve el ARMO una sola vez, con el contexto de la primera-.
+            ' Preguntarlo antes de agrupar dejaba que la segunda armara la unidad. Sin ranuras no hace nada.
+            If Not m.Compite AndAlso m.EquipMask = 0UI Then
                 porArmo(t.Fid) = Nothing
                 Continue For
             End If
             Dim u As New EquipResolver.EquipItem With {
+                .DrawsNothing = Not m.Compite,
                 .ArmoFormID = t.Fid,
                 .Order = orden,
                 .EquipMask = m.EquipMask,
-                .GeometryMask = m.GeometryMask,
                 .OcclusionMask = m.OcclusionMask,
                 .Tag = New List(Of Object) From {t.Fila}}
             porArmo(t.Fid) = u
@@ -1447,9 +1434,9 @@ Public Class OutfitPicker_Form
                 Dim filas = TryCast(it.Tag, List(Of Object))
                 If filas Is Nothing Then
                     Throw New InvalidOperationException(
-                        "El Tag de la unidad de equip no es la lista de filas que `AgruparPorArmo` escribe. " &
-                        "Es un cambio de contrato: el veredicto y la máscara saldrían incompletos y nadie " &
-                        "se enteraría.")
+                        "The equip unit's Tag is not the list of rows `AgruparPorArmo` writes. " &
+                        "It is a contract change: the verdict and the mask would come out incomplete and nobody " &
+                        "would notice.")
                 End If
                 Dim mascara = EquipResolver.MutexMaskOf(it)
                 For Each o In filas
@@ -1460,7 +1447,8 @@ Public Class OutfitPicker_Form
                             MutexMask:=cur.MutexMask Or mascara)
                 Next
             End Sub
-        For Each it In res.Winners
+        ' una prenda que no cuelga nada no es un veredicto de su fila: ésa dice que no aplica
+        For Each it In res.Winners.Where(Function(x) Not x.DrawsNothing)
             sumar(it, True)
         Next
         For Each it In res.Losers
@@ -1819,7 +1807,7 @@ Public Class OutfitPicker_Form
             ' `MainForm.TerminalDeArmoConBorradores`). Esta funcion no opina sobre ninguna de las dos.
             Dim c = _mainForm.EmisionDeArmo(fid, _visualState, ctx)
             r = New EmisionArmo With {.Dibuja = c.Dibuja, .Compite = c.Compite, .EquipMask = c.EquipMask,
-                                      .GeometryMask = c.GeometryMask, .OcclusionMask = c.OcclusionMask}
+                                      .OcclusionMask = c.OcclusionMask}
         End If
         If memo IsNot Nothing Then memo(clave) = r
         Return r
@@ -1842,16 +1830,14 @@ Public Class OutfitPicker_Form
                String.Join(",", ctx.Entradas.OrderBy(Function(e) e.Palabra).Select(Function(e) e.Palabra.ToString("X8") & ":" & e.Chance.ToString(Globalization.CultureInfo.InvariantCulture)))
     End Function
 
-    ''' <summary>La respuesta del colector para UN ARMO: las dos preguntas y las TRES máscaras del
-    ''' torneo. Clase y no tupla porque viaja por el memo y por el torneo, y una tupla de cinco campos
+    ''' <summary>La respuesta del colector para UN ARMO: las dos preguntas y las DOS máscaras del
+    ''' torneo. Clase y no tupla porque viaja por el memo y por el torneo, y una tupla de cuatro campos
     ''' repetida en cada firma es la clase de declaración que después queda desalineada.</summary>
     Private Class EmisionArmo
         Public Dibuja As Boolean
         Public Compite As Boolean
         ''' <summary>BOD2 crudo del ARMO — con la que el motor decide el mutex.</summary>
         Public EquipMask As UInteger
-        ''' <summary>Unión de los BOD2 de las ARMA emitidas (particiones).</summary>
-        Public GeometryMask As UInteger
         ''' <summary>Unión de los SlotMask emitidos (ARMA ∪ headwear del ARMO).</summary>
         Public OcclusionMask As UInteger
     End Class
@@ -1899,11 +1885,11 @@ Public Class OutfitPicker_Form
     Private Sub ExigirGrillaLimpiaParaSembrar()
         If _pieces.Count = 0 Then Return
         Throw New InvalidOperationException(
-            $"SembrarInam corrió con {_pieces.Count} pieza(s) ya en la grilla. Asume `_pieces` limpio: " &
-            "sobre esa premisa el contexto de toda prenda es la lista vacía (al sembrar no hay ninguna " &
-            "realización sorteada). Con piezas vivas, el mapa trae los contextos de las filas VIEJAS y " &
-            "las nuevas se marcan con ellos — hay que decidir la ley del contexto para ese caso, no " &
-            "dejar que la herede por accidente.")
+            $"SembrarInam ran with {_pieces.Count} piece(s) already in the grid. It assumes a clean `_pieces`: " &
+            "on that premise the context of every piece is the empty list (when seeding there is no " &
+            "rolled realization). With live pieces, the map brings the contexts of the OLD rows and " &
+            "the new ones are marked with them — the context's law for that case has to be decided, not " &
+            "left to be inherited by accident.")
     End Sub
 
     ''' <summary>Siembra en la grilla lo que el plan diga. NO decide nada: la decisión entera vive en
@@ -2266,7 +2252,7 @@ Public Class OutfitPicker_Form
         ' cableado roto en el defecto de re-sortear de más, callado y con el gate en verde.
         If listaEditada <> TodasLasListas AndAlso dependeDe Is Nothing Then
             Throw New ArgumentNullException(NameOf(dependeDe),
-                "PlanDeReMuestreo necesita el predicado de dependencia para decidir sobre una lista concreta.")
+                "PlanDeReMuestreo needs the dependency predicate to decide on a concrete list.")
         End If
         If piezas Is Nothing Then Return
         Dim i As Integer = -1
@@ -2362,10 +2348,10 @@ Public Class OutfitPicker_Form
         ' válidos a algo que se ve); lo que cambia es el CONTEO, que ahora es por ARMO equipado.
         Dim armosQueRenderizan As New HashSet(Of UInteger)
         Dim armosDelAtuendo As New HashSet(Of UInteger)
-        For Each u In units
+        For Each u In units.Where(Function(x) Not x.DrawsNothing)
             armosDelAtuendo.Add(u.ArmoFormID)
         Next
-        For Each w In res.Winners
+        For Each w In res.Winners.Where(Function(x) Not x.DrawsNothing)
             armosQueRenderizan.Add(w.ArmoFormID)
         Next
         ListViewPieces.BeginUpdate()

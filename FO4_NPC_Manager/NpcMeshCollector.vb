@@ -78,8 +78,14 @@ Friend NotInheritable Class NpcMeshCollector
         Dim state = previewVariant.State
 
 
-        result.Warnings.AddRange(previewVariant.Warnings)
+        result.Warnings.AddOnce(previewVariant.Warnings)
         result.SkeletonKey = _stateResolver.ResolveSkeletonKey(previewVariant.State, result.Warnings)
+
+        ' the last shader put on the body is the one it has (0x14026D4E0)
+        If previewVariant.ShowsEffects Then
+            Dim puestos = state.AbilityVisuals.Where(Function(v) v.Shown AndAlso v.Shader <> 0UI).Select(Function(v) ActorEffectShader.FromRecord(v.Shader, _ctx.PluginManager)).Where(Function(x) x IsNot Nothing).ToList()
+            result.ActorShader = If(puestos.LastOrDefault(Function(x) x.OnTheBody), puestos.LastOrDefault())      ' one with bit 0 puts nothing on: it does not take the place of another (0x1405E0D55)
+        End If
 
         ' pre-S7 paso 7e (rev7e-01): the collection and the selection - the attach decided before any NIF loads (SeleccionDeLaVista)
         Dim tablaDelAttach As DuenosDeSlot = Nothing
@@ -96,6 +102,23 @@ Friend NotInheritable Class NpcMeshCollector
         For Each candidate In selectedCandidates
             LoadNifShapes(candidate, previewVariant.State, result)
         Next
+        For Each efecto In ArtObjectsDeLasAdjuntas(result, tablaDelAttach).Concat(ArtObjectsDeLasHabilidades(previewVariant, result))
+            Dim antes = result.Warnings.Count
+            LoadNifShapes(efecto, previewVariant.State, result)
+            Dim nifDelEfecto As Nifcontent_Class_Manolo = Nothing
+            result.CandidateNif.TryGetValue(efecto, nifDelEfecto)
+            Dim sinTrazar = If(nifDelEfecto Is Nothing, Nothing, ArtObjectLaw.HangsOf(nifDelEfecto).Untraced)
+            If sinTrazar IsNot Nothing Then result.Warnings.AddOnce(ResolutionNotice.Warning($"{Path.GetFileName(efecto.DictKey)}: attach technique ""{sinTrazar}"" not supported; hung from the actor's root"))
+            ' what is said of it goes with it («Render effects / art objects»)
+            Dim marcar = True
+#If DEBUG Then
+            ' EstadoAbGate --render-effects [re-notices]'s directed mutant
+            If NpcGateMutant.Activo("art-object-notice-unmarked") Then marcar = False
+#End If
+            If marcar Then
+                For i = antes To result.Warnings.Count - 1 : result.Warnings(i) = result.Warnings(i).OfEffects() : Next
+            End If
+        Next
         PiezasDelBiped(state, selectedCandidates, tablaDelAttach, result)
 
         ' NOTA: Pipboy synthetic-skin pass se ejecuta DESPUÉS de PrepareSkeleton (no acá), porque
@@ -105,14 +128,72 @@ Friend NotInheritable Class NpcMeshCollector
         ' pre-S7 F1-H0 / paso 4: the Object Template's pieces (NPC_ and ARMO) hang by the actor's tree after PrepareSkeleton
         ' (NpcMountingResolver.ColgarPorElArbolDelActor): nothing of the mount is resolved here.
 
-        NpcManagerFormat.DeduplicateWarnings(result.Warnings)
         Return result
     End Function
+
+    ''' <summary>The art objects of what this collection put on (ArtObjectLaw; Fallout 4): one candidate per ARTO of an attached ARMA whose model loaded, in the order of the slot that loads it
+    ''' (<paramref name="tabla"/>, the whole attach's); the ARMA the table leaves without its model - the skin under a garment - go last: a box that takes the garment off brings theirs back.</summary>
+    Private Function ArtObjectsDeLasAdjuntas(result As MainForm.PreviewResolutionResult, tabla As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
+        Dim r As New List(Of MainForm.MeshCandidate)
+        If result.AttachedCandidates.Count = 0 Then Return r
+        Dim ranura = Function(c As MainForm.MeshCandidate) As Integer
+                         Dim b = EntradaQueCargaElModelo(tabla, c.ArmorAddonFormID)
+                         Return If(b < 0, Integer.MaxValue, b)
+                     End Function
+        Dim orden = result.AttachedCandidates.Max(Function(c) c.Order) + 1
+        For Each e In ArtObjectLaw.EffectsOf(Of MainForm.MeshCandidate)(result.AttachedCandidates.OrderBy(ranura).Select(Function(c) (Owner:=c, ArtObject:=c.ArtObjectFormID)))
+            Dim rec = _ctx.PluginManager.GetRecord(e.ArtObject)
+            Dim arto = If(rec Is Nothing OrElse rec.Header.Signature <> "ARTO", Nothing, TryCast(Canon.CanonRecords.Arto(rec, _ctx.PluginManager), Canon.ArtoFO4))
+            If arto Is Nothing OrElse String.IsNullOrEmpty(arto.ModelFileName) Then
+                Dim idL = e.ArtObject
+                Logger.LogLazy(Function() $"[ART-OBJECT] {idL:X8}: no ARTO record with a model")
+                Continue For
+            End If
+            r.Add(New MainForm.MeshCandidate With {
+                .Kind = MainForm.MeshCandidateKind.ArtObject, .DictKey = arto.ModelFileName, .SourceFormID = e.ArtObject, .ArtObjectFormID = e.ArtObject, .EffectOwners = e.Owners,
+                .MaterialSwapFormID = arto.ModelMaterialSwap,
+                .ColorRemapIndex = If(arto.ModelColorRemappingIndexPresente, CType(arto.ModelColorRemappingIndex, Single?), Nothing), .Order = orden})
+            orden += 1
+        Next
+        Return r
+    End Function
+
+    ''' <summary>Skyrim SE: the art objects the actor's permanent abilities show (AbilityVisualsLaw), one for each effect - two of the same ARTO are two (0x1405DB1A0) -, hung after the biped's pieces (the
+    ''' effects run once the actor has its 3D, 0x1405BCDE0). None in the views of a part of the actor.</summary>
+    Private Function ArtObjectsDeLasHabilidades(previewVariant As MainForm.PreviewVariantDefinition, result As MainForm.PreviewResolutionResult) As List(Of MainForm.MeshCandidate)
+        Dim r As New List(Of MainForm.MeshCandidate)
+        If Not previewVariant.ShowsEffects Then Return r
+        Dim orden = result.AttachedCandidates.Select(Function(c) c.Order).DefaultIfEmpty(-1).Max() + 1
+        For Each v In previewVariant.State.AbilityVisuals.Where(Function(x) x.Shown AndAlso x.ArtObject <> 0UI)
+            Dim arto = TryCast(Canon.CanonRecords.Arto(_ctx.PluginManager.GetRecord(v.ArtObject), _ctx.PluginManager), Canon.ArtoSSE)
+            If arto Is Nothing OrElse String.IsNullOrEmpty(arto.ModelFileName) Then Continue For
+            r.Add(New MainForm.MeshCandidate With {.Kind = MainForm.MeshCandidateKind.ArtObject, .DictKey = arto.ModelFileName, .SourceFormID = v.ArtObject, .ArtObjectFormID = v.ArtObject, .Order = orden})
+            orden += 1
+        Next
+        Return r
+    End Function
+
+    ''' <summary>The editor IDs of the keywords of the race of <paramref name="state"/> (Nifcontent_Class_Manolo.RaceAttachKeywords).</summary>
+    Private Function PalabrasClaveDe(state As MainForm.NPCVisualState) As List(Of String)
+        Dim raza = RazaDe(state)
+        If raza Is Nothing Then Return New List(Of String)
+        Return raza.Keywords.Select(Function(k) _ctx.PluginManager.GetRecord(k.Keyword)?.EditorID).Where(Function(e) Not String.IsNullOrEmpty(e)).ToList()
+    End Function
+
+    ''' <summary>The skin's fast path: <paramref name="nuevo"/> in the place of <paramref name="viejo"/> among what the biped has on and among the owners of an art object.</summary>
+    Friend Shared Sub CambiarAdjunto(result As MainForm.PreviewResolutionResult, viejo As MainForm.MeshCandidate, nuevo As MainForm.MeshCandidate)
+        If viejo Is Nothing OrElse viejo Is nuevo Then Return
+        nuevo.ModelWithoutShapes = viejo.ModelWithoutShapes
+        For Each lista In result.CandidateNif.Keys.Select(Function(c) c.EffectOwners).Where(Function(l) l IsNot Nothing).Append(result.AttachedCandidates).ToList()
+            Dim i = lista.IndexOf(viejo)
+            If i >= 0 Then lista(i) = nuevo
+        Next
+    End Sub
 
     ''' <summary>pre-S7 paso 11 (F1-H4 unidad 2, el colector; respuesta_plan_q4_q5_q15.md § rv-113 «Que arma el colector»): THE PIECES OF THE
     ''' ACTOR'S BIPED for FO4_Base_Library.BipedScaleTargets, and each shape's piece (-1 = the head parts and all that is not a biped entry).
     ''' <list type="bullet">
-    ''' <item>The worn ARMO in the inventory's order (state.LoadoutArmorFormIDs, the realization MainForm.PrendasParaRender builds: the CNTO
+    ''' <item>The worn ARMO in the inventory's order (state.LoadoutArmorFormIDs, without the ones another took off: result.WornGarments; the realization MainForm.PrendasParaRender builds: the CNTO
     ''' and then the outfit; an ARMO listed twice is one entry, "each new object at the end", FO4 0x14034F290 / 0x140504D80), each with ALL its
     ''' ARMA in the record's order (ArmoFO4.Models, [armo+0x2A8]: the declarant's walk 0x140651F26..F45 reads every addon, whatever its
     ''' race). One piece per drawn ARMA of the ARMO (its 3D, the candidate this collection loaded); an ARMO with none drawn still gives one
@@ -145,10 +226,18 @@ Friend NotInheritable Class NpcMeshCollector
             End If
         Next
         Dim vistos As New HashSet(Of UInteger)
+        ' only what is WORN, seen or not (0x140651F05 -> 0x14034A9F0): a garment that another took off is in the inventory and declares no sculpt. One without slots has nobody to take it off
+        Dim puestas = result.WornGarments.SelectMany(Function(p) p.Addons).Select(Function(c) c.SourceFormID).ToHashSet()
         For Each armoId In state.LoadoutArmorFormIDs
             If Not vistos.Add(armoId) Then Continue For
             Dim armo = TryCast(_ctx.GetParsedArmoEfectivo(armoId), Canon.ArmoFO4)
             If armo Is Nothing Then Continue For
+            Dim sacada = armo.SlotMaskDe() <> 0UI AndAlso Not puestas.Contains(armoId)
+#If DEBUG Then
+            ' EstadoAbGate --vestir [worn-sculpt]'s directed mutant: the whole outfit, worn or not
+            If NpcGateMutant.Activo("sculpt-of-what-is-not-worn") Then sacada = False
+#End If
+            If sacada Then Continue For
             Dim addons = armo.Models.Where(Function(m) m.ModelArmorAddon <> 0UI).
                 Select(Function(m) TryCast(_ctx.GetParsedArma(m.ModelArmorAddon), Canon.ArmaFO4)).Where(Function(a) a IsNot Nothing).ToList()
             Dim dibujadas = seleccion.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Outfit AndAlso c.SourceFormID = armoId AndAlso c.ArmorAddonFormID <> 0UI).ToList()
@@ -173,14 +262,15 @@ Friend NotInheritable Class NpcMeshCollector
     Private Function SeleccionDeLaVista(previewVariant As MainForm.PreviewVariantDefinition, result As MainForm.PreviewResolutionResult,
                                         ByRef tablaDelAttach As DuenosDeSlot) As List(Of MainForm.MeshCandidate)
         Dim state = previewVariant.State
+        Dim sinColgar As New List(Of EquipResolver.EquipItem)
         Dim candidates = CollectMeshCandidates(state, result.Warnings, previewVariant.UseFaceGen, previewVariant.OnlyFaceCollect, previewVariant.OnlyOutfitCollect,
-                                               previewVariant.RaceFilterBypassArmaFormID, result.InstanciaDelActor)
+                                               previewVariant.RaceFilterBypassArmaFormID, result.InstanciaDelActor, sinColgar)
         HeadPartPositionsOf(state, candidates, result.HeadPartPositions)
 
         ' Engine-faithful, per-RACE head-part occlusion: RACE.DATA declares which worn biped slot hides each
         ' head-part channel (face-cull A, hair B, facial-hair C). Resolve the NPC's race once (cached parse;
         ' the same record is read ~20x/render) and turn it into slot-30-relative masks via RaceUtil. These
-        ' drive both SelectWinningCandidates (which head parts to occlude/zap) and the render-time per-channel
+        ' drive both TapadoPorLoPuesto (which head parts to occlude/zap) and the render-time per-channel
         ' slice (HeadFaceCullMask / HeadHairSlotMask / HeadFacialHairMask, que NpcRenderHost combina con
         ' HeadPartChannelMask según el TIPO de cada head-part). Nothing race -> all masks 0 -> nothing
         ' occludes (safe under-hide), matching the old const's zero behaviour.
@@ -205,12 +295,9 @@ Friend NotInheritable Class NpcMeshCollector
         ' strip coexist-by-design. 0 en Skyrim (el campo no existe en ese layout).
         result.PipboySlotMask = RaceUtil.RacePipboyMask(raceData)
 
-        ' Per-segment worn-slot occlusion (Fase 2): LoadNifShapes records each worn-item shape's OWN slots
-        ' + group id (ShapeOwnSlots / ShapeSlotGroup); ApplyRenderToggleVisibility recomputes the occlusion
-        ' mask from the currently-rendered subset (a render toggle hiding an item drops its slots).
-        Return SelectWinningCandidates(candidates, faceCullMask, hairMask, facialHairMask,
-                                       RaceUtil.RaceHairFirstBit(raceData),
-                                       RaceUtil.RaceHairSecondBit(raceData), tablaDelAttach, adentro:=state IsNot Nothing AndAlso state.RazaQueSeVe <> 0UI)
+        ' Per-segment worn-slot occlusion (Fase 2): the garments worn go with their own mask (WornGarments); ApplyRenderToggleVisibility
+        ' recomputes the occlusion mask from the ones whose box is on (a render toggle hiding an item drops its slots).
+        Return SelectWinningCandidates(candidates, sinColgar, result.Warnings, tablaDelAttach, result.WornGarments, adentro:=state IsNot Nothing AndAlso state.RazaQueSeVe <> 0UI)
     End Function
 
     ''' <summary>pre-S7 paso 7e (rev7e-01): SeleccionDeLaVista for the gates, without a render (EstadoAbGate --ranura and --hermanas-attach): the
@@ -221,9 +308,10 @@ Friend NotInheritable Class NpcMeshCollector
         Return (sel, tabla)
     End Function
 
-    Private Function CollectMeshCandidates(state As MainForm.NPCVisualState, warnings As List(Of String), Optional useFaceGen As Boolean = False, Optional onlyFaceCollect As Boolean = False, Optional onlyOutfitCollect As Boolean = False,
+    Private Function CollectMeshCandidates(state As MainForm.NPCVisualState, warnings As List(Of ResolutionNotice), Optional useFaceGen As Boolean = False, Optional onlyFaceCollect As Boolean = False, Optional onlyOutfitCollect As Boolean = False,
                                            Optional raceFilterBypassArmaFormID As UInteger = 0UI,
-                                           Optional ByRef instanciaSellada As ObjectTemplateResolver.CombinationResolution = Nothing) As List(Of MainForm.MeshCandidate)
+                                           Optional ByRef instanciaSellada As ObjectTemplateResolver.CombinationResolution = Nothing,
+                                           Optional sinColgar As List(Of EquipResolver.EquipItem) = Nothing) As List(Of MainForm.MeshCandidate)
         Dim candidates As New List(Of MainForm.MeshCandidate)
         Dim order As Integer = 0
         ' Collect scope (Full / OnlyFace / OnlyOutfit):
@@ -250,7 +338,22 @@ Friend NotInheritable Class NpcMeshCollector
             ' --NPC desnudo-- y solo se notaba cuando la primera resolucion no tenia entrada. Una pregunta,
             ' una sede: si manana falta algo, falta en UN lugar y se arregla ahi.
             For Each armoFormID In state.LoadoutArmorFormIDs
+                Dim desde = candidates.Count
                 CollectArmoCandidates(armoFormID, state, MainForm.MeshCandidateKind.Outfit, candidates, order, warnings, raceFilterBypassArmaFormID)
+                ' with nothing of its own on a biped slot it is worn all the same, at its turn (EquipResolver.PutOn)
+                If sinColgar IsNot Nothing AndAlso Not candidates.Skip(desde).Any(Function(c) c.SlotMask <> 0UI) Then
+                    sinColgar.Add(New EquipResolver.EquipItem With {.ArmoFormID = armoFormID, .Order = order, 
+                                                                    .EquipMask = If(_ctx.GetParsedArmoEfectivo(armoFormID)?.SlotMaskDe(), 0UI), .DrawsNothing = True,
+                                                                    .Tag = New List(Of MainForm.MeshCandidate)})
+                    order += 1
+                End If
+                If state.PutOnByPieces.Contains(armoFormID) Then
+                    Dim ranurasDeLaPiel = candidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin).Aggregate(0UI, Function(acc, c) acc Or c.ArmoOwnSlotMask)
+                    For i = desde To candidates.Count - 1
+                        candidates(i).PutOnByPiece = True
+                        candidates(i).OverTheSkin = (candidates(i).ArmoOwnSlotMask And ranurasDeLaPiel) <> 0UI
+                    Next
+                End If
             Next
         End If
 
@@ -326,7 +429,7 @@ Friend NotInheritable Class NpcMeshCollector
                                       kind As MainForm.MeshCandidateKind,
                                       candidates As List(Of MainForm.MeshCandidate),
                                       ByRef order As Integer,
-                                      warnings As List(Of String),
+                                      warnings As List(Of ResolutionNotice),
                                       Optional raceFilterBypassArmaFormID As UInteger = 0UI,
                                       Optional actorInstance As ObjectTemplateResolver.CombinationResolution = Nothing)
         ' pre-S7 paso 7a (rv-64): <actorInstance> is the actor's instance sealed on every candidate of this ARMO (InstanciaDelActor; Nothing
@@ -336,7 +439,16 @@ Friend NotInheritable Class NpcMeshCollector
         ' letra muerta. Medido: 2 records del orden de carga cambian lo que se dibuja, en las DOS
         ' direcciones, y alcanzables solo en las razas que declaran esas ARMA.
         Dim armo = _ctx.GetParsedArmoEfectivo(armoFormID)
-        If armo Is Nothing Then Return
+        If armo Is Nothing Then
+            ' a garment that is not there is said by who resolved the outfit; the skin has nobody else to say it (user decision of 31-dec-2026)
+            Dim avisa = kind = MainForm.MeshCandidateKind.Skin
+#If DEBUG Then
+            ' EstadoAbGate --notices [ntc-skin]'s directed mutant: an NPC without a body, and nothing says why
+            If NpcGateMutant.Activo("missing-skin-untold") Then avisa = False
+#End If
+            If avisa AndAlso warnings IsNot Nothing Then warnings.AddOnce(ResolutionNotice.Fault($"Skin {armoFormID:X8} missing or not ARMO"))
+            Return
+        End If
 
         ' Head-occlusion slots THIS NPC's race actually declares (RACE.DATA A/B/C via RaceUtil), so an
         ' ARMO that occludes a head-part on a NON-standard biped slot (modded races — e.g. hair on 41)
@@ -415,7 +527,7 @@ Friend NotInheritable Class NpcMeshCollector
                 eleccionArmo = NpcStateResolver.EleccionDePrendaSinEleccion(armoFo4, _ctx.PluginManager, avisoPrenda)
                 If avisoPrenda IsNot Nothing Then
                     Dim edid = _ctx.PluginManager.GetRecord(armoFormID)?.EditorID
-                    warnings.Add($"{If(String.IsNullOrEmpty(edid), armoFormID.ToString("X8"), edid)}: {avisoPrenda}")
+                    warnings.AddOnce(ResolutionNotice.Info($"{If(String.IsNullOrEmpty(edid), armoFormID.ToString("X8"), edid)}: {avisoPrenda}").OfGarment(armoFormID))
                 End If
                 ' pre-S7 paso 7d (the coordinator's answer of 12-dic, rev7d-03): reading an election is a QUERY - it takes nothing from the
                 ' session's generator (ObjectTemplateSelectorLaw.ResolucionDe: the election without a draw for what the election does not answer)
@@ -617,6 +729,7 @@ Friend NotInheritable Class NpcMeshCollector
                 .Kind = kind,
                 .SourceFormID = armoFormID,
                 .ArmorAddonFormID = armaFormID,
+                .ArtObjectFormID = ArtObjectLaw.ArtObjectOf(arma),
                 .TextureSetFormID = If(state.IsFemale,
                                        If(arma.FemaleSkinTexture <> 0UI, arma.FemaleSkinTexture, arma.MaleSkinTexture),
                                        If(arma.MaleSkinTexture <> 0UI, arma.MaleSkinTexture, arma.FemaleSkinTexture)),
@@ -766,6 +879,8 @@ Friend NotInheritable Class NpcMeshCollector
                 CollectOmodChunkCandidates(a.OmodResolution, a.ArmoOwnSlotMask, "ARMO", juego, order, a.ActorInstance, a.EsDeServoarmadura, a.ArmoQueLoTrae)
                 For Each p In juego
                     p.PasadaDeArmaFormID = a.ArmorAddonFormID
+                    p.PutOnByPiece = a.PutOnByPiece
+                    p.OverTheSkin = a.OverTheSkin
                     destino.Add(p)
                 Next
             Next
@@ -808,9 +923,8 @@ Friend NotInheritable Class NpcMeshCollector
     ''' sirve para AFIRMAR, nunca para DESCARTAR.</item>
     ''' <item><b>Compite</b> = emitió algún candidate no-Skin con <c>SlotMask &lt;&gt; 0</c>. Es LITERALMENTE
     ''' el filtro con el que el render arma su torneo (<c>slottedCandidates</c>, en
-    ''' <c>ApplyEquipSlotResolution</c>): un ARMO que no aporta ninguno no genera grupo, no genera
-    ''' <c>EquipItem</c> y NO compite — no ocupa slot y no elimina a nadie. Los chunk-mounts salen con
-    ''' <c>SlotMask = 0</c>, así que DIBUJAN SIN PELEAR EL SLOT.</item>
+    ''' <c>ApplyEquipSlotResolution</c>): un ARMO que no aporta ninguno no cuelga nada en un slot. Igual se pone, con su
+    ''' BOD2, y saca a las que pisa (<c>EquipItem.DrawsNothing</c>, EquipResolver.PutOn). Los chunk-mounts salen con <c>SlotMask = 0</c>.</item>
     ''' </list>
     ''' <para>Vive acá, al lado de la ley, y no en el formulario que la necesita: reconstruirla afuera sería
     ''' otra copia del colector, que es lo que <c>ResolverMalla</c> vino a terminar. Es de sólo lectura sobre
@@ -826,25 +940,24 @@ Friend NotInheritable Class NpcMeshCollector
     ''' leen de <c>state.ContextoLlkcDeRopa</c>; el llamador sólo aporta un estado que describe el loadout que está armando.</para>
     '''
     ''' <para>Una pieza ARMO <b>directa</b> no pasó por ningún LLKC: su contexto es el nulo (0x140508776..799), como la piel del WNAM.</para>
-    ''' <para>⛔ Y devuelve TAMBIÉN LAS TRES MÁSCARAS del torneo, porque son la MISMA respuesta y ya
+    ''' <para>⛔ Y devuelve TAMBIÉN LAS DOS MÁSCARAS del torneo, porque son la MISMA respuesta y ya
     ''' estaban calculadas acá adentro. El selector de atuendos las derivaba por su cuenta con
     ''' <c>EquipResolver.BuildFootprint(addonFormIDs:=Nothing)</c> —la unión de TODOS los Models— mientras
     ''' el render las arma con los candidates que EMITIÓ: el grupo INDX que resolvió OBTS y ya pasado por
     ''' todas las ARMA hermanas que pasan la raza (<c>HermanasQueSeEmiten</c>, pre-S7 paso 7e, rev7e-01; antes el dedup «first claims»). Medido sobre FO4
     ''' (con el dedup viejo): 10 de 1.067 ARMO donde ese filtro pierde bits de la unión, así que la fila podía decir «✗ eliminated» sobre una
-    ''' prenda que el render dibuja. Se agregan con las MISMAS tres expresiones del torneo
+    ''' prenda que el render dibuja. Se agregan con las MISMAS expresiones del torneo
     ''' (ver <c>armoGroups</c>/<c>equipItems</c> más abajo en este archivo) y sobre el MISMO filtro: el
     ''' grupo de un ARMO son sus candidates no-Skin con <c>SlotMask &lt;&gt; 0</c>. Una segunda derivación
     ''' es una segunda ley, y ésta ya divergía.</para>
-    ''' <para>Sin candidates que compitan las tres van en 0 — que es lo mismo que el render hace al no
-    ''' generar grupo: el ARMO no entra al torneo, no ocupa slot y no elimina a nadie.</para></summary>
+    ''' <para>Sin candidates que compitan va en 0 la de oclusión; la de equipar es siempre la del ARMO: puesto
+    ''' sin colgar nada, saca a las que pisa (EquipResolver.PutOn).</para></summary>
     Friend Function EmisionDeArmo(armoFormID As UInteger,
                                   state As MainForm.NPCVisualState,
                                   Optional ctx As ObjectTemplateSelectorLaw.Contexto = Nothing,
-                                  Optional avisos As List(Of String) = Nothing) _
-                                  As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger,
-                                      GeometryMask As UInteger, OcclusionMask As UInteger)
-        If armoFormID = 0UI OrElse state Is Nothing Then Return (False, False, 0UI, 0UI, 0UI)
+                                  Optional avisos As List(Of ResolutionNotice) = Nothing) _
+                                  As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger, OcclusionMask As UInteger)
+        If armoFormID = 0UI OrElse state Is Nothing Then Return (False, False, 0UI, 0UI)
 #If DEBUG Then
         ' pre-S7 paso 7d (rev7d-03): SocketsCacheGate C4 / OutfitDraftSaveGate C35 P4 - the row's context ignored, the emission resolved with
         ' the state's (the defect C35 was written for)
@@ -860,7 +973,7 @@ Friend NotInheritable Class NpcMeshCollector
         Dim order As Integer = 0
         ' pre-S7 paso 6d: the collector's notices for this ARMO (the re-roll of its stored election, NpcStateResolver) go to the caller's
         ' list when it passes one (MainForm.EmisionDeArmo hands them to the bar)
-        Dim warnings = If(avisos, New List(Of String))
+        Dim warnings = If(avisos, New List(Of ResolutionNotice))
         CollectArmoCandidates(armoFormID, state, MainForm.MeshCandidateKind.Outfit, candidates, order, warnings)
         ' El grupo del ARMO, con el MISMO filtro que `slottedCandidates` del torneo.
         ' ⛔ EN UNA SOLA LINEA a proposito: el caso C16 del gate compara ESTE predicado contra el del
@@ -869,8 +982,7 @@ Friend NotInheritable Class NpcMeshCollector
         Dim grupo = candidates.Where(Function(c) c.Kind <> MainForm.MeshCandidateKind.Skin AndAlso c.SlotMask <> 0UI).ToList()
         Return (Dibuja:=candidates.Count > 0,
                 Compite:=grupo.Count > 0,
-                EquipMask:=If(grupo.Count > 0, grupo(0).ArmoOwnSlotMask, 0UI),
-                GeometryMask:=grupo.Aggregate(0UI, Function(acc, c) acc Or c.ArmaOwnSlotMask),
+                EquipMask:=If(grupo.Count > 0, grupo(0).ArmoOwnSlotMask, If(_ctx.GetParsedArmoEfectivo(armoFormID)?.SlotMaskDe(), 0UI)),
                 OcclusionMask:=grupo.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask))
     End Function
 
@@ -907,7 +1019,7 @@ Friend NotInheritable Class NpcMeshCollector
     ''' (NpcSkinLivePreview.ResolveBodySkinCandidates calls it with the host's LastRenderedState): both build it from the same election.
     ''' Nothing when the actor has no Object Template. A state with combinations and no election (one built by hand) is not elected here - the
     ''' collector only reads -: an empty instance, and the warning says why (avance.md «Paso 6» §3n).</summary>
-    Friend Function InstanciaDelActor(state As MainForm.NPCVisualState, warnings As List(Of String)) As ObjectTemplateResolver.CombinationResolution
+    Friend Function InstanciaDelActor(state As MainForm.NPCVisualState, warnings As List(Of ResolutionNotice)) As ObjectTemplateResolver.CombinationResolution
         If state Is Nothing OrElse Not state.HasObjectTemplate OrElse state.ObjectTemplateCombinations Is Nothing OrElse
            state.ObjectTemplateCombinations.Count = 0 Then Return Nothing
         ' [DIAG] Entry log - GATEADO POR Logger.Enabled: `apSlotStr` resuelve un KYWD (GetRecord + parse del EditorID) POR CADA
@@ -922,7 +1034,7 @@ Friend NotInheritable Class NpcMeshCollector
             Logger.LogLazy(Function() $"[ACTOR-INSTANCE] npc=0x{stateFid:X8} race=0x{stateRace:X8} combos={otCount} npcAPPR={apSlotCount}={apSlotStr}")
         End If
         If state.ObjectTemplateEleccion Is Nothing Then
-            warnings?.Add($"{state.FormID:X8}: the state carries no Object Template election; its pieces are not drawn.")
+            If warnings IsNot Nothing Then warnings.AddOnce(ResolutionNotice.Fault($"{state.FormID:X8}: no combination of its pieces was chosen; not drawn."))
             Return New ObjectTemplateResolver.CombinationResolution()
         End If
         ' pre-S7 paso 7d (rev7d-03): reading the published election is a QUERY: nothing from the session's generator
@@ -961,7 +1073,15 @@ Friend NotInheritable Class NpcMeshCollector
                                            actorInstance As ObjectTemplateResolver.CombinationResolution,
                                            Optional delDeServoarmadura As Boolean = False,
                                            Optional armoQueLoTrae As UInteger = 0UI)
-        Dim propia = If(String.Equals(formType, "NPC_", StringComparison.Ordinal), Nothing, resolution)
+        Dim delActor = String.Equals(formType, "NPC_", StringComparison.Ordinal)
+        Dim propia = If(delActor, Nothing, resolution)
+        ' the piece's own paint: the swap (MODS) and the index (MODC) of its OMOD's model, put on when the piece is hung (0x140434FC0..C7 -> 0x140255E00), before the actor's instance. A worn ARMO's
+        ' piece takes its own in the game too, and none installed has any: not carried here (decision of the user of 29-dec: the robots')
+        Dim conPintura = delActor
+#If DEBUG Then
+        ' EstadoAbGate --pieces [own-paint]'s directed mutant: the piece as its file, the app before
+        If NpcGateMutant.Activo("piece-no-own-paint") Then conPintura = False
+#End If
         For i = 0 To resolution.IncludedOmods.Count - 1
             Dim omod = resolution.IncludedOmods(i)
             If omod Is Nothing OrElse String.IsNullOrEmpty(omod.ModelFileName) Then Continue For ' property-only OMODs
@@ -977,6 +1097,8 @@ Friend NotInheritable Class NpcMeshCollector
                 .ArmoQueLoTrae = armoQueLoTrae,
                 .SourceFormID = omod.FormID,
                 .ChunkOmodFormID = omod.FormID,
+                .MaterialSwapFormID = If(conPintura, omod.ModelMaterialSwap, 0UI),
+                .ColorRemapIndex = If(conPintura AndAlso omod.ModelColorRemappingIndexPresente, CType(omod.ModelColorRemappingIndex, Single?), Nothing),
                 .MountOwnerSlotMask = ownerSlotMask,
                 .MountApIdx = apIdx,
                 .OmodResolution = propia,
@@ -992,7 +1114,7 @@ Friend NotInheritable Class NpcMeshCollector
                                           visited As HashSet(Of UInteger),
                                           candidates As List(Of MainForm.MeshCandidate),
                                           ByRef order As Integer,
-                                          warnings As List(Of String),
+                                          warnings As List(Of ResolutionNotice),
                                           state As MainForm.NPCVisualState,
                                           Optional useFaceGen As Boolean = False)
         ' THE race gate, engine-faithful: RACE.DATA bit 0x2 "FaceGen Head" (see RaceBuildsFaceGenHead).
@@ -1033,7 +1155,7 @@ Friend NotInheritable Class NpcMeshCollector
                                          visited As HashSet(Of UInteger),
                                          candidates As List(Of MainForm.MeshCandidate),
                                          ByRef order As Integer,
-                                         warnings As List(Of String),
+                                         warnings As List(Of ResolutionNotice),
                                          parentPartType As Integer,
                                          state As MainForm.NPCVisualState,
                                          Optional useFaceGen As Boolean = False,
@@ -1170,7 +1292,7 @@ Friend NotInheritable Class NpcMeshCollector
     ''' arrastra a las extra parts con el tipo de su padre: el walker FO4 <c>0x14064E570</c> recibe el MISMO slot y
     ''' el MISMO flag que calculó el padre y se los aplica a cada extra.</para>
     ''' <para>El face-cull (A) NO sale de acá: no es per-segmento sino un cull de nodo completo que cascadea a
-    ''' todos los head-parts, y en la app lo resuelve el whole-hide de <c>SelectWinningCandidates</c>.</para>
+    ''' todos los head-parts, y en la app lo resuelve el whole-hide de <see cref="TapadoPorLoPuesto"/>.</para>
     ''' <para>Devuelve 0 para cualquier otro tipo (ojos, cejas, cicatrices, nuca): el motor no les da canal
     ''' per-segmento, sólo los alcanza la cascada de A.</para></summary>
     Friend Shared Function HeadPartChannelMask(headPartType As Integer, hairMask As UInteger,
@@ -1207,6 +1329,9 @@ Friend NotInheritable Class NpcMeshCollector
         ''' attach a IGUAL prioridad: el entrante gana sólo si el OCUPANTE tiene esta lista no vacía.</summary>
         Public TieneSwapDePiel As Boolean
         Public Priority As Integer
+        ''' <summary>Its model is loaded and has no geometry (MeshCandidate.ModelWithoutShapes): the attach's phase 2 does not run for it (<see cref="SlotsDeFase2"/>). Known only once the NIF is
+        ''' loaded: the render's table has it; the collector's, made before, leaves it False.</summary>
+        Public WithoutGeometry As Boolean
         ''' <summary>The skin texture (TXST) a worn ARMA writes in the slots it takes; 0 = none (MeshCandidate.PielQueEscribe).</summary>
         Public Piel As UInteger
     End Structure
@@ -1273,6 +1398,8 @@ Friend NotInheritable Class NpcMeshCollector
         ''' <c>entry+0x10 == entry+0x28</c> de <c>!=</c>, y de ahí salen DOS cosas: el desalojo del primer
         ''' loop y el estado del slot occluder.</summary>
         Public ReadOnly ParentEsArmo(31) As Boolean
+        ''' <summary>The owner's model has no geometry (AdjuntoDeBiped.WithoutGeometry).</summary>
+        Public ReadOnly WithoutGeometry(31) As Boolean
         ''' <summary>El ARMA dueña trae NAM2 con FLST no vacía (el desempate a igual prioridad).</summary>
         Public ReadOnly TieneSwapDePiel(31) As Boolean
         ''' <summary>The skin texture (TXST) the last GARMENT that took the slot with one wrote there (Skyrim SE entry+0x28, 0x140218DBF..C8; Fallout 4 entry+0x28 = biped+0x38, 0x140359B28..2D: only a non-null
@@ -1431,6 +1558,7 @@ Friend NotInheritable Class NpcMeshCollector
                 t.ArmoId(b) = a.ArmoId
                 t.Prio(b) = a.Priority
                 t.TieneSwapDePiel(b) = a.TieneSwapDePiel
+                t.WithoutGeometry(b) = a.WithoutGeometry
                 If a.Piel <> 0UI Then t.PielDePrenda(b) = a.Piel
                 If esSse Then
                     ' SSE: parent por SLOT, sin memoria. 0x140218D9D pregunta por ESTE slot y de ahí sale
@@ -1582,6 +1710,14 @@ Friend NotInheritable Class NpcMeshCollector
         ' Sin esta guarda se zapeaba la cara bajo una prenda que ni se dibuja (DLC1ClothesMothPriestBlindfold
         ' sobre un argoniano: cejas 258/258 ocultas).
         If Not tabla.ParentEsArmo(b0) Then Return 0UI
+        ' And it runs BY GEOMETRY: the resolver is called once per skinned direct child of the model's root it hangs (FO4 0x14035ED40..EECA, the call 0x14035EEBA; SSE 0x14021D6FF..70A, one per
+        ' geometry AttachSkinnedObject mounts). A model without any - the raider's power helmet, whose plates are its OMODs - runs it no time, and hides nothing of the head by it.
+        Dim sinGeometria = tabla.WithoutGeometry(b0)
+#If DEBUG Then
+        ' OclusionCanonicaGate [R]'s directed mutant: the phase counted for a model without geometry
+        If NpcGateMutant.Activo("fase2-sin-geometria") Then sinGeometria = False
+#End If
+        If sinGeometria Then Return 0UI
         ' ⛔ La comparación va por IDENTIDAD DE ARMA, no por path: el motor compara el puntero de
         ' entry+0x18 (0x14021DD4D / 0x14021DD52), así que dos ARMA distintas con el mismo NIF NO se
         ' agrupan. El path sólo se usa en la fase 1, que sí compara con _stricmp.
@@ -1602,25 +1738,16 @@ Friend NotInheritable Class NpcMeshCollector
         Return (wornMask And hairBit) Or SlotsDeFase2(tabla, hairBit)
     End Function
 
-    ''' <summary>Resolve which candidates win their biped-slot tournament and which head parts the worn set
-    ''' occludes. The head-part occlusion is RACE-driven (engine-faithful): the caller passes the slot-30-
-    ''' relative masks derived from this NPC's RACE.DATA biped objects — <paramref name="faceCullMask"/> (A,
-    ''' full-face cull), <paramref name="hairMask"/> (B, the hair channel = 30+B and 30+B+1), and
-    ''' <paramref name="facialHairMask"/> (C, the beard slot). 0 mask = that channel occludes nothing.
+    ''' <summary>Resolve which candidates win their biped-slot tournament. What the winners hide of the head is not decided here: it depends on the garments in view (<see cref="TapadoPorLoPuesto"/>).
     ''' <para>⛔ Ya NO devuelve el worn mask ni los BOD2 de las piezas ganadoras: eso alimentaba el campo
     ''' `HeadOcclusionMask`, que era una foto del set de ítems tomada en tiempo de RESOLUCIÓN y competía con
     ''' la que el render recompone en cada apply desde los ítems EFECTIVAMENTE dibujados (que es lo único
     ''' que respeta los toggles). Un solo productor de esa máscara: ApplyRenderToggleVisibility.</para></summary>
-    ''' <param name="hairBitB">Primer bit del canal de pelo (B) y <paramref name="hairBitB1"/> el segundo
-    ''' (B+1, sólo Fallout 4), por separado y relativos a la raza. Hacen falta partidos —y no basta su
-    ''' unión <paramref name="hairMask"/>— porque el cull de nodo entero del pelo depende de CUÁL de los dos
-    ''' tags le falta a la malla: el driver llama dos veces sobre el mismo nodo y gana la última llamada que
-    ''' no encontró su tag. Ver el bloque del pelo más abajo.</param>
     Private Function SelectWinningCandidates(candidates As List(Of MainForm.MeshCandidate),
-                                             faceCullMask As UInteger, hairMask As UInteger,
-                                             facialHairMask As UInteger,
-                                             hairBitB As UInteger, hairBitB1 As UInteger,
+                                             sinColgar As List(Of EquipResolver.EquipItem),
+                                             avisos As List(Of ResolutionNotice),
                                              ByRef tablaDelAttach As DuenosDeSlot,
+                                             ByRef prendas As List(Of (EquipMask As UInteger, Addons As List(Of MainForm.MeshCandidate))),
                                              Optional adentro As Boolean = False) As List(Of MainForm.MeshCandidate)
         Dim selected As New List(Of MainForm.MeshCandidate)
 
@@ -1631,14 +1758,6 @@ Friend NotInheritable Class NpcMeshCollector
         Dim visibleCandidates = candidates.ToList()
 
         ' Primera pasada: candidates CON slot.
-        ' En FO4 las capas [U] (36-40) y [A] (41-45) están diseñadas para coexistir, así que el underarmor
-        ' declara bits que las piezas de over-armor solapan parcialmente.
-        ' Regla "extended underarmor": un candidate que declara BODY o algún bit [U] Y ADEMÁS algún bit
-        ' [A] es un underarmor extendido cuya malla YA cubre esos slots [A] (incluye piernas o brazos). No
-        ' puede coexistir con un over-armor puro [A] que reclame los mismos bits: serían dos geometrías
-        ' superpuestas, con clip visible. Por eso RESERVA sus bits [A] y descarta entero al que los pida.
-        ' Las máscaras concretas viven en EquipResolver (FO4_Base_Library).
-
         ' Skin candidates (NPC_.WNAM / RACE.WNAM via state.SkinFormID) representan la base body
         ' geometry del NPC — NO son piezas equipables que compitan por slots con outfits/armor.
         ' El esquema del record confirma que NPC_.WNAM y RACE.WNAM son slots
@@ -1647,7 +1766,7 @@ Friend NotInheritable Class NpcMeshCollector
         ' Conceptualmente: un actor SIEMPRE tiene body mesh; un outfit lo CUBRE visualmente, no
         ' lo desequipa. `unequipall` deja al NPC en NakedTorso/NakedHands, no invisible.
         ' Por lo tanto: Skin candidates bypasean la slot conflict resolution. Siempre se aceptan
-        ' enteros, y NO contribuyen a shieldedSlots/reservedAbits — quedan fuera del torneo. Si la piel
+        ' enteros, y quedan fuera del torneo. Si la piel
         ' se DIBUJA lo decide el render con la tabla de dueños (NpcMeshCollector.EntradaQueCargaElModelo):
         ' el motor la adjunta primero y un worn item le saca la entrada que carga su malla.
         Dim skinCandidates = visibleCandidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin).ToList()
@@ -1683,23 +1802,29 @@ Friend NotInheritable Class NpcMeshCollector
                 grp.Add(c)
             End If
         Next
-        ' LEY ÚNICA (EquipResolver, FO4_Base_Library). Un EquipItem por ARMO equipado, con sus tres
-        ' máscaras: EquipMask = BOD2 crudo del ARMO (con la que el motor decide el mutex, en los DOS juegos)
-        ' · GeometryMask = unión de los BOD2 de las ARMA del grupo (particiones; es lo que mira la excepción
-        ' anti-clipping) · OcclusionMask = lo que el render venía usando como SlotMask (ARMA ∪ headwear del
-        ' ARMO), que es la que consumen la categoría de display y la UI de outfits.
+        ' LEY ÚNICA (EquipResolver, FO4_Base_Library). Un EquipItem por ARMO equipado: EquipMask = BOD2 crudo del ARMO (con la que el motor decide
+        ' el mutex, en los DOS juegos) · OcclusionMask = lo que el render venía usando como SlotMask (ARMA ∪ headwear del ARMO), que es la que
+        ' consumen la categoría de display y la UI de outfits.
         Dim equipItems = armoGroups.Select(Function(g) New EquipResolver.EquipItem With {
             .ArmoFormID = g.First().SourceFormID,
             .Order = g.Min(Function(c) c.Order),
             .EquipMask = g.First().ArmoOwnSlotMask,
-            .GeometryMask = g.Aggregate(0UI, Function(acc, c) acc Or c.ArmaOwnSlotMask),
             .OcclusionMask = g.Aggregate(0UI, Function(acc, c) acc Or c.SlotMask),
-            .Tag = g}).ToList()
-        ' servoarmadura (§10.1, sv-12): the one place the app's «extended underarmor» rule is turned off, inside (LeyDeServoarmadura.OpcionesDeEquipo)
-        Dim slotResolution = EquipResolver.Resolve(equipItems, LeyDeServoarmadura.OpcionesDeEquipo(adentro))
+            .Tag = g,
+            .IsActorSkin = g.First().SourceFormID <> 0UI AndAlso skinCandidates.Any(Function(c) c.SourceFormID = g.First().SourceFormID)}).Concat(sinColgar).ToList()
+        ' inside the power armor they come put on already, in more steps than an outfit (LeyDeServoarmadura.Puestas)
+        Dim slotResolution As New EquipResolver.EquipResolution
+        If adentro Then slotResolution.Winners.AddRange(equipItems.OrderBy(Function(x) x.Order)) Else slotResolution = EquipResolver.Resolve(equipItems)
         For Each it In slotResolution.Winners
             selected.AddRange(DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))
         Next
+        AvisarLoQueNoSeVe(sinColgar, slotResolution, avisos)
+        Dim deQuienSeAvisa = slotResolution.Winners
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-worn]'s directed mutant: the notices of the whole outfit
+        If NpcGateMutant.Activo("notices-of-the-whole-outfit") Then deQuienSeAvisa = equipItems
+#End If
+        If Not adentro Then AvisarPlacasSinMarco(deQuienSeAvisa, avisos)
         ' Máscaras que consume HeadPartHideMask (mecanismo b): el BOD2 del ARMA de cada pieza renderizada,
         ' NO su SlotMask (que es ARMA ∪ bits headwear del ARMO). El writer de la tabla del biped
         ' (SSE @0x140218DB0) guarda el ARMATURE en `entry+0x18` recorriendo los bits del ARMA; un bit que sólo
@@ -1736,6 +1861,73 @@ Friend NotInheritable Class NpcMeshCollector
         ' whole attach, before any NIF loads; the passes go into the slotless pass below, as the collector's first set
         InstanciasDelAttach(skinCandidates.Concat(slotResolution.Winners.SelectMany(Function(it) DirectCast(it.Tag, List(Of MainForm.MeshCandidate)))).ToList(),
                             duenosDelTorneo, visibleCandidates)
+        ' what hides the head is what is WORN, seen or not (FO4 0x14051F530, SSE 0x14022B5A0): a garment with no model for the race hides the hair all the same, with the box it would have if it were seen (user decision of
+        ' 31-dec-2026; 1.10: what a box turns off covers nothing)
+        prendas = slotResolution.Winners.Select(Function(it) (EquipMask:=it.EquipMask, Addons:=If(it.DrawsNothing,
+            New List(Of MainForm.MeshCandidate) From {New MainForm.MeshCandidate With {.Kind = MainForm.MeshCandidateKind.Outfit, .SourceFormID = it.ArmoFormID, .SlotMask = it.EquipMask, .ArmoOwnSlotMask = it.EquipMask}},
+            DirectCast(it.Tag, List(Of MainForm.MeshCandidate))))).ToList()
+#If DEBUG Then
+        ' EstadoAbGate --head-cover [hc-boxes]'s directed mutant: only what is seen hides
+        If NpcGateMutant.Activo("unseen-hides-nothing") Then prendas = prendas.Where(Function(x) x.Addons.Any(Function(c) c.DictKey <> "")).ToList()
+#End If
+
+        ' Per-segment "covered by OTHER items" occlusion (ORDER / other-items rule, engine owner-slot
+        ' branch 0x14035E54B) is NOT precomputed here anymore: it is rebuilt every render by
+        ' ApplyRenderToggleVisibility from the items CURRENTLY rendered, so a render toggle that hides an
+        ' item drops its slots from the occluding set: it reads the garments this returns.
+
+        ' Pasada 2 - slotless NO-Skin: HeadParts y Attachments (chunks de robot/pack via socket).
+        ' Qué de un head part tapa lo puesto NO se decide acá: depende de las prendas a la vista (TapadoPorLoPuesto).
+        ' Los Attachments entran con SlotMask=0 + Kind=Attachment y no participan del conflicto de slots
+        ' (montan por socket, no por slot de armadura). Marcarlos Kind=Skin los hacia entrar en la pasada 0 Y
+        ' aca (double-add); el Kind propio elimina ese caso por construccion.
+        ' La exclusion de Kind=Skin sigue haciendo falta: los Skin con SlotMask=0 ya se aceptaron en la pasada 0.
+        For Each slotlessCandidate In visibleCandidates.Where(Function(c) c.SlotMask = 0UI AndAlso c.Kind <> MainForm.MeshCandidateKind.Skin).OrderBy(Function(c) c.Order)
+            If slotlessCandidate.Kind = MainForm.MeshCandidateKind.HeadPart Then slotlessCandidate.TagsDeCabeza = TagsDeCabezaDe(slotlessCandidate)
+            selected.Add(slotlessCandidate)
+        Next
+
+        Return selected.OrderBy(Function(c) c.Order).ToList()
+    End Function
+
+    Private Function NombreDeArmo(fid As UInteger) As String
+        Dim edid = _ctx.PluginManager.GetRecord(fid)?.EditorID
+        Return If(String.IsNullOrEmpty(edid), fid.ToString("X8"), edid)
+    End Function
+
+    ''' <summary>Tells which garment is worn and not seen, and what it took off: the game does the same, so it is information.</summary>
+    Private Sub AvisarLoQueNoSeVe(sinColgar As List(Of EquipResolver.EquipItem), res As EquipResolver.EquipResolution, avisos As List(Of ResolutionNotice))
+        If avisos Is Nothing Then Return
+        For Each it In sinColgar
+            Dim saca = res.Losers.Where(Function(x) res.TakenOffBy(x) Is it).Select(Function(x) NombreDeArmo(x.ArmoFormID)).Distinct().ToList()
+            If saca.Count > 0 Then avisos.AddOnce(ResolutionNotice.Info($"{NombreDeArmo(it.ArmoFormID)} has no model for this race; it is worn unseen and takes off {String.Join(", ", saca)}, as in the game.").OfGarment(it.ArmoFormID))
+        Next
+    End Sub
+
+    ''' <summary>Servoarmadura (decision of the user of 21-dec): an actor outside the power armor that wears power armor pieces and no frame -
+    ''' loose plates its outfit brings - is drawn as the game hangs them (§11.4, re_segunda_vestida.md §4: the bones its skeleton lacks hang from
+    ''' [biped+8], §11.7), and the bar says that those plates need the frame. Of what is worn, <paramref name="puestas"/>, not of what another garment took off (user decision of 31-dec-2026). Fallout 4 only
+    ''' (no other game has the keywords).</summary>
+    Private Sub AvisarPlacasSinMarco(puestas As List(Of EquipResolver.EquipItem), avisos As List(Of ResolutionNotice))
+        If avisos Is Nothing OrElse puestas.Count = 0 OrElse Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 Then Return
+        Dim obj = LeyDeServoarmadura.Objetos(_ctx.PluginManager)
+        If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI Then Return
+        Dim sueltas As New List(Of String)
+        For Each it In puestas
+            Dim a = _ctx.GetParsedArmoEfectivo(it.ArmoFormID)
+            If Not LeyDeServoarmadura.EsDeServoarmadura(a, obj.KeywordDeArmadura) Then Continue For
+            If LeyDeServoarmadura.KeywordsDe(a).Contains(obj.KeywordDeMarco) Then Return       ' a frame is worn: no loose plates
+            sueltas.Add(NombreDeArmo(it.ArmoFormID))
+        Next
+        If sueltas.Count > 0 Then avisos.AddOnce(ResolutionNotice.Info($"Power armor: {String.Join(", ", sueltas)} need the power armor frame; drawn without it, as the game does."))
+    End Sub
+
+    ''' <summary>THE ONE LAW OF WHAT THE GARMENTS HIDE OF A HEAD PART, both games: the whole piece (Oculta) or, of a Fallout 4 hair with the two parts, one of them (Recorte). <paramref name="worn"/> = the BOD2 of
+    ''' the garments in view (<see cref="NpcRenderHost.ConstruirAdjuntos"/>.GroupSlots) and <paramref name="tabla"/> their table of owners: a garment hides what it hides while it is seen, whatever its box - a power
+    ''' armor's helmet obeys «Render armor» -, and gives it back when it goes (user decision of 29-dec-2026). Asked each time a box changes, by <see cref="NpcRenderHost.DecidirLaCabeza"/>; per segment the rest
+    ''' is hidden by CoveredSlotsMask, from the same two inputs. The race's channels: <paramref name="rd"/>.</summary>
+    Friend Shared Function TapadoPorLoPuesto(c As MainForm.MeshCandidate, rd As MainForm.PreviewResolutionResult, worn As UInteger, tabla As DuenosDeSlot) As (Oculta As Boolean, Recorte As HairZapParts)
+        Dim occluded As Boolean = False, recorte As HairZapParts = HairZapParts.None
         ' WORN MASK DEL MOTOR — OR del BOD2 de los ARMO EQUIPADOS, y NADA de la ARMA. Verificado byte-level
         ' en el Fallout4.exe instalado: `0x14051F530` recorre la lista de ítems equipados del actor 3D
         ' (`[actor3D+0xF8]`, count `+0x68` / data `+0x58`, stride 0x10), saltea LIGH/WEAP/AMMO y por cada uno
@@ -1743,18 +1935,6 @@ Friend NotInheritable Class NpcMeshCollector
         ' `[AsBipedObjectForm(this)+8]` — para un ARMO, su BOD2. Una ARMA nunca está en esa lista.
         ' El driver de oclusión de head-parts `0x140506460` testea contra ESA máscara los tres canales que
         ' declara la RACE (A face-cull `race+0x1B0`, B pelo `+0x1B4` y su B+1, C barba `+0x1B8`).
-        Dim wornEquipMask As UInteger = 0UI
-        For Each it In slotResolution.Winners
-            wornEquipMask = wornEquipMask Or it.EquipMask
-        Next
-
-        ' Per-segment "covered by OTHER items" occlusion (ORDER / other-items rule, engine owner-slot
-        ' branch 0x14035E54B) is NOT precomputed here anymore: it is rebuilt every render by
-        ' ApplyRenderToggleVisibility from the items CURRENTLY rendered, so a render toggle that hides an
-        ' item drops its slots from the occluding set. LoadNifShapes only records each shape's OWN slots +
-        ' group id (ShapeOwnSlots / ShapeSlotGroup) — the inputs that recompute reads.
-
-        ' Tercera pasada: head parts (sin slot propio), ocultando segun los slots biped ocupados.
         ' La oclusion la declara la RACE, no una lista fija de slots: RACE.DATA trae tres campos que mapean
         ' (v -> slot 30+v) el slot cuya cobertura oculta cada canal (face-cull, pelo, barba). Varian por raza,
         ' asi que NUNCA se hardcodean los valores humanos. Ver 23-armor-oclusion-fo4-re.
@@ -1797,18 +1977,18 @@ Friend NotInheritable Class NpcMeshCollector
         ' ARMA vanilla declara el 30 sin su ARMO. Sólo se había medido el 30: con el 31 (el canal de pelo)
         ' son 22 ARMO equipables —10 máscaras de Dragon Priest, 13 de Miraak, 3 de acólito,
         ' DLC1ClothesMothPriestBlindfold, DLC2CultistRobes— cuyo ARMA declara el 31 y su ARMO no.
-        ' La máscara contra la que se testean los canales de head-part, en LOS DOS juegos. Una sola vez, acá.
-        Dim headChannelMask As UInteger = wornEquipMask
+        ' La máscara contra la que se testean los canales de head-part, en LOS DOS juegos, es <worn>.
+        Dim hairBitB = rd.HeadHairFirstBit, hairBitB1 = rd.HeadHairSecondBit
         Dim hairCovered As UInteger
         If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
             ' El canal de pelo de SSE es UN bit (no hay B+1 allá), y es justo `hairBitB`: (a) el worn mask
             ' sobre B ∪ (b) la fase 2, que corre DESPUÉS del master (0x1403C5504 → 0x1403C552D) y por eso
             ' sus HIDE quedan.
-            hairCovered = HeadPartHideMask(hairBitB, headChannelMask, duenosDelTorneo)
+            hairCovered = HeadPartHideMask(hairBitB, worn, tabla)
         Else
-            hairCovered = headChannelMask And hairMask
+            hairCovered = worn And rd.HeadHairSlotMask
         End If
-        Dim hasFaceGenHead As Boolean = (headChannelMask And faceCullMask) <> 0UI
+        Dim hasFaceGenHead As Boolean = (worn And rd.HeadFaceCullMask) <> 0UI
         ' Las DOS particiones del canal de pelo. ⛔ Son B y B+1 DE LA RAZA, no los slots 30 y 31: el motor
         ' lee el canal de RACE.DATA+0x34 y hace las dos llamadas con B (0x140506733) y B+1 (0x1405067A3).
         ' Medido sobre los 115 RACE del load order de FO4: B vale 0 en 11 razas, 1 en 31 y −1 en 73, así que
@@ -1821,236 +2001,194 @@ Friend NotInheritable Class NpcMeshCollector
         Dim hairTopCovered As Boolean = (hairCovered And hairBitB) <> 0UI
         Dim hairLongCovered As Boolean = (hairCovered And hairBitB1) <> 0UI
 
-        ' Pasada 2 - slotless NO-Skin: HeadParts y Attachments (chunks de robot/pack via socket).
-        ' Los head parts ocluidos por headwear se MARCAN con IsOccludedByHeadwear pero no se descartan:
-        ' ApplyRenderToggleVisibility decide en runtime, asi "Render headwear" OFF los destapa.
-        ' Los Attachments entran con SlotMask=0 + Kind=Attachment y no participan del conflicto de slots
-        ' (montan por socket, no por slot de armadura). Marcarlos Kind=Skin los hacia entrar en la pasada 0 Y
-        ' aca (double-add); el Kind propio elimina ese caso por construccion.
-        ' La exclusion de Kind=Skin sigue haciendo falta: los Skin con SlotMask=0 ya se aceptaron en la pasada 0.
-        For Each slotlessCandidate In visibleCandidates.Where(Function(c) c.SlotMask = 0UI AndAlso c.Kind <> MainForm.MeshCandidateKind.Skin).OrderBy(Function(c) c.Order)
-            If slotlessCandidate.Kind = MainForm.MeshCandidateKind.HeadPart Then
-                Dim occluded As Boolean = False
-                ' Oclusion de head parts en Skyrim: la RACE declara DOS biped objects, no los tres de FO4 -
-                ' A = cabeza, B = pelo. Si A esta cubierto hay cull de nodo completo de la cabeza y CASCADEA a
-                ' todo head part (ojos, cejas, cicatrices). Si no, solo el canal de pelo pasa por el hider, y
-                ' es PER-PARTICION: ese zap lo hace el RENDER, no este codigo.
-                ' El fallback de nodo completo aplica SOLO a geometria de pelo SIN dismember: ojos, cejas y
-                ' cicatrices vanilla no traen dismember, asi que si los tapara, cualquier casco los haria
-                ' desaparecer. Por eso los no-pelo solo caen por A.
-                If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
-                    ' 0 fuera de la rama de pelo: los no-pelo no leen el NIF (no lo necesitan).
-                    Dim partitionMask As UInteger = 0UI
-                    If hasFaceGenHead Then
-                        ' A (Head, RACE +0x12C) cubierto → whole-node cull de la cabeza; eyes/brows/etc. cascadean.
-                        occluded = True
-                    ElseIf slotlessCandidate.HeadPartType = MainForm.HeadPartTypeHair Then
-                        ' Sólo el canal de pelo (B, RACE +0x130) pasa por el hider per-partición SSE 0x1403CC770.
-                        ' Las hairline vanilla llegan como HDPT rawType=0 (Misc) extras de un padre type=3;
-                        ' effectivePartType las promueve a Hair, así que HeadPartTypeHair las agarra.
-                        partitionMask = CandidatePartitionSlotMask(slotlessCandidate)
-                        If partitionMask = 0UI Then
-                            ' Sin BSDismember, la geometría entera toma el flag del worn mask sobre B
-                            ' (0x1403CC8C0–0x1403CC8D3), y la fase 2 no la toca (su walker sólo oculta
-                            ' particiones). ⛔ Acá estaba `hairCovered <> 0`, que sumaba los bits de la fase 2.
-                            occluded = (headChannelMask And hairBitB) <> 0UI
-                        ElseIf (partitionMask And (Not hairCovered)) = 0UI Then
-                            occluded = True                           ' todas las particiones cubiertas → no renderiza nada
-                        Else
-                            occluded = False                          ' sobreviven hermanas → el render zapea per-partición
-                        End If
-                    Else
-                        ' Eyes / Eyebrows / Scar / Face / Misc no-pelo: en SSE sólo los tapa el face-cull (A),
-                        ' ya resuelto arriba. No hay canal propio (la RACE de Skyrim no declara facial-hair
-                        ' biped object) y su geometría vanilla no trae BSDismember, así que NO cascadean con el pelo.
-                        occluded = False
-                    End If
-                    ' ZapParts (Top/Long) es un mecanismo FO4; en SSE el zap es per-partición BSDismember en el render.
-                    slotlessCandidate.ZapParts = HairZapParts.None
-                    If Logger.Enabled Then
-                        Dim dkD = slotlessCandidate.DictKey
-                        Dim effTypeD = slotlessCandidate.HeadPartType
-                        Dim rawTypeD = slotlessCandidate.HeadPartTypeRaw
-                        Dim hnamD = slotlessCandidate.IsHnamExtra
-                        Dim faceGenD = hasFaceGenHead
-                        Dim partMaskD = partitionMask
-                        Dim occSlotsD = headChannelMask
-                        Dim faceMaskD = faceCullMask
-                        Dim hairSlotD = hairMask
-                        Dim hairCovD = hairCovered
-                        Dim occD = occluded
-                        Logger.LogLazy(Function() $"[SSE-HEADPART-OCCL] dict='{dkD}' effType={effTypeD} rawType={rawTypeD} isHnamExtra={hnamD} hasFaceGenHead={faceGenD} partitionMask=0x{partMaskD:X} wornMask=0x{occSlotsD:X} faceCullMask=0x{faceMaskD:X} hairSlotMask=0x{hairSlotD:X} hairCovered=0x{hairCovD:X} occluded={occD}")
-                    End If
+        ' Oclusion de head parts en Skyrim: la RACE declara DOS biped objects, no los tres de FO4 -
+        ' A = cabeza, B = pelo. Si A esta cubierto hay cull de nodo completo de la cabeza y CASCADEA a
+        ' todo head part (ojos, cejas, cicatrices). Si no, solo el canal de pelo pasa por el hider, y
+        ' es PER-PARTICION: ese zap lo hace el RENDER, no este codigo.
+        ' El fallback de nodo completo aplica SOLO a geometria de pelo SIN dismember: ojos, cejas y
+        ' cicatrices vanilla no traen dismember, asi que si los tapara, cualquier casco los haria
+        ' desaparecer. Por eso los no-pelo solo caen por A.
+        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
+            ' 0 fuera de la rama de pelo: los no-pelo no leen el NIF (no lo necesitan).
+            Dim partitionMask As UInteger = 0UI
+            If hasFaceGenHead Then
+                ' A (Head, RACE +0x12C) cubierto → whole-node cull de la cabeza; eyes/brows/etc. cascadean.
+                occluded = True
+            ElseIf c.HeadPartType = MainForm.HeadPartTypeHair Then
+                ' Sólo el canal de pelo (B, RACE +0x130) pasa por el hider per-partición SSE 0x1403CC770.
+                ' Las hairline vanilla llegan como HDPT rawType=0 (Misc) extras de un padre type=3;
+                ' effectivePartType las promueve a Hair, así que HeadPartTypeHair las agarra.
+                partitionMask = c.TagsDeCabeza
+                If partitionMask = 0UI Then
+                    ' Sin BSDismember, la geometría entera toma el flag del worn mask sobre B
+                    ' (0x1403CC8C0–0x1403CC8D3), y la fase 2 no la toca (su walker sólo oculta
+                    ' particiones). ⛔ Acá estaba `hairCovered <> 0`, que sumaba los bits de la fase 2.
+                    occluded = (worn And hairBitB) <> 0UI
+                ElseIf (partitionMask And (Not hairCovered)) = 0UI Then
+                    occluded = True                           ' todas las particiones cubiertas → no renderiza nada
                 Else
-                ' Los addons (extras declarados por el padre, o Misc top-level) están exentos de la oclusión
-                ' de headwear normal: sólo los tapa un casco full-face. Cubre los dos caminos por los que un
-                ' addon llega al render — como extra de un padre (hairlines, mouth shadow, AO/wet) o suelto
-                ' en el record del NPC/RACE sin figurar como extra de nadie.
-                ' Oclusión de pelo: per-segmento, uniforme a main y hairline, y dirigida por la RACE. Cada
-                ' partición se oculta ⟺ su slot está cubierto Y cae en el canal de pelo de ESTA raza; una
-                ' pieza con una sola partición cubierta deja asomar la otra (zap parcial, no ocultar entera).
-                ' La hairline lleva el MISMO tag de slots que el main, así que sigue la misma regla, no la
-                ' inversa. La pieza entera cae si se cubre el face-cull o si se cubren TODAS sus particiones.
-                ' RENDER-ONLY: el bake usa su propia regla fiel al CK.
-                Dim hairSlotMask As UInteger = CandidateTagsEnCanal(slotlessCandidate, hairBitB Or hairBitB1)
-                ' ⭐ CULL DE NODO ENTERO del pelo, y SÓLO eso. Cada llamada a 0x14064E480 hace su propio
-                ' `xor r14b,r14b` (0x14064E4CC), así que el fallback dispara POR TAG y no por malla: si el
-                ' tag de ESA llamada no aparece en ningún segmento, cae al SetAppCulled del nodo entero
-                ' (0x14064E531 test r14b,r14b / 0x14064E540 call [rax+0x168]). El driver hace DOS llamadas
-                ' sobre el MISMO nodo —tag B en 0x140506733 y tag B+1 en 0x1405067A3, con el nodo recargado
-                ' de [rsp+0x90] en 0x140506790— así que el cull que queda en pie es el de la ÚLTIMA que no
-                ' encontró su tag, y B+1 corre segunda. Con los dos tags presentes no hay cull de nodo.
-                ' ⛔ El toggle PER-SEGMENTO no va acá: ya lo aplica el render (NpcRenderHost pone
-                ' CoveredSlotsMask = occupiedVisible ∩ canal y SegmentoOculto oculta el segmento t ⟺ el
-                ' worn set cubre t). Escribirlo también en este flag sería la misma ley en dos lugares.
-                ' ⛔ SIN un `bit <> 0` delante de cada rama: las dos llamadas del driver corren SIEMPRE, y
-                ' con la máscara del canal en 0 (bit fuera de [0,31]) el tag no puede estar en la malla ⇒
-                ' cuenta como AUSENTE y el cull queda en covered(0) = False, que es des-cullear. Filtrar por
-                ' bit <> 0 mandaba el caso B = 31 a la otra rama y lo culleaba por covered(B), donde el motor
-                ' lo des-cullea en la segunda llamada.
-                Dim cullDeNodoPelo As Boolean = False
-                If (hairSlotMask And hairBitB1) = 0UI Then
-                    cullDeNodoPelo = (headChannelMask And hairBitB1) <> 0UI
-                ElseIf (hairSlotMask And hairBitB) = 0UI Then
-                    cullDeNodoPelo = (headChannelMask And hairBitB) <> 0UI
+                    occluded = False                          ' sobreviven hermanas → el render zapea per-partición
                 End If
-                ' ⛔ EL GATE ES EL TIPO, no "traer un tag del canal". El driver busca explícitamente el
-                ' head part de TIPO 3 (0x1405066B5 mov edx,3 / 0x1405066BD call 0x140655760), le resuelve el
-                ' nodo por el nombre de hdpt+0x170 (0x1405066FD call 0x1417A0F50) y sólo a ESE nodo —y a sus
-                ' extras HNAM, 0x140506738 mov eax,[rbp+0x88]— le aplica B (0x140506733) y B+1 (0x1405067A3).
-                ' Sin este gate, en las 31 razas con B=1 el canal es {31,32} y una sombra de boca o un AO de
-                ' ojos (biped 32) entraba a la rama del pelo y se cullearía por covered(31). El tipo EFECTIVO
-                ' ya trae a los hairlines como 3, que es justo lo que hace el loop de extras del motor.
-                If slotlessCandidate.HeadPartType = MainForm.HeadPartTypeHair AndAlso hairSlotMask <> 0UI Then
-                    ' MODELO POR PARTICIÓN — pelo under-helmet de FO4. Una pieza {30,31} tiene dos particiones:
-                    ' TOP (biped 30, corona) y LONG (biped 31). Main y hairline IGUALES: zap del TOP si el
-                    ' worn set cubre slot 30 (dentro del canal de pelo), zap del LONG si cubre slot 31. Saca la
-                    ' partición cubierta y deja la otra. Si AMBAS deben zapearse, un zap parcial dejaría el ring
-                    ' compartido (v30∩v31) → se oculta la mesh entera vía IsOccludedByHeadwear. Face-cull (A)
-                    ' cubierto gana sobre todo: pieza entera oculta. Piezas de UNA partición ({30}-only /
-                    ' {31}-only) siguen la regla de su único slot (oculto ⟺ ese slot cubierto en el canal).
-                    Dim hasBothHairParts As Boolean =
-                        (hairSlotMask And hairBitB) <> 0UI AndAlso (hairSlotMask And hairBitB1) <> 0UI
-                    Dim zapParts As HairZapParts = HairZapParts.None
-                    If hasFaceGenHead OrElse cullDeNodoPelo Then
-                        ' Face-cull (A) o cull de nodo por tag ausente → pieza entera oculta, sin zap.
-                        occluded = True
-                    ElseIf hasBothHairParts Then
-                        ' Pieza {30,31}: zap del TOP si slot 30 cubierto en el canal de pelo, zap del LONG si
-                        ' slot 31 cubierto. Si ambos → oculta entera (el zap Both dejaría el ring compartido).
-                        If hairTopCovered Then zapParts = zapParts Or HairZapParts.Top
-                        If hairLongCovered Then zapParts = zapParts Or HairZapParts.Long
-                        If zapParts = HairZapParts.Both Then
-                            occluded = True
-                            zapParts = HairZapParts.None
-                        End If
-                    Else
-                        ' Pieza de una sola partición. El cull de nodo por el tag QUE LE FALTA ya se
-                        ' resolvió arriba (cullDeNodoPelo); su propio tag lo apaga el render per-segmento.
-                        ' ⛔ Acá estaba `occluded = (hairSlotMask And hairCovered) = hairSlotMask`, que sólo
-                        ' miraba SU slot y por eso dejaba visible el pelo cuando el sombrero cubría el OTRO
-                        ' tag del canal —el caso de las 4 mallas de chicos ({31}: BoyHair01/02,
-                        ' GirlHair01/02, medido) con cualquiera de los 56 ARMO que cubren 30 sin 31.
-                        occluded = False
-                    End If
-                    slotlessCandidate.ZapParts = zapParts
-                    ' [HAIRZAP-DIAG] per hair piece: dict mesh, IsHnamExtra, computed mask, occlusion, and
-                    ' final ZapParts. Lets us see why a {30,31} piece zaps a partition: which of mask /
-                    ' hasBothHairParts / occluded / hairTopCovered / hairLongCovered drives each partition.
-                    If Logger.Enabled Then
-                        Dim dkD = slotlessCandidate.DictKey
-                        Dim hnamD = slotlessCandidate.IsHnamExtra
-                        Dim maskD = hairSlotMask
-                        Dim bothD = hasBothHairParts
-                        Dim occD = occluded
-                        Dim htD = hairTopCovered
-                        Dim hlD = hairLongCovered
-                        Dim occSlotsD = headChannelMask
-                        Dim hairMaskD = hairMask
-                        Dim zapD = zapParts
-                        Logger.LogLazy(Function() $"[HAIRZAP-DIAG] dict='{dkD}' isHnamExtra={hnamD} hairSlotMask=0x{maskD:X} hasBoth={bothD} wornMask=0x{occSlotsD:X} raceHairMask=0x{hairMaskD:X} topCovered={htD} longCovered={hlD} occluded={occD} -> ZapParts={zapD}")
-                    End If
-                ElseIf slotlessCandidate.HeadPartType = MainForm.HeadPartTypeHair Then
-                    ' Hair (effective type 3) with NO biped segments (hairSlotMask=0): las DOS llamadas del
-                    ' driver caen al fallback de nodo entero, así que gana la segunda ⇒ covered(B+1), que es
-                    ' justo lo que devuelve cullDeNodoPelo con la máscara de tags vacía. ⛔ Antes acá había
-                    ' `(hairCovered <> 0)`, o sea covered(B) OR covered(B+1), que es la ley del OTRO caso.
-                    ' Medido sobre los BA2 de FO4: de las 198 MODL de pelo vanilla, las 179 que se hallaron
-                    ' en el archivo traen segmentos y NINGUNA cae en esta rama (las otras 19, de DLC03, no
-                    ' estaban en el BA2 barrido). O sea que sólo la tocan mallas de mods.
-                    ' Checked by EFFECTIVE type and
-                    ' BEFORE the addon branch below, so it also catches hair sub-parts that come in as rawType=0
-                    ' / HNAM-extras — e.g. KS Hairdos "Aikea" main hair (rawType=3) AND its "AikeaHeadband"
-                    ' (rawType=0, effType=3). Both are part of the hair and the helmet hides them together.
-                    occluded = hasFaceGenHead OrElse cullDeNodoPelo
-                ElseIf slotlessCandidate.HeadPartType = MainForm.HeadPartTypeFacialHair Then
-                    ' ⭐ LA BARBA Y SUS EXTRAS, por el MISMO camino y con la MISMA ley que el pelo.
-                    ' El driver resuelve el nodo de la barba (0x14050682A lea rdx,[rsi+0x170] →
-                    ' 0x140506838 call 0x1417A0F50), toma C de la raza (0x14050683D mov ebp,[race+0x1b8]),
-                    ' arma el flag "el worn cubre C" (0x140506855 test edi,edx / 0x14050685C setne bl) y
-                    ' llama al MISMO walker que el pelo (0x140506863 call 0x14064E480). Y acto seguido
-                    ' recorre SUS EXTRAS HNAM (0x140506868 mov eax,[rsi+0x88] … 0x140506898 call
-                    ' 0x14064E570) pasándoles el MISMO slot y el MISMO flag, cada uno con su propia
-                    ' búsqueda de tag.
-                    ' ⛔ ACÁ ESTABA EL DEFECTO: esta rama iba DESPUÉS de la de addons, así que todo extra
-                    ' HNAM (rawType 0) se desviaba a `occluded = hasFaceGenHead` y nunca veía el canal C.
-                    ' Medido vanilla (indexado SECUENCIAL de los PerSegmentData, que es lo que hace
-                    ' 0x1416C3889 [starts[seg]]+1): 43 HDPT de tipo 4 y 29 extras HNAM distintos. De los
-                    ' padres, 21 traen el tag 48 y 22 traen {32,33}; de los 29 extras, NINGUNO trae el 48
-                    ' —todos traen {32,33}—. Contra 47 ARMO que declaran el 48 sin el 32. Resultado del
-                    ' defecto: se ocultaba la barba y su hairline se dibujaba ATRAVESANDO la capucha. Es el
-                    ' mismo defecto que ya se había arreglado para el pelo, con la rama de barba
-                    ' interceptada un renglón antes.
-                    ' ⛔ Y NO es whole-hide incondicional: 0x14064E480 oculta POR SEGMENTO cuando el tag
-                    ' está (0x14064E512 test bpl,bpl → 0x1416C34B0 hide / 0x1416C3320 show) y sólo cullea el
-                    ' nodo cuando el tag FALTA. Con el tag presente el per-segmento lo hace el render
-                    ' (CoveredSlotsMask ∩ C), así que acá sólo queda el cull por tag ausente — exactamente
-                    ' la estructura de cullDeNodoPelo. ⛔ Y esto SÍ cambia el mecanismo en vanilla: de los
-                    ' 43 padres de tipo 4, **21 traen el tag 48** (BigBeard01–21), así que pasan de
-                    ' whole-hide a per-segmento. En pantalla coinciden porque cada una es un único segmento
-                    ' 48, pero el mecanismo es el del motor y no el nuestro. Los 29 extras no traen el 48
-                    ' ⇒ siguen cayendo por cull de nodo, que es justo lo que arregla el defecto de arriba.
-                    ' ⛔ Los 22 padres `Beard*` y los 29 extras traen {32,33}: a ésos el único mecanismo
-                    ' per-segmento que los alcanza es la FASE 2, que se aplica en el render.
-                    Dim tagsDeBarba As UInteger = CandidateTagsEnCanal(slotlessCandidate, facialHairMask)
-                    Dim cullDeNodoBarba As Boolean =
-                        tagsDeBarba = 0UI AndAlso (headChannelMask And facialHairMask) <> 0UI
-                    occluded = hasFaceGenHead OrElse cullDeNodoBarba
-                ElseIf slotlessCandidate.IsHnamExtra OrElse slotlessCandidate.HeadPartTypeRaw = 0 Then
-                    ' Addon NO-pelo NI barba (mouth shadow / eye AO-wet, biped 32): sólo el full-face cull
-                    ' lo tapa. Los extras de pelo y de barba ya salieron por sus ramas, con el tipo EFECTIVO
-                    ' heredado del padre — que es lo que hacen los dos loops de extras del driver.
-                    occluded = hasFaceGenHead
-                Else
-                    ' A (face-cull) cascadea a TODO head part, sin excepción de tipo. El motor cullea el
-                    ' NODO DE CABEZA entero y vuelve sin tocar nada más:
-                    '   0x140506648 test edi,edx / 0x14050664C mov dl,1 / 0x14050664E call r8 (= [vt+0x168],
-                    '   SetAppCulled) / 0x140506651 jmp al epílogo.
-                    ' Ese nodo es el que se busca por el nombre de la BSFixedString 0x1430EC988, inicializada
-                    ' en 0x14006E490 con [0x142506540] -> 0x142505838 = "BSFaceGenNiNodeSkinned", y TODOS los
-                    ' head parts cuelgan de él: el builder 0x1406EDA92-0x1406EDAAB los recorre SIN mirar el
-                    ' tipo y cada uno entra por 0x1406EE0E0 -> 0x1406EE388 (lo nombra con hdpt+0x170) ->
-                    ' 0x1406EE4EC AttachChild bajo ese padre. Medido además sobre las 1094 mallas FaceGeom
-                    ' del BA2: eyes hijo directo en 1094/1094, mouth 1077, head 1077, head rear 1063,
-                    ' gore 1014, hair 993, facial hair 473.
-                    ' ⛔ NO hay excepción para el meatcap (tipo 7): que el driver lo busque desde la raíz 3D
-                    ' (0x1405068D0 con rcx=[rsp+0x38]) no dice dónde cuelga — 0x1417A0F50 busca por NOMBRE
-                    ' entre descendientes. En la app lo sigue gobernando "Render gore" por encima de esto.
-                    ' ⛔ Acá había un término `canalPropio` con HeadPartChannelMask. Quedó MUERTO: esa
-                    ' función sólo devuelve distinto de 0 para los tipos 3 y 4, y los dos tienen ahora su
-                    ' propia rama arriba —con la ley completa, no con un whole-hide—. Dejarlo era la misma
-                    ' ley en dos lugares y con dos resultados distintos.
-                    occluded = hasFaceGenHead
-                End If
-                End If
-                If occluded Then
-                    slotlessCandidate.IsOccludedByHeadwear = True
-                End If
+            Else
+                ' Eyes / Eyebrows / Scar / Face / Misc no-pelo: en SSE sólo los tapa el face-cull (A),
+                ' ya resuelto arriba. No hay canal propio (la RACE de Skyrim no declara facial-hair
+                ' biped object) y su geometría vanilla no trae BSDismember, así que NO cascadean con el pelo.
+                occluded = False
             End If
-            selected.Add(slotlessCandidate)
-        Next
+            ' el recorte (Top/Long) es un mecanismo FO4; en SSE el zap es per-partición BSDismember en el render.
+        Else
+        ' Los addons (extras declarados por el padre, o Misc top-level) están exentos de la oclusión
+        ' de headwear normal: sólo los tapa un casco full-face. Cubre los dos caminos por los que un
+        ' addon llega al render — como extra de un padre (hairlines, mouth shadow, AO/wet) o suelto
+        ' en el record del NPC/RACE sin figurar como extra de nadie.
+        ' Oclusión de pelo: per-segmento, uniforme a main y hairline, y dirigida por la RACE. Cada
+        ' partición se oculta ⟺ su slot está cubierto Y cae en el canal de pelo de ESTA raza; una
+        ' pieza con una sola partición cubierta deja asomar la otra (zap parcial, no ocultar entera).
+        ' La hairline lleva el MISMO tag de slots que el main, así que sigue la misma regla, no la
+        ' inversa. La pieza entera cae si se cubre el face-cull o si se cubren TODAS sus particiones.
+        ' RENDER-ONLY: el bake usa su propia regla fiel al CK.
+        Dim hairSlotMask As UInteger = c.TagsDeCabeza And (hairBitB Or hairBitB1)
+        ' ⭐ CULL DE NODO ENTERO del pelo, y SÓLO eso. Cada llamada a 0x14064E480 hace su propio
+        ' `xor r14b,r14b` (0x14064E4CC), así que el fallback dispara POR TAG y no por malla: si el
+        ' tag de ESA llamada no aparece en ningún segmento, cae al SetAppCulled del nodo entero
+        ' (0x14064E531 test r14b,r14b / 0x14064E540 call [rax+0x168]). El driver hace DOS llamadas
+        ' sobre el MISMO nodo —tag B en 0x140506733 y tag B+1 en 0x1405067A3, con el nodo recargado
+        ' de [rsp+0x90] en 0x140506790— así que el cull que queda en pie es el de la ÚLTIMA que no
+        ' encontró su tag, y B+1 corre segunda. Con los dos tags presentes no hay cull de nodo.
+        ' ⛔ El toggle PER-SEGMENTO no va acá: ya lo aplica el render (NpcRenderHost pone
+        ' CoveredSlotsMask = occupiedVisible ∩ canal y SegmentoOculto oculta el segmento t ⟺ el
+        ' worn set cubre t). Escribirlo también en este flag sería la misma ley en dos lugares.
+        ' ⛔ SIN un `bit <> 0` delante de cada rama: las dos llamadas del driver corren SIEMPRE, y
+        ' con la máscara del canal en 0 (bit fuera de [0,31]) el tag no puede estar en la malla ⇒
+        ' cuenta como AUSENTE y el cull queda en covered(0) = False, que es des-cullear. Filtrar por
+        ' bit <> 0 mandaba el caso B = 31 a la otra rama y lo culleaba por covered(B), donde el motor
+        ' lo des-cullea en la segunda llamada.
+        Dim cullDeNodoPelo As Boolean = False
+        If (hairSlotMask And hairBitB1) = 0UI Then
+            cullDeNodoPelo = (worn And hairBitB1) <> 0UI
+        ElseIf (hairSlotMask And hairBitB) = 0UI Then
+            cullDeNodoPelo = (worn And hairBitB) <> 0UI
+        End If
+        ' ⛔ EL GATE ES EL TIPO, no "traer un tag del canal". El driver busca explícitamente el
+        ' head part de TIPO 3 (0x1405066B5 mov edx,3 / 0x1405066BD call 0x140655760), le resuelve el
+        ' nodo por el nombre de hdpt+0x170 (0x1405066FD call 0x1417A0F50) y sólo a ESE nodo —y a sus
+        ' extras HNAM, 0x140506738 mov eax,[rbp+0x88]— le aplica B (0x140506733) y B+1 (0x1405067A3).
+        ' Sin este gate, en las 31 razas con B=1 el canal es {31,32} y una sombra de boca o un AO de
+        ' ojos (biped 32) entraba a la rama del pelo y se cullearía por covered(31). El tipo EFECTIVO
+        ' ya trae a los hairlines como 3, que es justo lo que hace el loop de extras del motor.
+        If c.HeadPartType = MainForm.HeadPartTypeHair AndAlso hairSlotMask <> 0UI Then
+            ' MODELO POR PARTICIÓN — pelo under-helmet de FO4. Una pieza {30,31} tiene dos particiones:
+            ' TOP (biped 30, corona) y LONG (biped 31). Main y hairline IGUALES: zap del TOP si el
+            ' worn set cubre slot 30 (dentro del canal de pelo), zap del LONG si cubre slot 31. Saca la
+            ' partición cubierta y deja la otra. Si AMBAS deben zapearse, un zap parcial dejaría el ring
+            ' compartido (v30∩v31) → se oculta la mesh entera vía Oculta. Face-cull (A)
+            ' cubierto gana sobre todo: pieza entera oculta. Piezas de UNA partición ({30}-only /
+            ' {31}-only) siguen la regla de su único slot (oculto ⟺ ese slot cubierto en el canal).
+            Dim hasBothHairParts As Boolean =
+                (hairSlotMask And hairBitB) <> 0UI AndAlso (hairSlotMask And hairBitB1) <> 0UI
+            If hasFaceGenHead OrElse cullDeNodoPelo Then
+                ' Face-cull (A) o cull de nodo por tag ausente → pieza entera oculta, sin zap.
+                occluded = True
+            ElseIf hasBothHairParts Then
+                ' Pieza {30,31}: zap del TOP si slot 30 cubierto en el canal de pelo, zap del LONG si
+                ' slot 31 cubierto. Si ambos → oculta entera (el zap Both dejaría el ring compartido).
+                If hairTopCovered Then recorte = recorte Or HairZapParts.Top
+                If hairLongCovered Then recorte = recorte Or HairZapParts.Long
+                If recorte = HairZapParts.Both Then
+                    occluded = True
+                    recorte = HairZapParts.None
+                End If
+            Else
+                ' Pieza de una sola partición. El cull de nodo por el tag QUE LE FALTA ya se
+                ' resolvió arriba (cullDeNodoPelo); su propio tag lo apaga el render per-segmento.
+                ' ⛔ Acá estaba `occluded = (hairSlotMask And hairCovered) = hairSlotMask`, que sólo
+                ' miraba SU slot y por eso dejaba visible el pelo cuando el sombrero cubría el OTRO
+                ' tag del canal —el caso de las 4 mallas de chicos ({31}: BoyHair01/02,
+                ' GirlHair01/02, medido) con cualquiera de los 56 ARMO que cubren 30 sin 31.
+                occluded = False
+            End If
+        ElseIf c.HeadPartType = MainForm.HeadPartTypeHair Then
+            ' Hair (effective type 3) with NO biped segments (hairSlotMask=0): las DOS llamadas del
+            ' driver caen al fallback de nodo entero, así que gana la segunda ⇒ covered(B+1), que es
+            ' justo lo que devuelve cullDeNodoPelo con la máscara de tags vacía. ⛔ Antes acá había
+            ' `(hairCovered <> 0)`, o sea covered(B) OR covered(B+1), que es la ley del OTRO caso.
+            ' Medido sobre los BA2 de FO4: de las 198 MODL de pelo vanilla, las 179 que se hallaron
+            ' en el archivo traen segmentos y NINGUNA cae en esta rama (las otras 19, de DLC03, no
+            ' estaban en el BA2 barrido). O sea que sólo la tocan mallas de mods.
+            ' Checked by EFFECTIVE type and
+            ' BEFORE the addon branch below, so it also catches hair sub-parts that come in as rawType=0
+            ' / HNAM-extras — e.g. KS Hairdos "Aikea" main hair (rawType=3) AND its "AikeaHeadband"
+            ' (rawType=0, effType=3). Both are part of the hair and the helmet hides them together.
+            occluded = hasFaceGenHead OrElse cullDeNodoPelo
+        ElseIf c.HeadPartType = MainForm.HeadPartTypeFacialHair Then
+            ' ⭐ LA BARBA Y SUS EXTRAS, por el MISMO camino y con la MISMA ley que el pelo.
+            ' El driver resuelve el nodo de la barba (0x14050682A lea rdx,[rsi+0x170] →
+            ' 0x140506838 call 0x1417A0F50), toma C de la raza (0x14050683D mov ebp,[race+0x1b8]),
+            ' arma el flag "el worn cubre C" (0x140506855 test edi,edx / 0x14050685C setne bl) y
+            ' llama al MISMO walker que el pelo (0x140506863 call 0x14064E480). Y acto seguido
+            ' recorre SUS EXTRAS HNAM (0x140506868 mov eax,[rsi+0x88] … 0x140506898 call
+            ' 0x14064E570) pasándoles el MISMO slot y el MISMO flag, cada uno con su propia
+            ' búsqueda de tag.
+            ' ⛔ ACÁ ESTABA EL DEFECTO: esta rama iba DESPUÉS de la de addons, así que todo extra
+            ' HNAM (rawType 0) se desviaba a `occluded = hasFaceGenHead` y nunca veía el canal C.
+            ' Medido vanilla (indexado SECUENCIAL de los PerSegmentData, que es lo que hace
+            ' 0x1416C3889 [starts[seg]]+1): 43 HDPT de tipo 4 y 29 extras HNAM distintos. De los
+            ' padres, 21 traen el tag 48 y 22 traen {32,33}; de los 29 extras, NINGUNO trae el 48
+            ' —todos traen {32,33}—. Contra 47 ARMO que declaran el 48 sin el 32. Resultado del
+            ' defecto: se ocultaba la barba y su hairline se dibujaba ATRAVESANDO la capucha. Es el
+            ' mismo defecto que ya se había arreglado para el pelo, con la rama de barba
+            ' interceptada un renglón antes.
+            ' ⛔ Y NO es whole-hide incondicional: 0x14064E480 oculta POR SEGMENTO cuando el tag
+            ' está (0x14064E512 test bpl,bpl → 0x1416C34B0 hide / 0x1416C3320 show) y sólo cullea el
+            ' nodo cuando el tag FALTA. Con el tag presente el per-segmento lo hace el render
+            ' (CoveredSlotsMask ∩ C), así que acá sólo queda el cull por tag ausente — exactamente
+            ' la estructura de cullDeNodoPelo. ⛔ Y esto SÍ cambia el mecanismo en vanilla: de los
+            ' 43 padres de tipo 4, **21 traen el tag 48** (BigBeard01–21), así que pasan de
+            ' whole-hide a per-segmento. En pantalla coinciden porque cada una es un único segmento
+            ' 48, pero el mecanismo es el del motor y no el nuestro. Los 29 extras no traen el 48
+            ' ⇒ siguen cayendo por cull de nodo, que es justo lo que arregla el defecto de arriba.
+            ' ⛔ Los 22 padres `Beard*` y los 29 extras traen {32,33}: a ésos el único mecanismo
+            ' per-segmento que los alcanza es la FASE 2, que se aplica en el render.
+            Dim tagsDeBarba As UInteger = c.TagsDeCabeza And rd.HeadFacialHairMask
+            Dim cullDeNodoBarba As Boolean =
+                tagsDeBarba = 0UI AndAlso (worn And rd.HeadFacialHairMask) <> 0UI
+            occluded = hasFaceGenHead OrElse cullDeNodoBarba
+        ElseIf c.IsHnamExtra OrElse c.HeadPartTypeRaw = 0 Then
+            ' Addon NO-pelo NI barba (mouth shadow / eye AO-wet, biped 32): sólo el full-face cull
+            ' lo tapa. Los extras de pelo y de barba ya salieron por sus ramas, con el tipo EFECTIVO
+            ' heredado del padre — que es lo que hacen los dos loops de extras del driver.
+            occluded = hasFaceGenHead
+        Else
+            ' A (face-cull) cascadea a TODO head part, sin excepción de tipo. El motor cullea el
+            ' NODO DE CABEZA entero y vuelve sin tocar nada más:
+            '   0x140506648 test edi,edx / 0x14050664C mov dl,1 / 0x14050664E call r8 (= [vt+0x168],
+            '   SetAppCulled) / 0x140506651 jmp al epílogo.
+            ' Ese nodo es el que se busca por el nombre de la BSFixedString 0x1430EC988, inicializada
+            ' en 0x14006E490 con [0x142506540] -> 0x142505838 = "BSFaceGenNiNodeSkinned", y TODOS los
+            ' head parts cuelgan de él: el builder 0x1406EDA92-0x1406EDAAB los recorre SIN mirar el
+            ' tipo y cada uno entra por 0x1406EE0E0 -> 0x1406EE388 (lo nombra con hdpt+0x170) ->
+            ' 0x1406EE4EC AttachChild bajo ese padre. Medido además sobre las 1094 mallas FaceGeom
+            ' del BA2: eyes hijo directo en 1094/1094, mouth 1077, head 1077, head rear 1063,
+            ' gore 1014, hair 993, facial hair 473.
+            ' ⛔ NO hay excepción para el meatcap (tipo 7): que el driver lo busque desde la raíz 3D
+            ' (0x1405068D0 con rcx=[rsp+0x38]) no dice dónde cuelga — 0x1417A0F50 busca por NOMBRE
+            ' entre descendientes. En la app lo sigue gobernando "Render gore" por encima de esto.
+            ' ⛔ Acá había un término `canalPropio` con HeadPartChannelMask. Quedó MUERTO: esa
+            ' función sólo devuelve distinto de 0 para los tipos 3 y 4, y los dos tienen ahora su
+            ' propia rama arriba —con la ley completa, no con un whole-hide—. Dejarlo era la misma
+            ' ley en dos lugares y con dos resultados distintos.
+            occluded = hasFaceGenHead
+        End If
+        End If
+        Return (occluded, recorte)
+    End Function
 
-        Return selected.OrderBy(Function(c) c.Order).ToList()
+    ''' <summary>The slots a head part's own mesh is tagged with, as the law above reads them: its dismember partitions for a Skyrim SE hair, its biped segments for a Fallout 4 hair or beard; 0 for the rest, which the law
+    ''' does not ask.</summary>
+    Private Function TagsDeCabezaDe(c As MainForm.MeshCandidate) As UInteger
+        Dim esPelo = c.HeadPartType = MainForm.HeadPartTypeHair
+        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then Return If(esPelo, CandidatePartitionSlotMask(c), 0UI)
+        Return If(esPelo OrElse c.HeadPartType = MainForm.HeadPartTypeFacialHair, CandidateTagsEnCanal(c, UInteger.MaxValue), 0UI)
     End Function
 
     ''' <summary>Los bits DEL CANAL DE PELO DE LA RAZA que la malla del candidato ocupa. ⛔ El canal entra
@@ -2154,6 +2292,8 @@ Friend NotInheritable Class NpcMeshCollector
         Dim touchesHand = (slot And HAND_MASK) <> 0UI
         Dim touchesHeadwear = (slot And HEADWEAR) <> 0UI
         Dim touchesBodyParts = touchesBody OrElse touchesU OrElse touchesA OrElse touchesHand
+        ' what a piece of the actor puts on is the actor, no garment of its outfit: over its skin it is its skin, with the skin's box; else it has no box, as a robot's legs
+        If candidate.PutOnByPiece Then Return If(candidate.OverTheSkin, MainForm.ShapeRenderCategory.BodySkin, MainForm.ShapeRenderCategory.Other)
 
         ' Headwear: Kind=Outfit con bits exclusivos cabeza/cara/CUELLO (HairTop/HairLong/FaceGenHead/
         ' Headband/Eyes/Beard/Mouth/Neck) y SIN tocar bits del cuerpo. Las prendas de cuello (slot 50,
@@ -2233,12 +2373,20 @@ Friend NotInheritable Class NpcMeshCollector
             nif.Load_Manolo(bytes)
             ' S5 X16: the preview's notice lists the shapes the loader leaves out of every loaded NIF, also one that gives no shape.
             result.SourceNifs.Add(nif)
+            If EsAdjuntoDeBiped(candidate.Kind) Then
+                candidate.ModelWithoutShapes = True                     ' until its shapes are in (the end of this load)
+                result.AttachedCandidates.Add(candidate)
+            End If
             ' The candidate<->NIF link (the exact instance) for the paths that need it downstream: an Object Template piece and the worn
             ' ARMA model its ARMO's pieces hang on (pre-S7 paso 4: the actor's tree, NpcMountingResolver.ColgarPorElArbolDelActor; that
             ' model can have no geometry, as the power armor's ArmorPA*.nif), and the Pip-Boy's synthetic skin.
             Dim modeloConPiezas = candidate.Kind <> MainForm.MeshCandidateKind.Attachment AndAlso candidate.ArmorAddonFormID <> 0UI AndAlso
                                   candidate.OmodResolution IsNot Nothing AndAlso candidate.OmodResolution.IncludedOmods.Any(Function(o) o IsNot Nothing AndAlso Not String.IsNullOrEmpty(o.ModelFileName))
-            If candidate.ChunkOmodFormID <> 0UI OrElse modeloConPiezas OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy Then
+            nif.IsActorEffect = candidate.Kind = MainForm.MeshCandidateKind.ArtObject
+            If nif.IsActorEffect Then nif.PutOnAnActor = True          ' an effect with only particles has no shape to write it from (NpcRenderHost)
+            If nif.IsActorEffect AndAlso candidate.EffectOwners Is Nothing Then nif.RaceAttachKeywords = PalabrasClaveDe(state)
+            If Not nif.IsActorEffect Then nif.ActorShader = result.ActorShader      ' an art object is hung after: the walk that puts the shader on (0x14026C600) does not meet it
+            If candidate.ChunkOmodFormID <> 0UI OrElse modeloConPiezas OrElse candidate.SlotMask = BipedSlots.SlotBitPipboy OrElse nif.IsActorEffect Then
                 result.CandidateNif(candidate) = nif
             End If
 
@@ -2246,8 +2394,10 @@ Friend NotInheritable Class NpcMeshCollector
             ' Ola 7b: the path the game puts this candidate's NIF through (GameAttachLaw): an OMOD chunk by connect point (0x1404350D0 ->
             ' 0x14186EF40), a head part through FaceGen, the ARMA model of a worn ARMO (Skin / Outfit) through the BipedAnim (0x140359BA0 ->
             ' 0x14035DC20 -> 0x14035E960).
-            Dim attach = If(candidate.ChunkOmodFormID <> 0UI OrElse candidate.Kind = MainForm.MeshCandidateKind.Attachment, GameAttachKind.ConnectPoint,
-                            If(candidate.Kind = MainForm.MeshCandidateKind.HeadPart, GameAttachKind.HeadPart, GameAttachKind.BipedWorn))
+            Dim attach = If(nif.IsActorEffect, GameAttachKind.ArtObject,                          ' hung whole or child by child from the actor (ArtObjectLaw), not by the biped
+                            If(candidate.ChunkOmodFormID <> 0UI OrElse candidate.Kind = MainForm.MeshCandidateKind.Attachment, GameAttachKind.ConnectPoint,
+                               If(candidate.Kind = MainForm.MeshCandidateKind.HeadPart, GameAttachKind.HeadPart, GameAttachKind.BipedWorn)))
+            nif.HungByConnectPoint = (attach = GameAttachKind.ConnectPoint)      ' the same fact, for the law that reads only the NIF (its own behavior graph)
             ' Ola SSE S6 3.5b (adenda del paso V, V10): a worn piece of Skyrim SE carries the byte [args+9] the biped loads its model with
             ' (0x140218E50; GameAttachLaw.SseWornDynamicLoad: the ARMA model's byte +0x23, 0 for every ARMA, OR the ARMO is the default object
             ' "Verlet Cape"); Nothing outside a worn piece (IRenderableShape.EngineDynamicLoad). S6 audit r1 au-06: decided by the game of the NIF
@@ -2459,24 +2609,18 @@ Friend NotInheritable Class NpcMeshCollector
             Dim category As MainForm.ShapeRenderCategory = ClassifyShapeCategory(candidate)
 
             ' Track shape -> dict key for TRI lookup, plus explicit HDPT TRI paths if present.
-            ' One occlusion group id per candidate (LoadNifShapes runs once per candidate): all of this
-            ' candidate's shapes share it so an item never occludes its own segments. See ShapeSlotGroup.
-            Dim occGroupId As Integer = result.OcclusionGroupSeq
-            result.OcclusionGroupSeq += 1
             For Each shape In shapes
                 result.MeshDictKeys(shape) = dictKey
                 ' Camino head-bake: el `_faceBones` NO se dibuja, viaja como insumo por shape.
                 If candidate.FaceBonesDictKey <> "" Then result.ShapeFaceBonesKeys(shape) = candidate.FaceBonesDictKey
                 result.ShapeCategory(shape) = category
                 result.ShapeKind(shape) = candidate.Kind
-                result.ShapeOccludedByHeadwear(shape) = candidate.IsOccludedByHeadwear
-                result.ShapeZapHairParts(shape) = candidate.ZapParts
                 ' Oclusion por slot equipado, per-segmento: se guardan los inputs que ApplyRenderToggleVisibility
                 ' usa para reconstruir CoveredSlotsMask en cada render. Solo aportan los items vestidos
                 ' (Kind=Outfit), con su propia mascara de slots + un group id; head parts y piel no guardan nada.
                 ' El recompute deriva: mascara de head part = (OR de los slots de los items renderizados) AND
                 ' HeadOcclusionMask (los slots de la region de cabeza que declara la RACE; el slot 33 NECK nunca
-                ' esta, asi que la costura cabeza-cuerpo no se rompe), gateada por Render headwear; mascara de
+                ' esta, asi que la costura cabeza-cuerpo no se rompe); mascara de
                 ' item = OR de los slots de los OTROS grupos renderizados (el group id excluye las shapes
                 ' propias, asi el slot 60 del Pipboy sigue tapando el antebrazo del outfit).
                 ' Recomputar desde el subconjunto renderizado -y no hornear una mascara estatica aca- es lo que
@@ -2493,14 +2637,9 @@ Friend NotInheritable Class NpcMeshCollector
                 ' queda sin dueño y la app muestra particiones que el motor oculta — medido: NakedTorso
                 ' (00000D67) declara BOD2 0x174 = {32,34,35,36,38} y FineBoots01AA_UBE declara sólo el 37 pero
                 ' su NIF trae particiones {37,38}; el motor oculta la 38 porque la posee MaleBody_1.NIF.
-                ' ⛔ ShapeOwnSlots / ShapeSlotGroup siguen siendo EXCLUSIVOS de Kind=Outfit porque alimentan
-                ' `occupiedVisible`, que es el análogo de GetWornMask (FO4 0x14051F530 / SSE 0x14022B5A0), y
-                ' ESE recorre el inventario equipado — donde la piel no está.
+                ' ⛔ ShapeOwnSlots es EXCLUSIVO de Kind=Outfit: lo que se lleva puesto, sin la piel.
                 RegistrarAdjuntoDeBiped(result, shape, candidate)
-                If candidate.Kind = MainForm.MeshCandidateKind.Outfit Then
-                    result.ShapeOwnSlots(shape) = candidate.SlotMask
-                    result.ShapeSlotGroup(shape) = occGroupId
-                End If
+                If candidate.Kind = MainForm.MeshCandidateKind.Outfit Then result.ShapeOwnSlots(shape) = candidate.SlotMask
                 result.ShapeUsesBodyTexture(shape) = candidate.UsesBodyTexture
                 ' HDPT type=7 Meatcaps (CK enum 7=Meatcaps, ver comment en
                 ' CollectHeadPartCandidate). Confirmed por estar en enum oficial de Bethesda;
@@ -2526,6 +2665,7 @@ Friend NotInheritable Class NpcMeshCollector
             Next
 
             result.Shapes.AddRange(shapes)
+            candidate.ModelWithoutShapes = shapes.Count = 0
             For Each sh In shapes
                 If sh IsNot Nothing Then result.ShapeCandidate(sh) = candidate
             Next

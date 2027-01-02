@@ -7,14 +7,14 @@ Imports OpenTK.Mathematics
 ''' they follow the IDENTICAL rule (NO inverse complement; the old inverse-hairline model was retired):
 '''   una partición se zapea ⟺ su slot está cubierto por el worn set Y cae dentro del canal de pelo de la
 '''   raza (RaceUtil.RaceHairMask; HumanRace = {30,31}). top→zap si slot 30 cubierto; long→zap si slot 31.
-'''   FULL-FACE CULL (face-cull slot, HumanRace 32): la pieza entera se oculta vía IsOccludedByHeadwear.
+'''   FULL-FACE CULL (face-cull slot, HumanRace 32): la pieza entera se oculta (ShapeOccludedByHeadwear).
 ''' Bitmask: Top = v30−v31 (BSTriShapeGeometry.GetTopOnlyVertexIndices), Long = v31−v30
 ''' (BSTriShapeGeometry.GetLongOnlyVertexIndices). Both = unión de ambos = la pieza entera salvo el ring
-''' compartido; SelectWinningCandidates NO emite Both (cuando ambas particiones están cubiertas la pieza ya
-''' cae en IsOccludedByHeadwear), pero el resolver lo soporta por completitud. Consumido por
+''' compartido; TapadoPorLoPuesto NO emite Both (cuando ambas particiones están cubiertas la pieza ya
+''' se oculta entera), pero el resolver lo soporta por completitud. Consumido por
 ''' HairTopZapResolver (emite el/los canal(es) de zap) y ButtonSaveSceneNif_Click (compacta los verts con
 ''' VertexMask=-1, agnóstico a la partición). La decisión de qué partición(es) zapear se toma en
-''' MainForm.SelectWinningCandidates (NpcMeshCollector) por la regla per-partición de arriba.</summary>
+''' NpcMeshCollector.TapadoPorLoPuesto por la regla per-partición de arriba.</summary>
 <Flags>
 Public Enum HairZapParts
     None = 0
@@ -30,7 +30,7 @@ End Enum
 '
 ' A FaceGen hair {30,31} mesh has two partitions: the TOP (biped 30 = crown) and the LONG (biped 31).
 ' Each piece (the main hair AND each hairline HNAM-extra) carries a per-shape HairZapParts telling this
-' resolver WHICH partition(s) to zap this render (decided in MainForm.SelectWinningCandidates per the
+' resolver WHICH partition(s) to zap this render (decided in NpcMeshCollector.TapadoPorLoPuesto per the
 ' RACE-driven, uniform per-partition rule — main and hairline identical). The resolver emits a single zap
 ' MorphChannel whose Deltas carry the UNION of the requested partitions' vertex indices:
 '   Top  → v30 − v31 (GetTopOnlyVertexIndices)
@@ -46,9 +46,8 @@ End Enum
 ' zap channel (the hairline case: HNAM-extra has no chargen-TRI morph) still applies: ApplyMorphPlan gates
 ' the zap loop on MorphPlan.HasZaps, not on position deltas.
 '
-' Render-headwear OFF: the composite (MainForm.BuildCompositeMorphResolver) drops this resolver, so on the
-' next morph pass the zap channel is gone and the mesh is revealed whole — same toggle semantics as the
-' rest of the head-part occlusion.
+' A box that changes what is in view: NpcRenderHost.DecidirLaCabeza writes the map this resolver reads and marks the
+' shapes it changed, so their next morph pass has the new cut, or none and the mesh whole.
 '
 ' The partition vertex sets are a stable property of the mesh segmentation (do not depend on pose/morph),
 ' so each set is cached per (shape, partition-flag) — the helpers' own docs tell callers to do this.
@@ -60,14 +59,14 @@ Public Class HairTopZapResolver
     Implements IMorphResolver
 
     ''' <summary>Shapes whose hair partition(s) must be zapped this render, mapped to WHICH partition(s)
-    ''' (Top / Long / Both). Held by reference; the caller (MainForm) builds a fresh map per render from
-    ''' PreviewResolutionResult.ShapeZapHairParts (only non-None entries). Empty map ⇒ resolver is inert.</summary>
+    ''' (Top / Long / Both; None = whole). Held by reference: PreviewResolutionResult.ShapeZapHairParts itself, which every
+    ''' box rewrites (NpcRenderHost.DecidirLaCabeza).</summary>
     Private ReadOnly _zapShapes As Dictionary(Of IRenderableShape, HairZapParts)
 
     ''' <summary>Per-shape cache of the emitted zap vertex index list, keyed by (shape, parts). Both the
     ''' shape references (stable for the resolver's lifetime) and the partition vertex sets (a stable
     ''' property of the mesh segmentation — see Get{Top,Long}OnlyVertexIndices docs) are stable, so the
-    ''' built list is cached. Keyed on parts too so a shape whose ZapParts changed across resolver
+    ''' built list is cached. Keyed on parts too so a shape whose cut changed across resolver
     ''' instances never reuses a stale union (each render builds a fresh resolver, but this is cheap
     ''' insurance and keeps the cache correct if a shape ever appears with two different parts).</summary>
     Private ReadOnly _deltaCache As New Dictionary(Of (IRenderableShape, HairZapParts), List(Of MorphData))

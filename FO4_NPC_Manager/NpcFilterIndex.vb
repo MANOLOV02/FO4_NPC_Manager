@@ -66,7 +66,7 @@ Friend NotInheritable Class NpcFilterIndex
                    npcLookup As Func(Of UInteger, NPC_Data),
                    Optional hojaDeListaPara As Func(Of UInteger, Func(Of NPC_TemplateCategory, UInteger, UInteger)) = Nothing)
         If sedeHeadParts Is Nothing Then Throw New ArgumentNullException(NameOf(sedeHeadParts),
-            "El filtro resuelve HDPT para decidir la faceta: sin la sede lo haria sin borradores.")
+            "The filter resolves HDPT to decide the facet: without the resolution it would do it without drafts.")
         _sedeHeadParts = sedeHeadParts
         _pluginManager = pluginManager
         _npcLookup = npcLookup
@@ -136,7 +136,7 @@ Friend NotInheritable Class NpcFilterIndex
             Case NPC_TemplateCategory.Traits : Return ResolveSource(npc, category, _traitsSource)
             Case NPC_TemplateCategory.Inventory : Return ResolveSource(npc, category, _inventorySource)
         End Select
-        Throw New ArgumentOutOfRangeException(NameOf(category), "el filtro solo resuelve Traits e Inventory")
+        Throw New ArgumentOutOfRangeException(NameOf(category), "the filter only resolves Traits and Inventory")
     End Function
 #End If
 

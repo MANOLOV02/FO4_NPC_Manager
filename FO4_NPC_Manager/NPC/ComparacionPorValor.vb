@@ -71,10 +71,10 @@ Friend Module ComparacionPorValor
         If Not a.GetType().IsValueType AndAlso ReferenceEquals(a, b) Then Return True
         If nivel > PROFUNDIDAD_MAXIMA Then
             Throw New InvalidOperationException(
-                "IgualPorValor paso los " & PROFUNDIDAD_MAXIMA & " niveles comparando " & a.GetType().FullName &
-                ". CAMINO: " & ruta &
-                " | o hay un ciclo, o el dato es mas profundo de lo previsto. Se LANZA en vez de truncar, " &
-                "porque truncar daria IGUALES sobre dos grafos que nadie termino de mirar.")
+                "IgualPorValor went past " & PROFUNDIDAD_MAXIMA & " levels comparing " & a.GetType().FullName &
+                ". PATH: " & ruta &
+                " | either there is a cycle, or the data is deeper than expected. It THROWS instead of truncating, " &
+                "because truncating would say EQUAL about two graphs nobody finished looking at.")
         End If
 
         Dim ta = a.GetType(), tb = b.GetType()
@@ -149,8 +149,8 @@ Friend Module ComparacionPorValor
             ' ⛔ Un tipo de referencia sin UN SOLO miembro público legible y sin `Equals` propio no se puede
             ' comparar por valor, y darlo por igual sería la misma ceguera de antes con otro disfraz.
             Throw New InvalidOperationException(
-                "IgualPorValor no puede comparar " & ta.FullName & ": no tiene Equals propio ni un solo " &
-                "miembro publico legible. Darlo por igual seria comparar dos objetos que nadie miro.")
+                "IgualPorValor cannot compare " & ta.FullName & ": it has no Equals of its own nor a single " &
+                "readable public member. Calling it equal would be comparing two objects nobody looked at.")
         End If
         Return True
         Finally
@@ -213,7 +213,7 @@ Friend Module ComparacionPorValor
                                         excepto As IEnumerable(Of String),
                                         Optional entradasPorIdentidad As Boolean = True) As String
         If a Is Nothing OrElse b Is Nothing Then
-            Return If(a Is b, Nothing, "(uno de los dos estados es Nothing)")
+            Return If(a Is b, Nothing, "(one of the two states is Nothing)")
         End If
         Dim saltear As New HashSet(Of String)(If(excepto, Enumerable.Empty(Of String)()), StringComparer.Ordinal)
         ' ⛔⛔ LAS ENTRADAS SE COMPARAN POR IDENTIDAD, NO SE SALTEAN. Saltearlas dejo CIEGO al caso
@@ -235,7 +235,7 @@ Friend Module ComparacionPorValor
                 ' ⛔⛔ EL LIMITE DE PROFUNDIDAD TIENE QUE DECIR EN QUE CAMPO SALTO. Sin el nombre, el
                 ' llamador ve "el comparador reventó" y no puede juzgar si el limite esta corto o si hay un
                 ' ciclo de verdad -- que son cosas opuestas. Se re-lanza con el campo adelante.
-                Throw New InvalidOperationException($"campo `{f.Name}`: {ex.Message}", ex)
+                Throw New InvalidOperationException($"field `{f.Name}`: {ex.Message}", ex)
             End Try
         Next
         Return Nothing

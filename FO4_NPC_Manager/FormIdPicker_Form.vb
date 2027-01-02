@@ -159,7 +159,7 @@ Public Class FormIdPicker_Form
                                           Optional onDeleteEntry As Func(Of FormIdPickerEntry, Boolean) = Nothing) As FormIdPicker_Form
         If mainForm Is Nothing Then Throw New ArgumentNullException(NameOf(mainForm))
         If dueno Is Nothing Then Throw New ArgumentNullException(NameOf(dueno),
-            "Si el selector NO cuelga de un editor con borrador tomado, usá `ParaBorradoresSinDueno` y decilo.")
+            "If the picker does NOT hang from an editor that holds a draft, use `ParaBorradoresSinDueno` and say so.")
         Return New FormIdPicker_Form(mainForm.PluginManagerForEditor, allowedSignatures, title, currentFormID,
                                      allowNull, extraDraftEntries, formIdFilter, onDeleteEntry, mainForm, dueno)
     End Function
@@ -225,8 +225,8 @@ Public Class FormIdPicker_Form
         ' saberlo. La enforcement real es que este ctor es `Private`.
         If hayBorradores AndAlso onDeleteEntry Is Nothing AndAlso mainForm Is Nothing Then
             Throw New ArgumentException(
-                "FormIdPicker_Form: llegaron filas de borrador sin camino de baja. Usá `ParaBorradores` " &
-                "(con dueño) o `ParaBorradoresSinDueno`, o pasá un `onDeleteEntry` propio.")
+                "FormIdPicker_Form: draft rows arrived without a delete path. Use `ParaBorradores` " &
+                "(with an owner) or `ParaBorradoresSinDueno`, or pass your own `onDeleteEntry`.")
         End If
 
         ' ⛔ LA BAJA SE ARMA SOLA CUANDO HAY FILAS. Ésta es la inversión que cierra la clase entera de

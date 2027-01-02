@@ -1,6 +1,16 @@
 ﻿Imports FO4_Base_Library
 Imports FO4_Base_Library.Canon.CanonInterpretacion
 
+''' <summary>One draw of a leveled list an outfit being edited has, kept with what it could not find (OutfitResolver's notices): a garment the list names and the load order does not have is told while the outfit
+''' is being edited, as when it is saved (MainForm.AvisosDelBorrador; user decision of 31-dec-2026). <see cref="OutfitDraft.ClonarPicks"/> carries them with the garments.</summary>
+Friend NotInheritable Class SorteoDePrendas
+    Inherits List(Of OutfitArmorPick)
+    Friend ReadOnly Avisos As IReadOnlyList(Of ResolutionNotice)
+    Friend Sub New(avisos As IReadOnlyList(Of ResolutionNotice))
+        Me.Avisos = If(avisos, Array.Empty(Of ResolutionNotice)())
+    End Sub
+End Class
+
 ''' <summary>Un atuendo que se está armando y todavía no se guardó.
 '''
 ''' <para>El borrador NO copia el record: LO ES. <see cref="Record"/> es el árbol de campos, y
@@ -129,7 +139,7 @@ Public Class OutfitDraft
     ''' <summary>Un atuendo nuevo, vacío.</summary>
     Public Shared Function Nuevo(formID As UInteger, game As Canon.WbGame) As OutfitDraft
         Dim r = Canon.CanonRecords.OtftNuevo(game)
-        Borradores.ExigirRecord(r, "OTFT", $"el formato de {game} no declara ese record")
+        Borradores.ExigirRecord(r, "OTFT", $"the {game} format does not declare that record")
         Return New OutfitDraft With {.Record = r,
                                      .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
@@ -142,7 +152,7 @@ Public Class OutfitDraft
         Dim abierto = Canon.CanonRecords.Otft(rec, plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
-        Borradores.ExigirRecord(copia, "OTFT", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "OTFT", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New OutfitDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                      .IsOverride = True, .IsNew = False}
     End Function
@@ -251,7 +261,7 @@ Public Class OutfitDraft
     ''' copia lleva ahora el CAMINO, que antes no copiaba (un pick clonado quedaba con el contexto nulo).</para></summary>
     Friend Shared Function ClonarPicks(picks As List(Of OutfitArmorPick)) As List(Of OutfitArmorPick)
         If picks Is Nothing Then Return Nothing
-        Dim salida As New List(Of OutfitArmorPick)
+        Dim salida As New SorteoDePrendas(TryCast(picks, SorteoDePrendas)?.Avisos)
         For Each pk In picks
             If pk Is Nothing Then Continue For
             salida.Add(New OutfitArmorPick With {.ArmoFormID = pk.ArmoFormID, .Camino = pk.Camino})
@@ -390,10 +400,10 @@ Public Class OutfitDraft
         If indice >= 0 AndAlso indice < _realizaciones.Count Then Return
         Throw New ArgumentOutOfRangeException(
             NameOf(indice),
-            $"La prenda {indice} no existe: el atuendo tiene {_realizaciones.Count}. " &
-            "El invariante `Realizaciones.Count = Items.Count` lo sostienen el setter de `Record` y las " &
-            "dos puertas de escritura, así que un índice fuera de rango es un error del LLAMADOR, no un " &
-            "dato posible — devolver Nothing lo haría pasar por «todavía no se sorteó».")
+            $"Piece {indice} does not exist: the outfit has {_realizaciones.Count}. " &
+            "The invariant `Realizaciones.Count = Items.Count` is kept by the setter of `Record` and the " &
+            "two write paths, so an index out of range is an error of the CALLER, not a " &
+            "possible value — returning Nothing would pass it off as «not rolled yet».")
     End Sub
 
     '==============================================================================================
@@ -410,7 +420,7 @@ Public Class OutfitDraft
         ' que esta guarda corre en CADA publicación, y por eso el que publica tiene que estar preparado
         ' para que TIRE: ver `FotosDeBorrador.Publicar` y el Try de `RequestPreviewAsync`.
         Dim copiaClone = Record?.Copia()
-        Borradores.ExigirRecord(copiaClone, "OTFT", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copiaClone, "OTFT", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Dim c As New OutfitDraft With {
             .Record = copiaClone,
             .FormID = FormID,
@@ -460,10 +470,10 @@ Public Class OutfitDraft
                 Dim realizada = RealizacionEn(i)
                 If realizada Is Nothing Then
                     Throw New InvalidOperationException(
-                        $"La prenda {i} del atuendo ({itemFid:X8}) es una lista por nivel SIN SELLAR. " &
-                        "El sorteo se sella en el hilo de UI —volcado, registro o re-sorteo— y la lectura " &
-                        "sólo LEE: muestrear acá escribiría en el borrador desde el hilo del render y " &
-                        "dibujaría un sorteo distinto del que muestra la lista.")
+                        $"Piece {i} of the outfit ({itemFid:X8}) is a leveled list that is NOT SEALED. " &
+                        "The roll is sealed on the UI thread —dump, registration or re-roll— and the read " &
+                        "only READS: sampling here would write into the draft from the render's thread and " &
+                        "draw a different roll from the one the list shows.")
                 End If
                 picks.AddRange(realizada)
             Else

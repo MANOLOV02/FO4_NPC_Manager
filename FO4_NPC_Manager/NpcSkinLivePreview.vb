@@ -16,7 +16,7 @@ Imports OpenTK.Mathematics
 ''' re-applies materials in place (no VBO regen) — then rolls back + re-bakes the face tint + skin
 ''' SoftLight. Orchestrates across resolvers: NpcMeshCollector (CollectArmoCandidates),
 ''' NpcMaterialResolver (ApplyShapeMaterialOverrides / ResolveActorSkinTextureSet / ghoul head-rear),
-''' NpcFaceTintResolver (RestoreCapturedDiffusesToPristine / ApplyFaceTintOverlay). The GL submission
+''' NpcFaceTintResolver (RollBackComposedTextures / ApplyFaceTintOverlay). The GL submission
 ''' (PostTextureUploadAction / MarkDirty / InvalidateRender) goes through host.PreviewCtl. DI: ctx +
 ''' the three resolvers + host-provider + shared _appliedPresets + Func delegates for the MainForm-
 ''' resident LM-skin-template resolver and the live _previewRequestVersion token. Was kept in MainForm
@@ -88,7 +88,7 @@ Friend NotInheritable Class NpcSkinLivePreview
                                                    NpcStateFactory.CreateOwnInventoryState(sombra), preset,
                                                    raw, baseArmadaDesde:=Nothing, baseArmadaDesdeTerminal:=Nothing)
         ' La caida a RACE.WNAM es UNA rama de esto, no una ley aparte.
-        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, _ctx.PluginManager)
+        NpcStateResolver.ApplyRaceFallbacks(proy.Estado, proy.Traits, _ctx.PluginManager, esPrenda:=Function(f) _ctx.GetParsedArmoCrudo(f) IsNot Nothing)
         Return proy.Estado.SkinFormID
     End Function
 
@@ -109,7 +109,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         Dim candidates As New List(Of MainForm.MeshCandidate)
         If state Is Nothing OrElse state.SkinFormID = 0UI Then Return candidates
         Dim order As Integer = 0
-        Dim warnings As New List(Of String)
+        Dim warnings As New List(Of ResolutionNotice)
         ' pre-S7 paso 7a, H-MSWP (rv-64, rev7a-04): the actor's instance the full render SEALED (the host's LastRenderData), not built
         ' again: the fast path asks neither the selector nor the session's generator, and it cannot diverge from the full render
         _meshCollector.CollectArmoCandidates(state.SkinFormID, state, MainForm.MeshCandidateKind.Skin, candidates, order, warnings,
@@ -127,6 +127,8 @@ Friend NotInheritable Class NpcSkinLivePreview
             Dim cat As MainForm.ShapeRenderCategory = MainForm.ShapeRenderCategory.Other
             renderData.ShapeCategory.TryGetValue(shape, cat)
             If cat <> MainForm.ShapeRenderCategory.BodySkin AndAlso cat <> MainForm.ShapeRenderCategory.NakedHands Then Continue For
+            Dim suCandidato As MainForm.MeshCandidate = Nothing
+            If renderData.ShapeCandidate.TryGetValue(shape, suCandidato) AndAlso suCandidato.PutOnByPiece Then Continue For      ' over the skin, and not the skin the record names
             Dim key As String = ""
             renderData.MeshDictKeys.TryGetValue(shape, key)
             If String.IsNullOrEmpty(key) Then Continue For
@@ -214,6 +216,10 @@ Friend NotInheritable Class NpcSkinLivePreview
             End If
         Next
 
+        ' The art objects of the skin (ArtObjectLaw) are models too: another ARTO is another geometry.
+        Dim artes = Function(cs As IEnumerable(Of MainForm.MeshCandidate)) cs.Select(Function(c) c.ArtObjectFormID).Where(Function(x) x <> 0UI).Distinct().OrderBy(Function(x) x).ToList()
+        If Not artes(newCandidates).SequenceEqual(artes(host.LastRenderData.AttachedCandidates.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.Skin))) Then Return False
+
         ' Path sets match. Apply each new candidate's TXST/MSWP to its corresponding shape group.
         '
         ' RESTAURAR ANTES DE RE-APLICAR. `EnsureShapeMaterialResolved` MEMOIZA (MaterialResolver:117:
@@ -233,6 +239,9 @@ Friend NotInheritable Class NpcSkinLivePreview
                 ' y nadie lo reescribía. Con este fix ese mapa pasa a ser la fuente de la ley única del fast
                 ' path (ver los dos bloques de abajo), y además lo lee después NpcFaceTintResolver
                 ' (ApplyMaterialPaletteHairColor). Stale ahí = candidate viejo alimentando reglas nuevas.
+                Dim viejo As MainForm.MeshCandidate = Nothing
+                host.LastRenderData.ShapeCandidate.TryGetValue(sh, viejo)
+                NpcMeshCollector.CambiarAdjunto(host.LastRenderData, viejo, cand)
                 host.LastRenderData.ShapeCandidate(sh) = cand
                 ' Y lo que la tabla de dueños lee de la piel (ARMA, ARMO, máscaras, prioridad, NAM2): la piel
                 ' nueva puede traer otro BOD2 con las MISMAS rutas de malla.
@@ -266,8 +275,8 @@ Friend NotInheritable Class NpcSkinLivePreview
         ' [TEST: fastpath-skin-softlight] Re-bake softlight + face tints after the skin swap.
         ' Original fastpath called RefreshRender (paint-only) and skipped TryApplyBodySkinSoftLight,
         ' so the new body diffuse rendered without the QNAM softlight that the full render bakes.
-        ' Replicates the RefreshFaceTintLivePreview pattern: rollback every captured diffuse to
-        ' pristine, then route through MarkDirty(Textures) + InvalidateRender so Process_Textures_GL
+        ' Replicates the RefreshFaceTintLivePreview pattern: rollback every composed channel to what
+        ' the loader uploaded, then route through MarkDirty(Textures) + InvalidateRender so Process_Textures_GL
         ' picks up any new diffuse paths (Texture-only branch, async upload + PostTextureUploadAction
         ' hook fires when ready). Caso (1) mismo path → hook sync inmediato; caso (2) path nuevo →
         ' espera al upload y rebakea sobre la textura nueva.
@@ -275,7 +284,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         If model Is Nothing Then
             Return False
         End If
-        If Not _faceTintResolver.RestoreCapturedDiffusesToPristine(model, host) Then
+        If Not _faceTintResolver.RollBackComposedTextures(model, host) Then
             Return False
         End If
 
@@ -413,7 +422,7 @@ Friend NotInheritable Class NpcSkinLivePreview
         ' se lee como un invariante que no existe.
         ' Tampoco pisa FaceGen: la textura compuesta no vive en el material (SSE va por `SseFoldedDiffuseKey`
         ' en MaterialData, FO4 compone en la textura GL keyed por path), y el caller vuelve a correr
-        ' RestoreCapturedDiffusesToPristine + ApplyFaceTintOverlay después de esto.
+        ' RollBackComposedTextures + ApplyFaceTintOverlay después de esto.
         Dim byCandidate As New Dictionary(Of MainForm.MeshCandidate, List(Of IRenderableShape))()
         Dim needsRefresh As New HashSet(Of MainForm.MeshCandidate)()
         For Each shape In renderData.Shapes

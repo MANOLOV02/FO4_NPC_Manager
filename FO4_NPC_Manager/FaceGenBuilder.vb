@@ -392,14 +392,14 @@ Public Module FaceGenBuilder
         Next
         ' Lo que queda DESPUES de abrir records/clone/morph-skin: parseo de materiales, oclusion de slots,
         ' contadores y el armado del shell. Si este renglon vuelve a ser grande, hay otra fase que nombrar.
-        sb.AppendLine($"   {"other",-16} {tot - medido,10:F1} s  ({100.0 * (tot - medido) / tot,5:F1} % of total)  (materiales/oclusion/shell)")
+        sb.AppendLine($"   {"other",-16} {tot - medido,10:F1} s  ({100.0 * (tot - medido) / tot,5:F1} % of total)  (materials/occlusion/shell)")
         sb.AppendLine($"   {"TOTAL",-16} {tot,10:F1} s  n={_phaseHits(CInt(BakePhase.Total))}")
         ' Ancho SIMD efectivo + paridad del espejo vectorial. Va en el reporte porque el tiempo de arriba no
         ' se puede leer sin saber por que camino corrio: 4,05x con AVX2, 2,30x con SSE2, y los tres anchos dan
         ' los MISMOS bytes. Un MISMATCH aca invalida la corrida entera — se marca, no se degrada en silencio.
         ' El ancho REAL lo decide Vector(Of T), no la presencia de AVX2: con DOTNET_MaxVectorTBitWidth=128
         ' sobre una CPU con AVX2, decir "Vector256 (8 lanes)" contradecia al `lanes=` de la misma linea.
-        Dim simd = If(FastPow.AcceleratedV, $"Vector(Of T) de {FastPow.LaneCount * 32} bits", "scalar (sin SIMD)")
+        Dim simd = If(FastPow.AcceleratedV, $"Vector(Of T) of {FastPow.LaneCount * 32} bits", "scalar (no SIMD)")
         ' Los DIEZ self-tests de paridad, no sólo el del compose: cada módulo vectorizado tiene el suyo y
         ' un MISMATCH en cualquiera invalida la corrida. El de overlays importa especialmente porque el
         ' corpus VANILLA no tiene overlays de RaceMenu ⇒ un barrido A/B no los ejercita nunca; y el del pack
@@ -934,7 +934,7 @@ Public Module FaceGenBuilder
         ' NPC y dejaría correr un barrido entero escribiendo NIF sin texturas. Son dos cosas distintas.
         Dim fallaWrapper = DirectXTexWrapperGate.Verificar()
         If fallaWrapper <> "" Then
-            RecordTextureFailure(result, "componente nativo de texturas incompatible: " &
+            RecordTextureFailure(result, "incompatible native texture component: " &
                                          fallaWrapper.Replace(vbCrLf, " ").Trim())
         End If
 
@@ -2237,7 +2237,8 @@ Public Module FaceGenBuilder
     Private Const BakeSlotBitBeard As UInteger = BipedSlots.SlotBitBeard
     Private Const BakeSlotBitMouth As UInteger = BipedSlots.SlotBitMouth
 
-    ''' <summary>Slots de headwear que cubre la DEFAULT OUTFIT del NPC, de forma DETERMINISTA.
+    ''' <summary>Slots de headwear que cubre la DEFAULT OUTFIT del NPC, de forma DETERMINISTA: los de las prendas que QUEDAN PUESTAS, con la
+    ''' función de la vista (<c>EquipResolver.Resolve</c>, la ley de vestir del motor); una prenda que otra saca no tapa nada (usuario, 31-dic-2026).
     ''' <para>SYNC: RENDER == BAKE — la unión usa el MISMO filtro por raza que el render
     ''' (<c>EquipResolver.BuildFootprint</c>). Unir todas las ARMA sin filtrar hacía que una de otra
     ''' raza —o una pieza de power armor, que lista la raza humana para su modelo de inventario— aportara
@@ -2253,19 +2254,24 @@ Public Module FaceGenBuilder
     Friend Function SlotsDeCabezaDelAtuendoParaArnes(npcData As NPC_Data, pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
         Return ResolveOutfitHeadwearSlots(npcData, pluginManager)
     End Function
+
+    ''' <summary>Costura de arnes (EstadoAbGate --head-cover, [hc-bake]): los mismos slots para un atuendo armado por la prueba.</summary>
+    Friend Function SlotsDeCabezaDePrendasParaArnes(prendas As IEnumerable(Of UInteger), raza As UInteger, mujer As Boolean, pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
+        Return HeadwearSlotsOf(prendas, raza, mujer, pluginManager)
+    End Function
 #End If
 
     Private Function ResolveOutfitHeadwearSlots(npcData As NPC_Data,
                                                 pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
-        Dim slots As UInteger = 0UI
-        Dim hasLVLI As Boolean = False
-        If npcData Is Nothing OrElse npcData.Record.DefaultOutfit = 0UI OrElse pluginManager Is Nothing Then
-            Return (slots, hasLVLI)
-        End If
-
+        If npcData Is Nothing OrElse npcData.Record.DefaultOutfit = 0UI OrElse pluginManager Is Nothing Then Return (0UI, False)
         Dim otftRec = pluginManager.GetRecord(npcData.Record.DefaultOutfit)
-        If otftRec Is Nothing OrElse otftRec.Header.Signature <> "OTFT" Then Return (slots, hasLVLI)
-        Dim otft = Canon.CanonRecords.Otft(otftRec, pluginManager)
+        If otftRec Is Nothing OrElse otftRec.Header.Signature <> "OTFT" Then Return (0UI, False)
+        Return HeadwearSlotsOf(Canon.CanonRecords.Otft(otftRec, pluginManager).Prendas(), npcData.Record.Race, npcData.Record.ConfigurationFlagsFemale, pluginManager)
+    End Function
+
+    ''' <summary><see cref="ResolveOutfitHeadwearSlots"/> de la lista <paramref name="prendas"/> de un atuendo, en su orden, sobre un actor de esa raza y sexo.</summary>
+    Private Function HeadwearSlotsOf(prendas As IEnumerable(Of UInteger), raza As UInteger, mujer As Boolean, pluginManager As PluginManager) As (Slots As UInteger, HasLVLI As Boolean)
+        Dim hasLVLI As Boolean = False, items As New List(Of EquipResolver.EquipItem)
 
         ' Resolvers RecordParsers-direct (el bake no tiene NpcRenderContext; el OTFT es chico, sin cache).
         ' La LÓGICA vive en los cores compartidos con el render — acá sólo se cablean los parsers.
@@ -2293,7 +2299,7 @@ Public Module FaceGenBuilder
                             Return Canon.CanonHerencia.ArmoEfectivo(fid, parseArmoCrudo)
                         End Function
         Dim effectiveArmorRaces = NpcRenderContext.WalkArmorRaceChain(
-            npcData.Record.Race, Function(fid As UInteger) pluginManager.GetRecord(fid), parseRace)
+            raza, Function(fid As UInteger) pluginManager.GetRecord(fid), parseRace)
         ' Contexto de la ley única para el bake: los mismos resolvers de arriba (sin NpcRenderContext). RENDER == BAKE: de acá sale
         ' EXACTAMENTE el mismo footprint que en el render (servoarmadura §11.4: la ley ya no descarta piezas de servoarmadura; el horneado
         ' sigue la regla del CK para qué tapa el pelo, no la del juego en marcha).
@@ -2303,13 +2309,13 @@ Public Module FaceGenBuilder
         ' los desarma en cuanto uno de los miembros es un lambda multilínea.
         Dim eqCtx As New EquipResolver.EquipContext With {
             .PluginManager = pluginManager,
-            .RaceFormID = npcData.Record.Race,
-            .IsFemale = npcData.Record.ConfigurationFlagsFemale,
+            .RaceFormID = raza,
+            .IsFemale = mujer,
             .EffectiveArmorRaces = effectiveArmorRaces,
             .ArmoResolver = parseArmo,
             .ArmaResolver = parseArma}
 
-        For Each itemFID In otft.Prendas()
+        For Each itemFID In prendas
             If itemFID = 0UI Then Continue For
             Dim itemRec = pluginManager.GetRecord(itemFID)
             If itemRec Is Nothing Then Continue For
@@ -2318,36 +2324,24 @@ Public Module FaceGenBuilder
                     ' Randomized head piece → non-deterministic. El caller saltea la oclusión.
                     hasLVLI = True
                 Case "ARMO"
-                    ' ARMO determinista: aporta sus slots race-valid (resolviendo template CNAM → terminal).
+                    ' ARMO determinista: se pone, y si queda aporta sus slots race-valid (resolviendo template CNAM → terminal).
                     Dim terminalFID = OutfitResolver.ResolveTerminalArmorFormID(itemFID, pluginManager)
-                    If terminalFID = 0UI Then Continue For
-                    Dim armo = parseArmo(terminalFID)
-                    If armo Is Nothing Then Continue For
-                    If Canon.CanonInterpretacion.LeerComplementos(armo).Count = 0 Then
-                        ' ⛔ Un ARMO SIN ARMATURES no ocluye NADA, y esto es lo que decía el render, no una
-                        ' decisión de acá. Acá antes se ocluia con su BOD2 afirmando «el render cae al mesh
-                        ' fallback ARMO.MOD2, p.ej. robots»: FALSO, esa caída vive DENTRO del bucle de armatures
-                        ' del colector, que con cero armatures no se ejecuta.
-                        ' La otra vía por la que el colector SÍ emite geometría sin armatures —el chunk-mount de
-                        ' OMOD— tampoco ocluye: ese candidato nace con `SlotMask = 0` y `slottedCandidates`
-                        ' filtra `SlotMask <> 0`, así que no entra al torneo ni a `headChannelMask`. Dibuja, pero
-                        ' no tapa. Por eso la respuesta es NO OCLUIR, sin excepciones — hubo una versión que
-                        ' preguntaba por chunk-mount y ocluia con el BOD2 crudo: en el único caso donde disparaba,
-                        ' hacía lo contrario del render.
-                        Continue For
-                    End If
-
-                    ' LEY ÚNICA (EquipResolver, FO4_Base_Library) — el mismo footprint que el render y los
-                    ' editores. El gate de power-armor entra por el contexto, no como un if repetido acá.
+                    If terminalFID = 0UI OrElse parseArmo(terminalFID) Is Nothing OrElse items.Any(Function(x) x.ArmoFormID = terminalFID) Then Continue For
+                    ' LEY ÚNICA (EquipResolver, FO4_Base_Library) — el mismo footprint que el render y los editores.
+                    ' Valid=False (ningún armature de la raza con malla, o ningún armature) ⇒ no cuelga nada en este actor: se pone y saca a
+                    ' las que pisa, como en la vista, y no aporta slots (el fallback del footprint es para display, no para oclusión).
                     Dim fp = EquipResolver.BuildFootprint(terminalFID, eqCtx)
-                    ' Valid=False ⇒ ningún addon race-valid con mesh ⇒ el engine no viste nada de este
-                    ' ARMO en este actor ⇒ 0 slots (el fallback del footprint es para display, no para
-                    ' oclusión).
-                    If fp.Valid Then slots = slots Or fp.OcclusionMask
+                    items.Add(New EquipResolver.EquipItem With {.ArmoFormID = terminalFID, .Order = items.Count, .EquipMask = fp.EquipMask,
+                                                                .OcclusionMask = If(fp.Valid, fp.OcclusionMask, 0UI), .DrawsNothing = Not fp.Valid})
             End Select
         Next
 
-        Return (slots, hasLVLI)
+        Dim puestas = EquipResolver.Resolve(items).Winners
+#If DEBUG Then
+        ' EstadoAbGate --head-cover [hc-bake]'s directed mutant: the whole outfit covers, also what another garment took off
+        If NpcGateMutant.Activo("bake-covers-with-the-whole-outfit") Then puestas = items
+#End If
+        Return (puestas.Aggregate(0UI, Function(acc, x) acc Or x.OcclusionMask), hasLVLI)
     End Function
 
     ''' <summary>Lee si un shape clonado (BSSubIndexTriShape) es "biped30only": ocupa el biped

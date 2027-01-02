@@ -682,40 +682,16 @@ Friend NotInheritable Class NpcMorphPoseResolver
         End Try
     End Function
 
-    ''' <summary>Build the hair zap resolver from the per-shape ShapeZapHairParts map, gated on the
-    ''' "Render headwear" toggle. Returns Nothing when headwear rendering is OFF (the zap must lift so the
-    ''' mesh shows whole) or when no shape carries a non-None ZapParts. Also flips shape.ApplyZaps for the
-    ''' flagged shapes so the renderer honours the VertexMask=-1 the resolver's zap channel sets.</summary>
+    ''' <summary>The resolver of the hair's cut, over the live map of <paramref name="renderData"/> (ShapeZapHairParts): <paramref name="host"/> decides it here for the first draw and again with each box
+    ''' (NpcRenderHost.DecidirLaCabeza). Nothing when no hair of the head has the two parts a garment can cut.</summary>
     Friend Function BuildHairTopZapResolver(renderData As MainForm.PreviewResolutionResult, host As NpcRenderHost) As HairTopZapResolver
         If renderData Is Nothing Then Return Nothing
-        Dim zapParts As New Dictionary(Of IRenderableShape, HairZapParts)()
-        ' Render headwear OFF → no zap (la mesh se ve entera, igual que destapar el head part ocluido).
-        If host IsNot Nothing AndAlso host.Toggles.RenderHeadwear Then
-            For Each kv In renderData.ShapeZapHairParts
-                If kv.Key IsNot Nothing AndAlso kv.Value <> HairZapParts.None Then zapParts(kv.Key) = kv.Value
-            Next
-        End If
-        ' ApplyZaps por shape: ON sólo para las shapes que zapeamos ahora. Las demás OFF para que un
-        ' toggle previo no deje el flag pegado (la mask se limpia sola en ApplyMorphPlan, pero el flag
-        ' de la shape es persistente). Aplica a TODAS las shapes flageables, no sólo las activas.
-        For Each kv In renderData.ShapeZapHairParts
-            If kv.Key IsNot Nothing Then kv.Key.ApplyZaps = zapParts.ContainsKey(kv.Key)
-        Next
-        ' [HAIRZAP-DIAG] which shapes carry a non-None ZapParts in the render data, and which made it into
-        ' the resolver's zap set (ApplyZaps). A hairline flagged at SelectWinningCandidates but missing
-        ' here would mean its shape object diverged between LoadNifShapes and the resolver.
-        If Logger.Enabled Then
-            For Each kv In renderData.ShapeZapHairParts
-                Dim shName = If(kv.Key Is Nothing, "<null>", If(kv.Key.ShapeName, "?"))
-                Dim partsVal = kv.Value
-                Dim inSet = kv.Key IsNot Nothing AndAlso zapParts.ContainsKey(kv.Key)
-                Dim applyZapsVal = kv.Key IsNot Nothing AndAlso kv.Key.ApplyZaps
-                Logger.LogLazy(Function() $"[HAIRZAP-DIAG] resolver shape='{shName}' ShapeZapParts={partsVal} inZapSet={inSet} ApplyZaps={applyZapsVal} renderHeadwear={If(host IsNot Nothing, host.Toggles.RenderHeadwear, False)}")
-            Next
-        End If
-        If zapParts.Count = 0 Then Return Nothing
+        If host IsNot Nothing Then host.DecidirLaCabeza(renderData)
+        Dim lasDos = renderData.HeadHairFirstBit Or renderData.HeadHairSecondBit
+        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim OrElse renderData.HeadHairFirstBit = 0UI OrElse
+           Not renderData.ShapeCandidate.Values.Any(Function(c) c.HeadPartType = MainForm.HeadPartTypeHair AndAlso (c.TagsDeCabeza And lasDos) = lasDos) Then Return Nothing
         ' El canal de la raza viaja hasta el recorte por slot: ver HairTopZapResolver._bitTop/_bitLong.
-        Return New HairTopZapResolver(zapParts, renderData.HeadHairFirstBit, renderData.HeadHairSecondBit)
+        Return New HairTopZapResolver(renderData.ShapeZapHairParts, renderData.HeadHairFirstBit, renderData.HeadHairSecondBit)
     End Function
 
     ''' <summary>Cache of parsed FacialBoneRegions files per race/gender key (e.g. "HumanRace:female").

@@ -75,8 +75,8 @@ Public NotInheritable Class ResolucionDeHeadParts
                     borradorFlst As Func(Of UInteger, Canon.IFlst))
         If plugins Is Nothing Then
             Throw New ArgumentNullException(NameOf(plugins),
-                "Sin PluginManager no hay contra qué resolver: un contexto así devolvería Nothing para " &
-                "todo y el head part desaparecería sin un error.")
+                "Without a PluginManager there is nothing to resolve against: such a context would return Nothing for " &
+                "everything and the head part would vanish without an error.")
         End If
         Me.Plugins = plugins
         _borradorHdpt = borradorHdpt
@@ -101,10 +101,10 @@ Public NotInheritable Class ResolucionDeHeadParts
                                          borradorFlst As Func(Of UInteger, Canon.IFlst)) As ResolucionDeHeadParts
         If borradorHdpt Is Nothing OrElse borradorTxst Is Nothing OrElse borradorFlst Is Nothing Then
             Throw New ArgumentException(
-                "ConBorradores necesita los TRES resolvedores. Uno nulo apaga una clase de borrador " &
-                "entera sin un aviso: el head part (o su textura, o su lista de razas) se ve en el " &
-                "editor y desaparece del render, del horneado o del guardado. Para un camino sin " &
-                "borradores existe SinBorradores, que lo dice.")
+                "ConBorradores needs all THREE resolvers. A null one turns off a whole class of draft " &
+                "without a warning: the head part (or its texture, or its race list) is seen in the " &
+                "editor and vanishes from the render, the bake or the save. For a path without " &
+                "drafts there is SinBorradores, which says so.")
         End If
         Return New ResolucionDeHeadParts(plugins, borradorHdpt, borradorTxst, borradorFlst)
     End Function

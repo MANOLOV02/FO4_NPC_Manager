@@ -45,15 +45,15 @@ Friend NotInheritable Class TomaDeBorrador(Of TD As Class)
                    bajar As Action(Of UInteger), idDe As Func(Of TD, UInteger),
                    construirBase As Func(Of UInteger, TD))
         If buscar Is Nothing Then Throw New ArgumentNullException(NameOf(buscar),
-            "Sin buscador no hay reversión: no se puede saber si el registro que hay bajo el FormID es propio o ajeno.")
+            "Without a finder there is no reversal: whether the record under the FormID is your own or someone else's cannot be known.")
         If registrar Is Nothing Then Throw New ArgumentNullException(NameOf(registrar),
-            "Sin registrador no hay reversión: lo que había registrado no se puede reponer.")
+            "Without a registrar there is no reversal: what was registered cannot be put back.")
         If bajar Is Nothing Then Throw New ArgumentNullException(NameOf(bajar),
-            "Sin baja, un borrador abandonado queda registrado para siempre y el guardado lo emite.")
+            "Without a removal, an abandoned draft stays registered forever and the save emits it.")
         If idDe Is Nothing Then Throw New ArgumentNullException(NameOf(idDe),
-            "Sin el FormID del borrador no hay nada que buscar ni que dar de baja.")
+            "Without the draft's FormID there is nothing to look for or to remove.")
         If construirBase Is Nothing Then Throw New ArgumentNullException(NameOf(construirBase),
-            "Sin línea de base, la suciedad se decidiría contra el estado de apertura — que es el defecto que esto cierra.")
+            "Without a baseline, dirtiness would be decided against the opening state — which is the defect this closes.")
         _buscar = buscar
         _registrar = registrar
         _bajar = bajar

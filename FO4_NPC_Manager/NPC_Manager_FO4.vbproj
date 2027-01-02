@@ -11,6 +11,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <MyType>WindowsFormsWithCustomSubMain</MyType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>NpcManager.ico</ApplicationIcon>
   </PropertyGroup>
 
   <!-- Identidad que ve el usuario: Propiedades del archivo en Windows y el volcado de ensamblados

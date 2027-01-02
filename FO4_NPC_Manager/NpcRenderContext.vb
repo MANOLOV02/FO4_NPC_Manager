@@ -106,10 +106,10 @@ Friend NotInheritable Class NpcRenderContext
                    Optional dataPath As String = Nothing)
         If headParts Is Nothing Then
             Throw New ArgumentNullException(NameOf(headParts),
-                "La resolución de head parts (HDPT/TXST/FLST) vive en ResolucionDeHeadParts para que el " &
-                "render, el bake, el guardado y los pickers vean LOS MISMOS borradores. Un contexto sin " &
-                "ella no puede resolver head parts. Si este camino no tiene editores abiertos, la puerta " &
-                "es ResolucionDeHeadParts.SinBorradores(pluginManager) — que lo DICE.")
+                "The resolution of head parts (HDPT/TXST/FLST) lives in ResolucionDeHeadParts so that the " &
+                "render, the bake, the save and the pickers see THE SAME drafts. A context without " &
+                "it cannot resolve head parts. If this path has no open editors, the way in " &
+                "is ResolucionDeHeadParts.SinBorradores(pluginManager) — which SAYS so.")
         End If
         Me.PluginManager = pluginManager
         Me.HeadParts = headParts

@@ -89,7 +89,7 @@ Public Module FaceBonePoseBuilder
             For k = 1 To veces
                 Threading.Interlocked.Increment(ClampHits)
                 SyncLock ClampSamples
-                    If ClampSamples.Count < 40 Then ClampSamples.Add($"{x:R} (fuera de rango, SIN clampear)")
+                    If ClampSamples.Count < 40 Then ClampSamples.Add($"{x:R} (out of range, NOT clamped)")
                 End SyncLock
             Next
         Next

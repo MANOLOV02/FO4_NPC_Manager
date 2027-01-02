@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="NPC Manager icon">
+<defs>
+<linearGradient id="npc-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1A8C8F"></stop><stop offset="1" stop-color="#0A4448"></stop></linearGradient>
+<radialGradient id="npc-glow" cx="0.28" cy="0.1" r="0.9"><stop offset="0" stop-color="#FFFFFF" stop-opacity="0.24"></stop><stop offset="0.6" stop-color="#FFFFFF" stop-opacity="0"></stop></radialGradient>
+<linearGradient id="npc-cream" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFF9EC"></stop><stop offset="1" stop-color="#E4D5B7"></stop></linearGradient>
+<filter id="npc-tile" x="-10%" y="-10%" width="120%" height="125%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#000000" flood-opacity="0.3"></feDropShadow></filter>
+<filter id="npc-sh" x="-20%" y="-20%" width="140%" height="150%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#021E20" flood-opacity="0.45"></feDropShadow></filter>
+<clipPath id="npc-body"><path d="M144 144 A40 48 0 1 0 112 144 L112 166 L110 166 C80 170 56 188 56 214 Q56 218 60 218 L196 218 Q200 218 200 214 C200 188 176 170 146 166 L144 166 Z"></path></clipPath>
+<clipPath id="npc-left"><rect x="0" y="0" width="128" height="256"></rect></clipPath>
+<clipPath id="npc-right"><rect x="128" y="0" width="128" height="256"></rect></clipPath>
+</defs>
+<rect x="8" y="8" width="240" height="240" rx="54" fill="url(#npc-bg)" filter="url(#npc-tile)"></rect>
+<rect x="8" y="8" width="240" height="240" rx="54" fill="url(#npc-glow)"></rect>
+<rect x="8.75" y="8.75" width="238.5" height="238.5" rx="53.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"></rect>
+<g transform="translate(0 -7)">
+<g filter="url(#npc-sh)">
+<g clip-path="url(#npc-left)">
+<path d="M144 144 A40 48 0 1 0 112 144 L112 166 L110 166 C80 170 56 188 56 214 Q56 218 60 218 L196 218 Q200 218 200 214 C200 188 176 170 146 166 L144 166 Z" fill="url(#npc-cream)"></path>
+</g>
+<g clip-path="url(#npc-right)">
+<path d="M144 144 A40 48 0 1 0 112 144 L112 166 L110 166 C80 170 56 188 56 214 Q56 218 60 218 L196 218 Q200 218 200 214 C200 188 176 170 146 166 L144 166 Z" fill="#CFFAF5" fill-opacity="0.14"></path>
+</g>
+</g>
+<g clip-path="url(#npc-right)">
+<g clip-path="url(#npc-body)" fill="none" stroke="#9AF7EE" stroke-width="2" stroke-opacity="0.85" stroke-linecap="round">
+<path d="M128 52 A14 48 0 0 1 128 148"></path>
+<path d="M128 52 A28 48 0 0 1 128 148"></path>
+<path d="M128 64 L172 64 M128 82 L172 82 M128 100 L172 100 M128 118 L172 118 M128 136 L172 136"></path>
+<path d="M128 64 L141 82 M137.3 64 L154 82 M146.5 64 L165.1 82"></path>
+<path d="M128 82 L142 100 M141 82 L156 100 M154 82 L168 100"></path>
+<path d="M128 100 L141 118 M142 100 L154 118 M156 100 L165.1 118"></path>
+<path d="M128 118 L137.3 136 M141 118 L146.5 136 M154 118 L154.4 136"></path>
+<path d="M128 156 L146 156 M128 144 L144 156"></path>
+<path d="M128 184 L206 184 M128 200 L206 200"></path>
+<path d="M146 166 L154 218 M168 170 L180 218"></path>
+<path d="M128 166 L148.8 184 M146 166 L171.5 184 M128 184 L151.2 200 M148.8 184 L175.5 200 M128 200 L154 218 M151.2 200 L180 218"></path>
+</g>
+<path d="M144 144 A40 48 0 1 0 112 144 L112 166 L110 166 C80 170 56 188 56 214 Q56 218 60 218 L196 218 Q200 218 200 214 C200 188 176 170 146 166 L144 166 Z" fill="none" stroke="#9AF7EE" stroke-width="3.5" stroke-linejoin="round"></path>
+</g>
+<g fill="#E6FFFC">
+<circle cx="128" cy="52" r="3"></circle>
+<circle cx="128" cy="64" r="2.8"></circle><circle cx="137.3" cy="64" r="2.8"></circle><circle cx="146.5" cy="64" r="2.8"></circle><circle cx="154.4" cy="64" r="2.8"></circle>
+<circle cx="128" cy="82" r="2.8"></circle><circle cx="141" cy="82" r="2.8"></circle><circle cx="154" cy="82" r="2.8"></circle><circle cx="165.1" cy="82" r="2.8"></circle>
+<circle cx="128" cy="100" r="2.8"></circle><circle cx="142" cy="100" r="2.8"></circle><circle cx="156" cy="100" r="2.8"></circle><circle cx="168" cy="100" r="2.8"></circle>
+<circle cx="128" cy="118" r="2.8"></circle><circle cx="141" cy="118" r="2.8"></circle><circle cx="154" cy="118" r="2.8"></circle><circle cx="165.1" cy="118" r="2.8"></circle>
+<circle cx="128" cy="136" r="2.8"></circle><circle cx="137.3" cy="136" r="2.8"></circle><circle cx="146.5" cy="136" r="2.8"></circle><circle cx="154.4" cy="136" r="2.8"></circle>
+<circle cx="128" cy="184" r="2.8"></circle><circle cx="148.8" cy="184" r="2.8"></circle><circle cx="171.5" cy="184" r="2.8"></circle>
+<circle cx="128" cy="200" r="2.8"></circle><circle cx="151.2" cy="200" r="2.8"></circle><circle cx="175.5" cy="200" r="2.8"></circle>
+</g>
+</g>
+</svg>

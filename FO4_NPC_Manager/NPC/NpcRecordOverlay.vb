@@ -494,12 +494,12 @@ Public Module NpcRecordOverlay
         ' que resolver las que el NPC ya tiene — que pueden ser BORRADORES.
         If lmSkinTemplateResolver IsNot Nothing AndAlso resHeadParts Is Nothing Then
             Throw New InvalidOperationException(
-                "AplicarOverlay recibio `lmSkinTemplateResolver` sin `resHeadParts`. Los dos sirven a la " &
-                "misma rama -la plantilla de piel de LooksMenu, que reemplaza head parts por PartType- y " &
-                "no sirven por separado: sin la sede, el reemplazo se vuelve un agregado silencioso (dos " &
-                "partes del mismo tipo, y gana la primera) para cualquier NPC con plantilla de piel " &
-                "aplicada. Todos los llamadores que pasan el resolvedor tienen la sede a mano: " &
-                "`_resHeadParts` en MainForm, `ctx.HeadParts` en el render y en el horneado.")
+                "AplicarOverlay received `lmSkinTemplateResolver` without `resHeadParts`. Both serve the " &
+                "same branch -LooksMenu's skin template, which replaces head parts by PartType- and " &
+                "are no use apart: without the resolution, the replacement becomes a silent addition (two " &
+                "parts of the same type, and the first one wins) for any NPC with a skin template " &
+                "applied. Every caller that passes the resolver has the resolution at hand: " &
+                "`_resHeadParts` in MainForm, `ctx.HeadParts` in the render and in the bake.")
         End If
         ' ⛔⛔ COPIA AUNQUE NO HAYA PRESET. Antes devolvia `raw` tal cual, y hay dos llamadores que le
         ' escriben la raza encima ("mutar es seguro porque `raw` es un parse FRESCO"). Con la base del estado
@@ -1213,9 +1213,9 @@ finDelSkin:
         If newHdptFormID = 0UI Then Return
         If res Is Nothing Then
             Throw New ArgumentNullException(NameOf(res),
-                "La plantilla de piel de LooksMenu reemplaza head parts POR PartType, y para eso hay que " &
-                "resolver las que el NPC ya tiene — que pueden ser borradores. Sin la sede, el reemplazo " &
-                "se convierte en un agregado silencioso.")
+                "LooksMenu's skin template replaces head parts BY PartType, and that requires " &
+                "resolving the ones the NPC already has — which can be drafts. Without the resolution, the replacement " &
+                "becomes a silent addition.")
         End If
         ' ⛔ UNA SOLA PREGUNTA, A LA SEDE. Acá había tres líneas: `GetRecord`, «no resuelve por
         ' ninguna de las dos vías» y «existe pero no es HDPT». La sede ya contesta las dos cosas

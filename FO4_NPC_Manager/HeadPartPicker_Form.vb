@@ -91,9 +91,9 @@ Public Class HeadPartPicker_Form
                    Optional raceDefaultHeadPartFormIDs As IEnumerable(Of UInteger) = Nothing)
         InitializeComponent()
         If mainForm Is Nothing Then Throw New ArgumentNullException(NameOf(mainForm),
-                "Sin el formulario principal este selector no puede ENUMERAR los borradores (no tienen " &
-                "record en ningún plugin) ni crear uno: el head part propio del usuario no aparecería " &
-                "en la lista de la que salió.")
+                "Without the main form this picker cannot LIST the drafts (they have no " &
+                "record in any plugin) nor create one: the user's own head part would not appear " &
+                "in the list it came from.")
         _mainForm = mainForm
         _pluginManager = pluginManager
         ' ⛔ TIRA, no sustituye. Acá había `If(res, SinBorradores(pluginManager))`, o sea
@@ -102,10 +102,10 @@ Public Class HeadPartPicker_Form
         ' usuario acaba de crear no aparecería en la lista de la que salió. El parámetro NO es Optional,
         ' así que sólo se llega pasando Nothing a propósito.
         If res Is Nothing Then Throw New ArgumentNullException(NameOf(res),
-                "La sede de resolución de head parts es OBLIGATORIA: sin ella este formulario enumeraría " &
-                "sólo los records del ORDEN DE CARGA y un head part propio no aparecería en la lista " &
-                "de la que salió. En la app es MainForm.HeadPartsResolution; en un camino sin " &
-                "editores, ResolucionDeHeadParts.SinBorradores(plugins) — que lo DECLARA.")
+                "The head part resolution is REQUIRED: without it this form would list " &
+                "only the records of the LOAD ORDER and a head part of your own would not appear in the list " &
+                "it came from. In the app it is MainForm.HeadPartsResolution; on a path without " &
+                "editors, ResolucionDeHeadParts.SinBorradores(plugins) — which SAYS so.")
         _res = res
         Text = $"Add {partTypeLabel}"
         LabelHeader.Text = $"{partTypeLabel} for race '{raceEditorID}' ({If(isFemale, "Female", "Male")}). Choose one:"

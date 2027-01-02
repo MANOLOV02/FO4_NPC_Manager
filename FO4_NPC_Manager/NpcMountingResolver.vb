@@ -156,7 +156,13 @@ Friend NotInheritable Class NpcMountingResolver
     Friend Sub ColgarPorElArbolDelActor(inst As SkeletonInstance, renderData As MainForm.PreviewResolutionResult, state As MainForm.NPCVisualState)
         If inst Is Nothing OrElse inst.Skeleton Is Nothing OrElse renderData Is Nothing Then Return
         Dim todas = renderData.CandidateNif.Keys.Where(Function(c) EsPiezaDelObjectTemplate(c)).OrderBy(Function(c) c.Order).ToList()
-        If todas.Count = 0 Then Return
+        Dim efectos = renderData.CandidateNif.Keys.Where(Function(c) c.Kind = MainForm.MeshCandidateKind.ArtObject).OrderBy(Function(c) c.Order).ToList()
+        If todas.Count = 0 AndAlso efectos.Count = 0 Then Return
+        If Config_App.Current.Game = Config_App.Game_Enum.Skyrim Then
+            ' Skyrim SE has no pieces and no flattened tree: the node by its name in the actor's 3D (0x1401F8565 -> 0x140FDDAC0), here its skeleton
+            ColgarEfectos(efectos, renderData, inst, Function(destinos) destinos.Select(Function(d) If(inst.SkeletonDictionary.ContainsKey(d), d, Nothing)).ToList())
+            Return
+        End If
         Dim pieza = Function(c As MainForm.MeshCandidate) New ConnectPointTreeLaw.Pieza(renderData.CandidateNif(c), c.MountApIdx)
         ' the pieces in the law's order: the NPC's list, then each worn ARMA's, slot by slot
         Dim orden = todas.Where(Function(c) String.Equals(c.OmodResolutionFormType, "NPC_", StringComparison.Ordinal)).ToList()
@@ -181,6 +187,7 @@ Friend NotInheritable Class NpcMountingResolver
                 Dim armoFid = pu.Arma.SourceFormID
                 Dim deEsta = piezas.Where(Function(c) If(i = 0, c.PasadaDeArmaFormID = 0UI, c.PasadaDeArmaFormID = pu.Arma.ArmorAddonFormID)).ToList()
                 If deEsta.Count = 0 Then Continue For
+                SeguirALaArma(deEsta, pu.Arma)
                 pasadas.Add((New ConnectPointTreeLaw.PasadaDeArmo(pu.Ranura, renderData.CandidateNif(pu.Arma),
                                                                   ConnectPointTreeLaw.NombreDelBiped(pu.Arma.ArmorAddonFormID, SexoDelNombre(state), armoFid),
                                                                   deEsta.Select(pieza).ToList(), $"the worn model of ARMA {pu.Arma.ArmorAddonFormID:X8} (ARMO {armoFid:X8})"),
@@ -199,6 +206,11 @@ Friend NotInheritable Class NpcMountingResolver
         ' SkeletonInstance.NodoDelBiped, GameAttachLaw.NodoDelBipedDelActor; pre-S7 paso 8)
         Dim nodoRaiz = inst.NodoDelBiped
         Dim arbol = ConnectPointTreeLaw.Armar(inst.Skeleton, delNpc, pasadas.Select(Function(x) x.Pasada).ToList(), nodoRaiz)
+        If todas.Count = 0 Then
+            ' no piece: the skeleton stays as the actor's assembly left it, and the tree only answers where its art objects hang
+            ColgarEfectos(efectos, renderData, inst, Function(destinos) HuesosDelArbol(arbol, destinos, Function(i) arbol.Nodos(i).Nombre))
+            Return
+        End If
         ' pre-S7 paso 5 (unit 25): the tree's root is the actor's 3D root, whose local the engine overwrites with the scene's (RaizDelActor)
         Dim localDelNifDeLaRaiz = arbol.Nodos(arbol.Raiz).Local
         arbol.Nodos(arbol.Raiz).Local = RaizDelActor.LocalEnLaVista()
@@ -225,6 +237,7 @@ Friend NotInheritable Class NpcMountingResolver
             ' pre-S7 paso 10 (F1-3): the bone's world is its node's (the flattened tree copies a node entry's world, FO4 0x1416C7486; the same
             ' UpdateWorldOf of the block that arbol.MundosDeReposo composes the desired worlds with)
             hb.NodoDelMotor = n.Bloque
+            hb.MarcarGiro()                              ' its parent's is written: the tree's order
             renderData.MountDesiredWorlds.Add(New MainForm.MountDesiredWorldEntry With {
                 .BoneName = clave(i), .DesiredWorld = mundos(i), .ContextLabel = "ACTOR-TREE", .TargetSkel = inst})
             nas(clave(i)) = NodoConservado.MascaraDelNodo(n.Banderas)
@@ -251,6 +264,7 @@ Friend NotInheritable Class NpcMountingResolver
             If causa IsNot Nothing Then noColgadas += 1
             For Each shape In formasDe(cand)
                 renderData.FormasDelArbol.Add(shape)
+                renderData.ShapeCategory(shape) = NpcMeshCollector.ClassifyShapeCategory(cand)          ' by the ARMA it hangs from (SeguirALaArma)
                 If causa IsNot Nothing Then
                     NoColgada(shape, cand, causa)
                     Continue For
@@ -284,8 +298,45 @@ Friend NotInheritable Class NpcMountingResolver
                 NoColgada(shape, cand, "the actor wears no model of its ARMO, and the biped hangs an ARMO's pieces only on the model it puts on")
             Next
         Next
+        ColgarEfectos(efectos, renderData, inst, Function(destinos) HuesosDelArbol(arbol, destinos, Function(i) clave(i)))
         Dim nL = orden.Count + sinModelo.Count, pL = pasadas.Count, sL = noColgadas, aL = arbol.Nodos.Count
         Logger.LogLazy(Function() $"[ACTOR-TREE] pieces={nL} worn-model passes={pL} not-hung={sL} nodes={aL} :: {String.Join(" | ", arbol.Colgado)}")
+    End Sub
+
+    ''' <summary>The pieces an ARMO's Object Template hangs on <paramref name="arma"/> obey its box, not the whole garment's: a garment can have its hat as another ARMA, with another box (rev-143; the
+    ''' same rule as NpcRenderHost.RanurasALaVista). The collector gave them the ARMO's BOD2, before the ARMA they hang from is known.</summary>
+    Friend Shared Sub SeguirALaArma(piezas As IEnumerable(Of MainForm.MeshCandidate), arma As MainForm.MeshCandidate)
+        For Each p In piezas : p.MountOwnerSlotMask = arma.SlotMask : Next
+    End Sub
+
+    ''' <summary>The actor's bones (<paramref name="claveDe"/>: the app's bone of an object of the tree) the names <paramref name="destinos"/> are in Fallout 4's finished tree, looked for without touching it
+    ''' (ConnectPointTreeLaw.Arbol.ConsultarP); Nothing where no node has the name.</summary>
+    Private Shared Function HuesosDelArbol(arbol As ConnectPointTreeLaw.Arbol, destinos As IEnumerable(Of String), claveDe As Func(Of Integer, String)) As List(Of String)
+        Return arbol.ConsultarP(destinos).Select(Function(i) If(i >= 0 AndAlso arbol.Nodos(i).EsNodo, claveDe(i), Nothing)).ToList()
+    End Function
+
+    ''' <summary>The actor's art objects (ArtObjectLaw), hung after every piece: Fallout 4's, the biped creates them when each slot's model is on (0x14035A5C2..671) and hangs them once loaded
+    ''' (0x140B90E11). <paramref name="huesosDe"/> gives the actor's bone of each name their nodes ask for, in the file's order. A name no node has, and an effect without a technique, hang from the actor's 3D
+    ''' root (FO4 0x140327F67, 0x140325CC7..CFF; SSE 0x1401F857D, 0x1401F61F2..205).</summary>
+    Private Shared Sub ColgarEfectos(efectos As List(Of MainForm.MeshCandidate), renderData As MainForm.PreviewResolutionResult, inst As SkeletonInstance,
+                                     huesosDe As Func(Of IEnumerable(Of String), List(Of String)))
+        If efectos.Count = 0 Then Return
+        Dim nodos = efectos.Select(Function(c) ArtObjectLaw.HangsOf(renderData.CandidateNif(c)).Nodes).ToList()
+        Dim hallados = huesosDe(nodos.SelectMany(Function(n) n).Select(Function(h) h.Target)), k = 0
+        For e = 0 To efectos.Count - 1
+            Dim cuelga As New List(Of (Node As NiAVObject, Anchor As String))
+            For Each h In nodos(e)
+                Dim hueso = hallados(k) : k += 1
+                If hueso Is Nothing OrElse Not inst.SkeletonDictionary.ContainsKey(hueso) Then hueso = inst.NombreDeLaRaiz
+                cuelga.Add((h.Node, hueso))
+                Dim nL = h.Node.Name?.String, tL = h.Target, hL = hueso, cL = efectos(e).DictKey
+                Logger.LogLazy(Function() $"[ART-OBJECT] '{cL}': '{nL}' ({tL}) -> '{hL}'")
+            Next
+            Dim nif = renderData.CandidateNif(efectos(e))
+            For Each shape In renderData.Shapes.Where(Function(s) s IsNot Nothing AndAlso s.NifContent Is nif)
+                GameAttachLaw.HangArtObject(shape, cuelga)
+            Next
+        Next
     End Sub
 
     ''' <summary>The sex in the biped's node name (ConnectPointTreeLaw.SexoDelNombre, re_pa_npc.md C.2): 0x1406539D0 follows [npc+0x270] to

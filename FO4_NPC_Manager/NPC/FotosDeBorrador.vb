@@ -89,10 +89,10 @@ Friend NotInheritable Class FotosDeBorrador(Of TVista As Class)
         Dim copia As TVista = If(_clonar Is Nothing, Canon.CanonInterpretacion.Copia(vista), _clonar(vista))
         If copia Is Nothing Then
             Throw New InvalidOperationException(
-                $"No se pudo fotografiar el borrador {formID:X8} ({GetType(TVista).Name}): el clonador " &
-                "devolvio Nothing. Todo borrador registrado tiene foto —de eso depende que el hilo de " &
-                "fondo pueda leer SOLO la foto—, asi que esto es un bug del clonador o del record, no un " &
-                "estado posible.")
+                $"Could not take the snapshot of draft {formID:X8} ({GetType(TVista).Name}): the cloner " &
+                "returned Nothing. Every registered draft has a snapshot —the background thread relies on it to " &
+                "read ONLY the snapshot—, so this is a bug of the cloner or of the record, not a " &
+                "possible state.")
         End If
         _fotos(formID) = copia
     End Sub

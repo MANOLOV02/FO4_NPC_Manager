@@ -130,9 +130,9 @@ Public Module PresetCompatibilityReport
         ' y un reporte que resuelve Nothing dice «incompatible» sobre todo.
         If ctx.Res Is Nothing Then
             Throw New ArgumentException(
-                "PresetAuditContext.Res (ResolucionDeHeadParts) es obligatoria: el reporte resuelve head " &
-                "parts y sin la sede los daría todos por no resueltos. En la app es MainForm.HeadPartsResolution; " &
-                "en un camino sin editores, ResolucionDeHeadParts.SinBorradores(plugins).", NameOf(ctx))
+                "PresetAuditContext.Res (ResolucionDeHeadParts) is required: the report resolves head " &
+                "parts and without it would report them all as unresolved. In the app it is MainForm.HeadPartsResolution; " &
+                "on a path without editors, ResolucionDeHeadParts.SinBorradores(plugins).", NameOf(ctx))
         End If
 
         r.Header.Add("Preset : " & DisplaySourcePath(p.SourcePath, ctx.DataPath))

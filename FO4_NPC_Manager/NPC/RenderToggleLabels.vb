@@ -81,8 +81,8 @@ Public Module RenderToggleLabels
                          "[A] over-armor pieces (slots 41-45) + Pipboy (60), and every power armor piece, whatever its slot. An NPC with a power armor stand is shown inside it; off = the person without it (own skeleton, height, animations and outfit). The frame follows the drawn outfit: re-rolling the outfit or changing 'Outfit variant' can change it."))
 
         SetLabel(renderHeadwear, "Render headwear",
-                 If(sse, "Head/face wear: head (30), hair (31), long hair (41), circlet (42), ears (43) and the amulet/necklace (35). Turning it off uncovers the occluded head parts (hair under helmet, etc.).",
-                         "Head/face/neck wear (slots 30-32, 46-50). Turning it off uncovers the occluded head parts (hair under helmet, beard under mask)."))
+                 If(sse, "Head/face wear: head (30), hair (31), long hair (41), circlet (42), ears (43) and the amulet/necklace (35). Turning it off uncovers the hair and face it hid; what another box shows, as a hooded robe, keeps hiding them.",
+                         "Head/face/neck wear (slots 30-32, 46-50). Turning it off uncovers the hair, beard and face it hid; what another box shows, as a power armor helmet, keeps hiding them."))
 
         SetLabel(renderGore, "Render gore",
                  If(sse, "Not applicable in Skyrim: there are no meatcaps (Skyrim's HDPT have no Meatcap type and the gore is separate decapitation meshes, outside the preview).",

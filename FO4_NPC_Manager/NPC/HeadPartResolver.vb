@@ -23,10 +23,10 @@ Public Module HeadPartResolver
     ''' <summary>El mensaje de las guardas de <c>res</c>. Una sola redacción para las cinco, porque el
     ''' motivo es el mismo y estaba por escribirse cinco veces.</summary>
     Private Const SinSede As String =
-        "Sin ResolucionDeHeadParts no hay resolución: este módulo dejó de aceptar un " &
-        "'pluginManager + Optional parseHdpt' justamente porque el delegado opcional resolvía sin " &
-        "borradores en silencio. Para un camino sin borradores, la puerta es " &
-        "ResolucionDeHeadParts.SinBorradores(plugins), que lo DECLARA." 
+        "Without ResolucionDeHeadParts there is no resolution: this module stopped accepting a " &
+        "'pluginManager + Optional parseHdpt' precisely because the optional delegate silently resolved without " &
+        "drafts. For a path without drafts, the way in is " &
+        "ResolucionDeHeadParts.SinBorradores(plugins), which SAYS so." 
 
     ''' <summary>Merge NPC.PNAM head parts with RACE.HeadParts defaults per vanilla CK semantics.
     ''' Main types (1=Face, 2=Eyes, 3=Hair, 4=FacialHair, 5=Scar, 6=Eyebrows, 7=Meatcaps, 8=Teeth, 9=HeadRear):

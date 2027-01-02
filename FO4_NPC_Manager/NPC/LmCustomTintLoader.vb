@@ -69,6 +69,10 @@ Public Module LmCustomTintLoader
     Private ReadOnly _flagMap As New Dictionary(Of String, UShort)(StringComparer.Ordinal) From {
         {"OnOff", 1US}, {"ChargenDetail", 2US}, {"TakesSkinTone", 4US}}
 
+    ''' <summary>The folder of the lists, relative to Data (CharGenInterface.cpp:662 / :668). f4ee opens each one through the game's resource system (:688 / :756): loose or inside a .ba2
+    ''' (<see cref="DataFile"/>).</summary>
+    Private Const TintsDir As String = "F4SE\Plugins\F4EE\Tints"
+
     Private ReadOnly _lock As New Object()
     Private _loaded As Boolean = False
     Private _index As Dictionary(Of String, RaceCustomTints) = Nothing   ' key = race EditorID
@@ -213,20 +217,24 @@ Public Module LmCustomTintLoader
             Dim idx As New Dictionary(Of String, RaceCustomTints)(StringComparer.OrdinalIgnoreCase)
             Try
                 If Not String.IsNullOrEmpty(dataPath) Then
-                    Dim baseDir = Path.Combine(dataPath, "F4SE", "Plugins", "F4EE", "Tints")
-                    If Directory.Exists(baseDir) Then
+                    ' The files of every plugin, in load order; without any, there is nothing to do (nor the races to list).
+                    Dim leer = Function(plugin As String, archivo As String) As (Ruta As String, Bytes As Byte())
+                                   Dim rel = Path.Combine(TintsDir, plugin, archivo)
+                                   Return (rel, DataFile.TryReadBytes(rel, dataPath, "LM-TINT"))
+                               End Function
+                    Dim archivos = pluginManager.Plugins.Select(Function(p) (Plugin:=p.FileName, Categorias:=leer(p.FileName, "categories.json"), Plantillas:=leer(p.FileName, "templates.json"))).
+                                                 Where(Function(t) t.Categorias.Bytes IsNot Nothing OrElse t.Plantillas.Bytes IsNot Nothing).ToList()
+                    If archivos.Count > 0 Then
                         ' GetRaceByName (Utilities.cpp:169-185): a race by EditorID, case-insensitive (F4EEFixedString).
                         Dim razas = LmHairColorLutLoader.BuildRaceEditorIdIndex(pluginManager)
                         ' Pass 1 — categories.json (all plugins, load order). categoryId → name per race.
                         Dim catNames As New Dictionary(Of String, Dictionary(Of UInteger, String))(StringComparer.OrdinalIgnoreCase)
-                        For Each plugin In pluginManager.Plugins
-                            Dim cp = Path.Combine(baseDir, plugin.FileName, "categories.json")
-                            If File.Exists(cp) Then LoadCategoriesFile(cp, razas, catNames)
+                        For Each a In archivos
+                            If a.Categorias.Bytes IsNot Nothing Then LoadCategoriesFile(a.Categorias.Ruta, a.Categorias.Bytes, razas, catNames)
                         Next
                         ' Pass 2 — templates.json (all plugins, load order).
-                        For Each plugin In pluginManager.Plugins
-                            Dim tp = Path.Combine(baseDir, plugin.FileName, "templates.json")
-                            If File.Exists(tp) Then LoadTemplatesFile(tp, plugin.FileName, pluginManager, razas, catNames, idx)
+                        For Each a In archivos
+                            If a.Plantillas.Bytes IsNot Nothing Then LoadTemplatesFile(a.Plantillas.Ruta, a.Plantillas.Bytes, a.Plugin, pluginManager, razas, catNames, idx)
                         Next
                     End If
                 End If
@@ -241,10 +249,10 @@ Public Module LmCustomTintLoader
 
     ''' <summary>A Tints file's bytes (BSReadAll) through f4ee's Json::Reader (Jsoncpp.LeerF4ee). Nothing when it does not parse: f4ee
     ''' returns without loading anything of the file (CharGenInterface.cpp:701-703 / :758-760) - a trailing comma, a BOM.</summary>
-    Private Function LeerArchivoDeTintes(path As String) As Jsoncpp.JsonValor
+    Private Function LeerArchivoDeTintes(path As String, bytes As Byte()) As Jsoncpp.JsonValor
         Try
             Dim transcodificado As Boolean, motivo As String = Nothing
-            Dim raiz = Jsoncpp.LeerF4ee(Jsoncpp.BytesComoLosVeJsoncpp(File.ReadAllBytes(path), transcodificado), motivo)
+            Dim raiz = Jsoncpp.LeerF4ee(Jsoncpp.BytesComoLosVeJsoncpp(bytes, transcodificado), motivo)
             If raiz Is Nothing Then Logger.LogLazy(Function() $"[LM-TINT] '{path}': Json::Reader rejects it ({motivo}); f4ee loads nothing of the file.")
             Return raiz
         Catch ex As Exception
@@ -277,8 +285,8 @@ Public Module LmCustomTintLoader
     ''' asString when a member - a throw there drops only that category; Apply needs a name for an id the race lacks, :245-251).
     ''' Records categoryId → name per race so templates that reference a category by numeric id can be bucketed into the right
     ''' (named) group.</summary>
-    Private Sub LoadCategoriesFile(path As String, razas As Dictionary(Of String, Boolean()), catNames As Dictionary(Of String, Dictionary(Of UInteger, String)))
-        Dim raiz = LeerArchivoDeTintes(path)
+    Private Sub LoadCategoriesFile(path As String, bytes As Byte(), razas As Dictionary(Of String, Boolean()), catNames As Dictionary(Of String, Dictionary(Of UInteger, String)))
+        Dim raiz = LeerArchivoDeTintes(path, bytes)
         If raiz Is Nothing Then Return
         Dim ok As Boolean
         For Each item In Jsoncpp.Valores(raiz)
@@ -310,11 +318,11 @@ Public Module LmCustomTintLoader
     ''' "Type" prefix a Mask (4), a Palette (7) or a TextureSet (10) - any other type is not loaded - parsed as CharGenTint.cpp parses
     ''' it (<see cref="BuildOption"/>), into custom groups keyed by (race, gender, categoryName). The category, as Apply looks it up
     ''' (CharGenTint.cpp:330-334): by id when "Category" is not 0, else by the "FixedCategory" name.</summary>
-    Private Sub LoadTemplatesFile(path As String, pluginFileName As String, pluginManager As PluginManager,
+    Private Sub LoadTemplatesFile(path As String, bytes As Byte(), pluginFileName As String, pluginManager As PluginManager,
                                   razas As Dictionary(Of String, Boolean()),
                                   catNames As Dictionary(Of String, Dictionary(Of UInteger, String)),
                                   idx As Dictionary(Of String, RaceCustomTints))
-        Dim raiz = LeerArchivoDeTintes(path)
+        Dim raiz = LeerArchivoDeTintes(path, bytes)
         If raiz Is Nothing Then Return
         Dim ok As Boolean
         For Each item In Jsoncpp.Valores(raiz)

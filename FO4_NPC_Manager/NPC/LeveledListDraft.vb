@@ -49,7 +49,7 @@ Public Class LeveledListDraft
     ''' <summary>Una lista nueva, vacía.</summary>
     Public Shared Function Nuevo(formID As UInteger, game As Canon.WbGame) As LeveledListDraft
         Dim r = Canon.CanonRecords.LvliNuevo(game)
-        Borradores.ExigirRecord(r, "LVLI", $"el formato de {game} no declara ese record")
+        Borradores.ExigirRecord(r, "LVLI", $"the {game} format does not declare that record")
         Return New LeveledListDraft With {.Record = r,
                                           .FormID = formID, .IsOverride = False, .IsNew = True}
     End Function
@@ -89,7 +89,7 @@ Public Class LeveledListDraft
         Dim abierto = Canon.CanonRecords.Lvli(ComoLaLeeElJuego(rec), plugins)
         If abierto Is Nothing Then Return Nothing
         Dim copia = abierto.Copia()
-        Borradores.ExigirRecord(copia, "LVLI", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copia, "LVLI", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New LeveledListDraft With {.Record = copia, .FormID = rec.Header.FormID,
                                           .IsOverride = True, .IsNew = False}
     End Function
@@ -145,7 +145,7 @@ Public Class LeveledListDraft
         ' cancela — el mismo gesto, por la misma puerta. Por eso la guarda: un borrador sin record no es
         ' un borrador, y el que restaura no puede recibir uno vacío.
         Dim copiaClone = Record?.Copia()
-        Borradores.ExigirRecord(copiaClone, "LVLI", "la copia del record falló: árbol o contexto nulos, o la firma no corresponde a esta vista")
+        Borradores.ExigirRecord(copiaClone, "LVLI", "the copy of the record failed: null tree or context, or the signature does not match this view")
         Return New LeveledListDraft With {
             .Record = copiaClone,
             .FormID = FormID,

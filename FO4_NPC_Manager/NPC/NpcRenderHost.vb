@@ -6,8 +6,7 @@ Imports FO4_Base_Library
 ''' "Last*" snapshots produced by a render (skeleton instance, ARMA-cloned skeletons, sculpt
 ''' deltas, the shape→skeleton resolver map, the resolver result and the visual state itself),
 ''' the deferred face-tint polling timer + its state/attempts counter, and the GPU/CPU caches
-''' used by the live tint compositor (FaceTintTextureCache and the pristine-diffuse pixel
-''' dictionary).
+''' used by the live tint compositor (FaceTintTextureCache).
 '''
 ''' MainForm owns one instance of this for its main preview. EditFace_Form / EditBody_Form
 ''' will own their own instance for the embedded preview inside the editor (a future phase
@@ -28,7 +27,7 @@ Imports FO4_Base_Library
 '''
 ''' Disposal: <see cref="Dispose"/> stops and disposes the timer, releases reference fields
 ''' so any large skeleton / resolver graphs become eligible for GC, and clears the GPU /
-''' pristine caches. The hosted <see cref="PreviewControl"/> itself is NOT disposed here —
+''' caches. The hosted <see cref="PreviewControl"/> itself is NOT disposed here —
 ''' its lifetime is owned by the host Form (MainForm or editor).
 ''' </remarks>
 Friend Class NpcRenderHost
@@ -78,13 +77,6 @@ Friend Class NpcRenderHost
     ''' Empty = no TRI was loaded for this NPC's face (editor falls back to "show all" so the
     ''' user isn't blocked when LastRenderData hasn't been published yet).</summary>
     Public Property LastFaceTriMorphNames As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
-
-    ''' <summary>Pristine *decoded* pixel bytes (BGRA8) of every face/body diffuse the
-    ''' compositor is going to mutate. See <see cref="PristinePixels"/> for the layout
-    ''' contract. Captured the first time the compositor / SoftLight pass runs against a
-    ''' path. Cleared on root-NPC change (different race / skin TXST = different paths) and
-    ''' on FilesDictionary rebuild (BA2 mount/unmount).</summary>
-    Public Property PristineDiffusePixels As New Dictionary(Of String, PristinePixels)(StringComparer.OrdinalIgnoreCase)
 
     ''' <summary>Process-lifetime cache of decoded DDS → GL textures keyed by the same
     ''' normalized "textures\..." path used by the MainForm's tint-bytes cache. Lives here
@@ -233,29 +225,51 @@ Friend Class NpcRenderHost
     ''' slot selection (AplicarSlotDeOverlays) both read it.</summary>
     Friend Class AdjuntosDelRender
         Public GroupSlots As Dictionary(Of Integer, UInteger)
-        Public SseWornOwnMasks As List(Of UInteger)
         Public Adjuntos As List(Of NpcMeshCollector.AdjuntoDeBiped)
         Public CandidatosDeLaArma As Dictionary(Of UInteger, List(Of (Armo As UInteger, Cand As MainForm.MeshCandidate)))
     End Class
 
-    Friend Function ConstruirAdjuntos(rd As MainForm.PreviewResolutionResult) As AdjuntosDelRender
-        Dim renderArmor = Toggles.RenderArmor
-        Dim renderUnderarmor = Toggles.RenderUnderarmor
-        Dim renderBody = Toggles.RenderBody
-        Dim renderHeadwear = Toggles.RenderHeadwear
-        Dim isSse As Boolean = (Config_App.Current.Game = Config_App.Game_Enum.Skyrim)
+    ''' <summary>What a worn garment covers with the boxes as they are: its ARMO's BOD2 without the slots only its hidden ARMA have (a hooded robe with «Render headwear» off keeps the robe's and
+    ''' gives back the hood's: the head is covered while what covers it is seen, user decision of 29-dec-2026). A slot no ARMA has goes with any of them. With every box on, the BOD2 as the engine reads
+    ''' it. Nothing: none of its ARMA is in view.</summary>
+    Private Function RanurasALaVista(equipMask As UInteger, addons As List(Of MainForm.MeshCandidate), conTodasLasCasillas As Boolean) As UInteger?
+        Dim todas = 0UI, vistas = 0UI, alguna = False
+        For Each c In addons
+            todas = todas Or c.ArmaOwnSlotMask
+            If Not CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(c), conTodasLasCasillas) Then Continue For
+            vistas = vistas Or c.ArmaOwnSlotMask : alguna = True
+        Next
+        If Not alguna Then Return Nothing
+#If DEBUG Then
+        ' EstadoAbGate --head-cover [hc-boxes]'s directed mutant: the whole garment while any part of it is seen
+        If NpcGateMutant.Activo("prenda-entera") Then Return equipMask
+#End If
+        Return equipMask And (vistas Or Not todas)
+    End Function
+
+    ''' <summary>The box of what a worn item is (its display category) is on; <paramref name="conTodasLasCasillas"/>: every box is.</summary>
+    Private Function CategoriaALaVista(cat As MainForm.ShapeRenderCategory, conTodasLasCasillas As Boolean) As Boolean
+        If conTodasLasCasillas Then Return True
+        Select Case cat
+            Case MainForm.ShapeRenderCategory.ArmorOver : Return Toggles.RenderArmor
+            Case MainForm.ShapeRenderCategory.Underarmor, MainForm.ShapeRenderCategory.GloveOutfit : Return Toggles.RenderUnderarmor
+            Case MainForm.ShapeRenderCategory.Headwear : Return Toggles.RenderHeadwear
+            Case MainForm.ShapeRenderCategory.BodySkin, MainForm.ShapeRenderCategory.NakedHands, MainForm.ShapeRenderCategory.HeadPart : Return Toggles.RenderBody
+        End Select
+        Return True
+    End Function
+
+    ''' <summary>The biped's attach list of what the boxes show; <paramref name="conTodasLasCasillas"/>: of all the actor has on, whatever the boxes say.</summary>
+    Friend Function ConstruirAdjuntos(rd As MainForm.PreviewResolutionResult, Optional conTodasLasCasillas As Boolean = False) As AdjuntosDelRender
         ' --- Per-segment worn-slot occlusion, recomputed from the items CURRENTLY rendered ---
         ' Engine-faithful ORDER / other-items rule (resolver 0x14035E3B0, owner-slot branch 0x14035E54B),
         ' made toggle-aware: an item hidden by a render toggle (e.g. the Pipboy when "Render armor" is OFF)
         ' contributes NO slots, so the segments it was covering re-appear (a rolled-up sleeve drops back
         ' down). The occluder set is NOT the static load-time union — it is rebuilt here every apply.
-        ' groupSlots[gid] = the OWN-slot mask of each rendered worn-item group (one group per candidate; its
-        ' shapes comparten la máscara; el self-exclude, en cambio, sale de la tabla de dueños). Un worn item aporta sólo
+        ' groupSlots[i] = the BOD2 of each worn garment (rd.WornGarments) with a box on: el self-exclude sale de la tabla de dueños. Un worn item aporta sólo
         ' while its render category is shown (same condition that drives RenderHide for that category).
         ' SLOT_PIPBOY (bit 30 = biped slot 60, Pipboy) now lives in the shared BipedSlots module.
         Dim groupSlots As New Dictionary(Of Integer, UInteger)
-        ' SSE: máscaras crudas por-armature de los ítems renderizados (input de HeadPartHideMask). Vacía en FO4.
-        Dim sseWornOwnMasks As New List(Of UInteger)
         ' SSE per-partición por-dueño (fase 1 de 0x14021DAE0): el engine mantiene, por biped-slot, el ARMA que
         ' GANÓ ese slot (owner en `entry+0x18` = puntero al ARMATURE). Aquí lo replicamos como un mapa slot→
         ' (model, priority) construido SÓLO desde los worn items ACTUALMENTE renderizados (toggle-aware). El
@@ -276,35 +290,27 @@ Friend Class NpcRenderHost
         ' Por ARMA, los candidatos que la adjuntaron, EN ORDEN DE ATTACH. De acá sale cuál de ellos es el que
         ' se dibuja cuando el motor carga esa malla (ver EntradaQueCargaElModelo).
         Dim candidatosDeLaArma As New Dictionary(Of UInteger, List(Of (Armo As UInteger, Cand As MainForm.MeshCandidate)))
-        Dim Adjuntar As Action(Of IRenderableShape, UInteger) =
-            Sub(shp As IRenderableShape, armaOwn As UInteger)
-                Dim ownerKey As String = Nothing
-                rd.MeshDictKeys.TryGetValue(shp, ownerKey)
-                Dim ownerPrio As Integer = 0
-                rd.ShapePriority.TryGetValue(shp, ownerPrio)
-                Dim ownerArmo As UInteger = 0UI
-                rd.ShapeArmoOwnSlots.TryGetValue(shp, ownerArmo)
-                Dim ownerSwap As Boolean = False
-                rd.ShapeArmaSwapDePiel.TryGetValue(shp, ownerSwap)
-                Dim ownerArmaId As UInteger = 0UI
-                rd.ShapeArmaAddonFormID.TryGetValue(shp, ownerArmaId)
-                ' Sin ARMA resuelta el ítem NO pasa por el writer (que es por ARMA): no puede ser dueño
-                ' de ningún slot. Es el fallback de EquipResolver al world model del ARMO.
-                If ownerArmaId = 0UI Then Exit Sub
-                Dim ownerArmoId As UInteger = 0UI
-                rd.ShapeArmoFormID.TryGetValue(shp, ownerArmoId)
-                Dim ownerCand As MainForm.MeshCandidate = Nothing
-                rd.ShapeCandidate.TryGetValue(shp, ownerCand)
+        ' Del CANDIDATO y no de sus formas: el writer adjunta la ARMA cuyo modelo cargó, aunque no traiga geometría (FO4 0x1403597E0 no mira el NIF), y ésa puede traer un art object.
+        Dim Adjuntar As Action(Of MainForm.MeshCandidate) =
+            Sub(c As MainForm.MeshCandidate)
+                ' Sin ARMA resuelta, o sin slot propio, el ítem NO pasa por el writer (que es por ARMA): no puede ser dueño de ningún slot.
+                Dim a = NpcMeshCollector.AdjuntoDe(c)
+                If Not a.HasValue Then Exit Sub
+#If DEBUG Then
+                ' EstadoAbGate --art-objects [ao-owners]'s directed mutant: the table made from the shapes, without the models that have none
+                If NpcGateMutant.Activo("ao-table-by-shapes") AndAlso c.ModelWithoutShapes Then Exit Sub
+#End If
                 Dim lista As List(Of (Armo As UInteger, Cand As MainForm.MeshCandidate)) = Nothing
-                If Not candidatosDeLaArma.TryGetValue(ownerArmaId, lista) Then
+                If Not candidatosDeLaArma.TryGetValue(c.ArmorAddonFormID, lista) Then
                     lista = New List(Of (Armo As UInteger, Cand As MainForm.MeshCandidate))
-                    candidatosDeLaArma(ownerArmaId) = lista
+                    candidatosDeLaArma(c.ArmorAddonFormID) = lista
                 End If
-                If ownerCand IsNot Nothing AndAlso Not lista.Any(Function(x) x.Cand Is ownerCand) Then lista.Add((ownerArmoId, ownerCand))
-                If Not armasAdjuntadas.Add(NpcMeshCollector.IdentidadDeAdjunto(ownerCand, ownerArmoId, ownerArmaId)) Then Exit Sub
-                adjuntos.Add(New NpcMeshCollector.AdjuntoDeBiped With {
-                    .Key = ownerKey, .ArmaId = ownerArmaId, .ArmoId = ownerArmoId, .ArmaOwnSlots = armaOwn,
-                    .ArmoOwnSlots = ownerArmo, .TieneSwapDePiel = ownerSwap, .Priority = ownerPrio})
+                If Not armasAdjuntadas.Add(NpcMeshCollector.IdentidadDeAdjunto(c, c.SourceFormID, c.ArmorAddonFormID)) Then Exit Sub
+                lista.Add((c.SourceFormID, c))
+                Dim adjunto = a.Value
+                adjunto.Key = NameUtils.NormalizeDictionaryKeyWithMeshesPrefix(c.DictKey)          ' la de MeshDictKeys: la fase 1 las compara
+                adjunto.WithoutGeometry = c.ModelWithoutShapes
+                adjuntos.Add(adjunto)
             End Sub
 
         ' ⭐ PASE 0 — LA PIEL TAMBIÉN ES DUEÑA DE SLOTS.
@@ -319,8 +325,7 @@ Friend Class NpcRenderHost
         ' sólo si tiene MÁS prioridad) hace que a igual prioridad gane el que se adjunta DESPUÉS, y la
         ' prenda se adjunta después de la piel. Registrar la piel primero reproduce ese orden.
         ' ⛔ La piel NO entra en `groupSlots`/`occupiedVisible`: ése es el análogo de GetWornMask
-        ' (0x14022B5A0), que recorre el INVENTARIO equipado, donde la piel no está. Tampoco en
-        ' `sseWornOwnMasks` (mecanismo (b) de head-parts), que es la fase 2 sobre worn items.
+        ' (0x14022B5A0), que recorre el INVENTARIO equipado, donde la piel no está.
         ' ⭐ Corre en LOS DOS JUEGOS. En Fallout 4 el writer 0x1403597E0 hace exactamente lo mismo: recorre
         ' los slots que el ARMA declara (0x1403599EA call [ARMA+0x30 vt+0x38]) y escribe el TESModel en
         ' table[slot]+0x30 (0x140359B23 mov [r12+8],rax, con r12 = &table[i]+0x28 por 0x140359898 +
@@ -335,45 +340,25 @@ Friend Class NpcRenderHost
         ' en vacío por exactamente esto—; (3) obligaba a subir geometría y texturas de cada NPC para leer
         ' números que no dependen de la GPU. Tampoco implementaba la lectura caritativa ("recorrer lo que se
         ' dibujó"): una shape ausente de `meshes` tampoco recibía máscara, se quedaba con la anterior.
-        For Each shSkin In rd.Shapes
-            If shSkin Is Nothing Then Continue For
-            ' ⛔ POR KIND, no por la categoría de display. Con el filtro por categoría, una piel que no
-            ' declare slot de cuerpo ni de manos cae en `Other` y no se registra nunca; y con la ley de
-            ' "slot huérfano = CUBIERTO" eso deja a la criatura ENTERA cubierta. Medido con el barrido:
-            ' `WinterholdJailFrostAtronach` salía con covered=0xFFFFFFFF y 1944/1944 triángulos ocultos.
-            ' `SkinAtronachFrost` (0005B2E7) declara BOD2 = 0x1 = sólo el slot 30. Alcance del corpus:
-            ' 22 de 224 razas de Skyrim y 5 de 109 de Fallout tienen la piel así.
-            Dim kindSkin As MainForm.MeshCandidateKind = MainForm.MeshCandidateKind.Outfit
-            rd.ShapeKind.TryGetValue(shSkin, kindSkin)
-            If kindSkin <> MainForm.MeshCandidateKind.Skin Then Continue For
-            If Not renderBody Then Continue For
-            Dim armaSkin As UInteger = 0UI
-            If Not rd.ShapeArmaOwnSlots.TryGetValue(shSkin, armaSkin) OrElse armaSkin = 0UI Then Continue For
-            Adjuntar(shSkin, armaSkin)
-        Next
+        ' ⛔ POR KIND, no por la categoría de display. Con el filtro por categoría, una piel que no
+        ' declare slot de cuerpo ni de manos cae en `Other` y no se registra nunca; y con la ley de
+        ' "slot huérfano = CUBIERTO" eso deja a la criatura ENTERA cubierta. Medido con el barrido:
+        ' `WinterholdJailFrostAtronach` salía con covered=0xFFFFFFFF y 1944/1944 triángulos ocultos.
+        ' `SkinAtronachFrost` (0005B2E7) declara BOD2 = 0x1 = sólo el slot 30. Alcance del corpus:
+        ' 22 de 224 razas de Skyrim y 5 de 109 de Fallout tienen la piel así.
+        If conTodasLasCasillas OrElse Toggles.RenderBody Then
+            For Each c In rd.AttachedCandidates.Where(Function(x) x.Kind = MainForm.MeshCandidateKind.Skin) : Adjuntar(c) : Next
+        End If
 
-        For Each sh In rd.Shapes
-            If sh Is Nothing Then Continue For
-            Dim own As UInteger = 0UI
-            If Not rd.ShapeOwnSlots.TryGetValue(sh, own) OrElse own = 0UI Then Continue For
-            Dim oc As MainForm.ShapeRenderCategory = MainForm.ShapeRenderCategory.Other
-            rd.ShapeCategory.TryGetValue(sh, oc)
-            Dim rendered As Boolean
-            Select Case oc
-                Case MainForm.ShapeRenderCategory.ArmorOver : rendered = renderArmor
-                Case MainForm.ShapeRenderCategory.Underarmor, MainForm.ShapeRenderCategory.GloveOutfit : rendered = renderUnderarmor
-                Case MainForm.ShapeRenderCategory.Headwear : rendered = renderHeadwear
-                ' Categorias de CUERPO: solo aportan mientras se dibujan, igual que los worn items (un
-                ' toggle que esconde algo lo saca del set que ocluye). Son Kind=Skin / Kind=HeadPart, que
-                ' NUNCA tienen ShapeOwnSlots -eso es exclusivo de Kind=Outfit-, asi que agregarlas aca no
-                ' puede cambiar `groupSlots` ni `occupiedVisible`: solo gobierna el mapa de duenos de SSE.
-                Case MainForm.ShapeRenderCategory.BodySkin, MainForm.ShapeRenderCategory.NakedHands,
-                     MainForm.ShapeRenderCategory.HeadPart : rendered = renderBody
-                Case Else : rendered = True
-            End Select
-            If Not rendered Then Continue For
-            Dim gid As Integer = 0
-            rd.ShapeSlotGroup.TryGetValue(sh, gid)
+        ' LA MÁSCARA WORN DEL MOTOR: el BOD2 de cada ARMO puesto, traiga lo que traiga su modelo -vacío, ausente o que no carga-: recorre el INVENTARIO antes de cargar ninguno
+        ' (FO4 0x14051F530, desde 0x140506460; SSE 0x14022B5A0). La prenda cuenta mientras alguna de sus ARMA tenga su casilla encendida, y con lo que tapan las que se ven (RanurasALaVista).
+        For i = 0 To rd.WornGarments.Count - 1
+            Dim prenda = rd.WornGarments(i), aLaVista = RanurasALaVista(prenda.EquipMask, prenda.Addons, conTodasLasCasillas)
+            If Not aLaVista.HasValue Then Continue For
+#If DEBUG Then
+            ' EstadoAbGate --art-objects [worn-mask]'s directed mutant: the garments counted by the shapes they brought
+            If NpcGateMutant.Activo("worn-mask-by-shapes") AndAlso prenda.Addons.All(Function(c) c.ModelWithoutShapes) Then Continue For
+#End If
             ' ⛔ ACÁ ESTABA EL STRIP DEL BIT DEL PIPBOY, y se fue con su heurística. El armador de la
             ' máscara worn del motor NO saca ningún bit: Fallout 4 0x14051F530 (0x14051F5A0 call [vt+0x238]
             ' / 0x14051F5A6 or [rbp],eax, salteando los formType 0x22/0x2B/0x2C) y Skyrim 0x14022B5A0.
@@ -390,26 +375,15 @@ Friend Class NpcRenderHost
             ' Medido: FO4 35 pares (ARMO, ARMA) con un bit de canal de cabeza SÓLO en la ARMA —los
             ' Clothes_RaiderMod_Hood, Armor_Power_Raider_Helm, los Hazmat— y 13 ARMO con un bit de
             ' cabeza que ninguna ARMA declara; SSE 132 y 210 (ArmorDragonPriestMask*: ARMA {30,31},
-            ' ARMO {30,42}). Con esto el collect y el render usan LA MISMA cantidad, y la única
-            ' diferencia que queda entre los dos sitios es el SET —ganadores del torneo contra ítems
-            ' efectivamente dibujados—, que es la decisión de producto de los toggles.
-            Dim armoOwn As UInteger = 0UI
-            rd.ShapeArmoOwnSlots.TryGetValue(sh, armoOwn)
-            groupSlots(gid) = armoOwn
-            ' El BOD2 del ARMATURE, no la SlotMask (que trae además los bits headwear del ARMO).
-            Dim armaOwn As UInteger = 0UI
-            If rd.ShapeArmaOwnSlots.TryGetValue(sh, armaOwn) AndAlso armaOwn <> 0UI Then
-                ' Mecanismo (b) de HeadPartHideMask, SSE-only: la fase 2 de 0x14021DAE0 agrupa por el
-                ' puntero de ARMA guardado en `entry+0x18`, y ese writer sólo recorre los bits del ARMA.
-                If isSse Then sseWornOwnMasks.Add(armaOwn)
-                ' Registrar el dueño de cada slot que este worn item declara en su ARMA. Corre en los DOS
-                ' juegos: SSE 0x140218AE0 y FO4 0x1403597E0 escriben los dos el modelo por slot ganado.
-                ' La piel ya se adjuntó en el pase 0; los worn items van después y por eso ganan el empate.
-                Adjuntar(sh, armaOwn)
-            End If
+            ' ARMO {30,42}). Con esto el collect y el render usan LA MISMA cantidad de LAS MISMAS
+            ' prendas; la única diferencia entre los dos sitios son las casillas, decisión de producto.
+            groupSlots(i) = aLaVista.Value
         Next
-        Return New AdjuntosDelRender With {.GroupSlots = groupSlots, .SseWornOwnMasks = sseWornOwnMasks,
-                                           .Adjuntos = adjuntos, .CandidatosDeLaArma = candidatosDeLaArma}
+        ' Los worn items van después de la piel y por eso ganan el empate. Corre en los DOS juegos: SSE 0x140218AE0 y FO4 0x1403597E0 escriben los dos el modelo por slot ganado.
+        For Each c In rd.AttachedCandidates.Where(Function(x) x.Kind = MainForm.MeshCandidateKind.Outfit AndAlso CategoriaALaVista(NpcMeshCollector.ClassifyShapeCategory(x), conTodasLasCasillas))
+            Adjuntar(c)
+        Next
+        Return New AdjuntosDelRender With {.GroupSlots = groupSlots, .Adjuntos = adjuntos, .CandidatosDeLaArma = candidatosDeLaArma}
     End Function
 
     ''' <summary>FO4 LooksMenu overlay layers per biped ENTRY, per skin shape (filled by
@@ -466,7 +440,6 @@ Friend Class NpcRenderHost
 
         Dim adj = ConstruirAdjuntos(LastRenderData)
         Dim groupSlots = adj.GroupSlots
-        Dim sseWornOwnMasks = adj.SseWornOwnMasks
         Dim adjuntos = adj.Adjuntos
         Dim candidatosDeLaArma = adj.CandidatosDeLaArma
         Dim occupiedVisible As UInteger = 0UI
@@ -519,6 +492,7 @@ Friend Class NpcRenderHost
         ' 0x14035E3B0: ver BSTriShapeGeometry.SegmentoOculto.
         Dim tablaDeSlots = NpcMeshCollector.TablaDeDuenosPorSlot(adjuntos, Config_App.Current.Game)
         AplicarSlotDeOverlays(LastRenderData, tablaDeSlots)
+        Dim recortadas = DecidirLaCabeza(LastRenderData, occupiedVisible, tablaDeSlots)
         ' ⭐ QUÉ SE DIBUJA ENTERO, en LOS DOS JUEGOS: la malla de una ARMA sólo existe si una entrada de la
         ' tabla la carga (NpcMeshCollector.EntradaQueCargaElModelo, con sus VA). Si varios candidatos
         ' comparten esa ARMA, el motor carga UNA malla, y la entrada queda con lo que escribió el ÚLTIMO
@@ -532,6 +506,11 @@ Friend Class NpcRenderHost
         ' un percebe {32} porque su ARMO de piel declara {30..33}, y que dejaba las NakedHands dibujadas
         ' bajo un ARMO que declara 34/35 (el motor las desaloja por el loop 1).
         Dim candidatoDibujado = CandidatoDibujadoDe(candidatosDeLaArma, tablaDeSlots)
+        ' An art object with only particles has no shape below: its NIF knows whether the actor has it (the notice of its particles reads it)
+        For Each kv In LastRenderData.CandidateNif.Where(Function(x) x.Key.Kind = MainForm.MeshCandidateKind.ArtObject)
+            kv.Value.ActorEffectHung = EfectoColgado(kv.Key, candidatoDibujado)
+        Next
+        EscribirElShaderDelActor(LastRenderData)
         Dim CoveredForShape As Func(Of String, UInteger) =
             Function(shapeKey As String) NpcMeshCollector.SlotsCubiertosPorOtroModelo(tablaDeSlots, shapeKey)
         ' Estado del slot occluder para ESTE actor: uno solo, derivado de la tabla de dueños y del BOD2 del
@@ -595,7 +574,7 @@ Friend Class NpcRenderHost
             Dim cat As MainForm.ShapeRenderCategory = MainForm.ShapeRenderCategory.Other
             LastRenderData.ShapeCategory.TryGetValue(shape, cat)
             ' Push the per-segment occlusion mask the render index filter (EnsureZapIndexBuffer) consumes.
-            ' Head parts, GATED by Render headwear ("Render headwear" OFF ⇒ mask 0 ⇒ head parts revealed whole):
+            ' Head parts, by the garments in view, whatever their box (user decision of 29-dec-2026):
             '   • SSE: engine attach 0x14021DAE0 fase 2 — el BOD2 COMPLETO del ítem que ocupa el slot de pelo
             '     (30+B), recomputado por render desde los grupos renderizados (sseHeadMask =
             '     NpcMeshCollector.HeadPartHideMask). NO occupiedVisible ∩ HeadOcclusionMask (eso daba sólo el
@@ -621,7 +600,7 @@ Friend Class NpcRenderHost
                 If isSse Then
                     ' SSE fase 2: NO es por tipo. El walker 0x14021DF20 recorre TODO el subárbol de la
                     ' cabeza aplicando la misma máscara, así que acá va la del ítem del slot de pelo.
-                    shape.CoveredSlotsMask = If(renderHeadwear, sseHeadMask, 0UI)
+                    shape.CoveredSlotsMask = sseHeadMask
                 Else
                     Dim hpType As Integer = -1
                     LastRenderData.ShapeHeadPartType.TryGetValue(shape, hpType)
@@ -631,7 +610,7 @@ Friend Class NpcRenderHost
                     ' recorre los canales por separado y se los aplica a tipos distintos (B/B+1 al tipo 3
                     ' en 0x1405066B5, C al tipo 4); el segundo NO, porque el walker de la fase 2 corre
                     ' sobre el nodo de cara entero y no mira el tipo de nada.
-                    shape.CoveredSlotsMask = If(renderHeadwear, (occupiedVisible And canal) Or fase2FO4, 0UI)
+                    shape.CoveredSlotsMask = (occupiedVisible And canal) Or fase2FO4
                 End If
             Else
                 ' Oclusión per-slot por DUEÑO, en LOS DOS JUEGOS. Toda malla no-headpart (piel desnuda Y
@@ -661,11 +640,7 @@ Friend Class NpcRenderHost
                     shape.CoveredSlotsMask = CoveredForShape(shapeKey)
                 End If
             End If
-            ' ¿El motor carga la malla de ESTE candidato? Sólo para lo que pasa por la tabla de bipeds (piel y
-            ' worn items). Lo que un toggle apaga no se adjuntó, así que tampoco figura acá.
-            Dim kindVis As MainForm.MeshCandidateKind = MainForm.MeshCandidateKind.Outfit
-            Dim esAdjunto As Boolean = LastRenderData.ShapeKind.TryGetValue(shape, kindVis) AndAlso
-                                       NpcMeshCollector.EsAdjuntoDeBiped(kindVis)
+            ' ¿El motor carga la malla de ESTE candidato? Lo que un toggle apaga no se adjuntó, así que tampoco figura acá. True para lo que no pasa por la tabla ni cuelga de lo que pasa.
             Dim modeloCargado = ModeloCargadoDe(LastRenderData, shape, candidatoDibujado)
             ' The toggles change which entry loads a model (EscribirEnsamblajeDe, the one writer): a change marks the buckets dirty below.
             ensamblajeCambio = EscribirEnsamblajeDe(LastRenderData, shape, tablaDeSlots, modeloCargado) OrElse ensamblajeCambio
@@ -696,11 +671,9 @@ Friend Class NpcRenderHost
             ' ARMO): no se dibuja, en los DOS juegos y sin mirar la categoría. Ver EntradaQueCargaElModelo.
             ' Los toggles siguen mandando por construcción: una prenda apagada no se adjunta, así que no le
             ' saca la entrada a la piel y la piel reaparece (el efecto `unequipall`).
-            If esAdjunto AndAlso Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO)")
-            ' HeadPart ocluido por headwear + Render headwear ON → hide (replica occlusion matrix
-            ' vanilla pelo-bajo-casco, etc). Render headwear=OFF destapa el head part para mostrar
-            ' lo que estaba debajo del casco/glasses/etc.
-            If occludedByHeadwear AndAlso renderHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
+            If Not modeloCargado Then hide = True : AnotarMotivo(motivos, "the engine loads no model for this biped entry (EntradaQueCargaElModelo: the slot is won by another item's model, or no slot is shared with its ARMO), or for any ARMA that names this art object")
+            ' HeadPart que tapa una prenda a la vista → hide (pelo bajo casco, etc). Vuelve cuando ninguna de las que se ven lo tapa.
+            If occludedByHeadwear AndAlso cat = MainForm.ShapeRenderCategory.HeadPart Then hide = True : AnotarMotivo(motivos, "a head part the worn headwear occludes (the vanilla occlusion of hair under a hat)")
 
             shape.RenderHide = hide
 #If DEBUG Then
@@ -776,7 +749,39 @@ Friend Class NpcRenderHost
         ' NullReferenceException latente para todo llamador sin PreviewCtl.
         ' S5 F2.1: an ActorAssembly that changed changes the registration, which the model computes when it rebuilds its buckets.
         If ensamblajeCambio AndAlso PreviewCtl IsNot Nothing AndAlso PreviewCtl.Model IsNot Nothing Then PreviewCtl.Model.MarkRenderBucketsDirty()
+        ' the hair's cut travels in the morph plan (HairTopZapResolver): the ones that changed go through it again
+        If recortadas.Count > 0 AndAlso PreviewCtl IsNot Nothing Then
+            PreviewCtl.Intent.MarkDirty(RenderDirtyFlags.Morphs, recortadas)
+            PreviewCtl.InvalidateRender()
+        End If
         If PreviewCtl IsNot Nothing Then PreviewCtl.RefreshRender()
+    End Sub
+
+    ''' <summary>WHAT THE GARMENTS IN VIEW HIDE OF THE HEAD, both games, the one place that decides it: NpcMeshCollector.TapadoPorLoPuesto for every shape of a head part, into
+    ''' <paramref name="rd"/>.ShapeOccludedByHeadwear and ShapeZapHairParts (and the shape's ApplyZaps, which makes the cut seen). <paramref name="worn"/> and <paramref name="tabla"/>: the garments the boxes show
+    ''' (<see cref="ConstruirAdjuntos"/>). Returns the shapes whose cut changed.</summary>
+    Private Function DecidirLaCabeza(rd As MainForm.PreviewResolutionResult, worn As UInteger, tabla As NpcMeshCollector.DuenosDeSlot) As List(Of IRenderableShape)
+        Dim cambiaron As New List(Of IRenderableShape)
+        For Each kv In rd.ShapeCandidate.Where(Function(x) x.Value.Kind = MainForm.MeshCandidateKind.HeadPart).ToList()
+            Dim d = NpcMeshCollector.TapadoPorLoPuesto(kv.Value, rd, worn, tabla)
+#If DEBUG Then
+            ' EstadoAbGate --head-cover [hc-boxes]'s directed mutant: «Render headwear» off uncovers the head whatever is seen over it (the rule before)
+            If NpcGateMutant.Activo("cabeza-por-la-casilla") AndAlso Not Toggles.RenderHeadwear Then d = (False, HairZapParts.None)
+#End If
+            Dim antes As HairZapParts = HairZapParts.None
+            rd.ShapeZapHairParts.TryGetValue(kv.Key, antes)
+            If antes <> d.Recorte Then cambiaron.Add(kv.Key)
+            rd.ShapeOccludedByHeadwear(kv.Key) = d.Oculta
+            rd.ShapeZapHairParts(kv.Key) = d.Recorte
+            kv.Key.ApplyZaps = d.Recorte <> HairZapParts.None
+        Next
+        Return cambiaron
+    End Function
+
+    ''' <summary>The same, before the first draw (NpcMorphPoseResolver.BuildHairTopZapResolver): the boxes as they are now, over a render whose shapes were just loaded.</summary>
+    Friend Sub DecidirLaCabeza(rd As MainForm.PreviewResolutionResult)
+        Dim adj = ConstruirAdjuntos(rd)
+        DecidirLaCabeza(rd, adj.GroupSlots.Values.Aggregate(0UI, Function(acc, x) acc Or x), NpcMeshCollector.TablaDeDuenosPorSlot(adj.Adjuntos, Config_App.Current.Game))
     End Sub
 
     ''' <summary>S5 F7i: the shapes' ActorAssembly of <paramref name="rd"/> BEFORE any worn law reads it (MainForm.BuildRenderPlan, as soon as
@@ -801,6 +806,18 @@ Friend Class NpcRenderHost
             If shape Is Nothing Then Continue For
             EscribirEnsamblajeDe(rd, shape, tabla, ModeloCargadoDe(rd, shape, dibujado))
         Next
+        EscribirElShaderDelActor(rd)
+    End Sub
+
+    ''' <summary>Skyrim SE, for the shader an ability keeps on the actor (Nifcontent_Class_Manolo.ActorShader): whether the model of each of its NIF counts in the actor's
+    ''' bound - what the actor hangs with every box on, so a box does not move the texture the shader lays over it.</summary>
+    Friend Sub EscribirElShaderDelActor(rd As MainForm.PreviewResolutionResult)
+        If rd?.ActorShader Is Nothing Then Return
+        Dim adj = ConstruirAdjuntos(rd, conTodasLasCasillas:=True)
+        Dim dibujado = CandidatoDibujadoDe(adj.CandidatosDeLaArma, NpcMeshCollector.TablaDeDuenosPorSlot(adj.Adjuntos, Config_App.Current.Game))
+        For Each shape In rd.Shapes.Where(Function(s) s?.NifContent?.ActorShader IsNot Nothing)
+            shape.NifContent.InTheActorsBound = ModeloCargadoDe(rd, shape, dibujado)
+        Next
     End Sub
 
     ''' <summary>The candidate whose mesh the engine loads for each ARMA (ApplyRenderToggleVisibility's law, one seat): the last attached whose
@@ -819,18 +836,21 @@ Friend Class NpcRenderHost
         Return r
     End Function
 
-    ''' <summary>Does the engine load the mesh of <paramref name="shape"/>'s candidate? Only for what goes through the biped table (skin, worn
-    ''' items): the candidate the table draws for its ARMA (CandidatoDibujadoDe). Anything else: True.</summary>
+    ''' <summary>Does the engine load the mesh of <paramref name="shape"/>'s candidate? What goes through the biped table (skin, worn items): the candidate the table draws for its ARMA
+    ''' (CandidatoDibujadoDe). An art object: while one of the ARMA that name it loads its model; an ability's, always. Anything else: True.</summary>
     Private Shared Function ModeloCargadoDe(rd As MainForm.PreviewResolutionResult, shape As IRenderableShape,
                                             dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
-        Dim kindVis As MainForm.MeshCandidateKind = MainForm.MeshCandidateKind.Outfit
-        If Not (rd.ShapeKind.TryGetValue(shape, kindVis) AndAlso NpcMeshCollector.EsAdjuntoDeBiped(kindVis)) Then Return True
-        Dim armaVis As UInteger = 0UI
-        rd.ShapeArmaAddonFormID.TryGetValue(shape, armaVis)
-        Dim candVis As MainForm.MeshCandidate = Nothing
-        rd.ShapeCandidate.TryGetValue(shape, candVis)
-        Dim elegidoVis As MainForm.MeshCandidate = Nothing
-        Return candVis IsNot Nothing AndAlso dibujado.TryGetValue(armaVis, elegidoVis) AndAlso elegidoVis Is candVis
+        Dim cand As MainForm.MeshCandidate = Nothing
+        If Not rd.ShapeCandidate.TryGetValue(shape, cand) Then Return True
+        If cand.Kind = MainForm.MeshCandidateKind.ArtObject Then Return EfectoColgado(cand, dibujado)
+        If Not NpcMeshCollector.EsAdjuntoDeBiped(cand.Kind) Then Return True
+        Dim elegido As MainForm.MeshCandidate = Nothing
+        Return dibujado.TryGetValue(cand.ArmorAddonFormID, elegido) AndAlso elegido Is cand
+    End Function
+
+    ''' <summary>One of the ARMA that name the art object <paramref name="efecto"/> loads its model in the table of this moment (<paramref name="dibujado"/>); an ability's has no owner: always.</summary>
+    Private Shared Function EfectoColgado(efecto As MainForm.MeshCandidate, dibujado As Dictionary(Of UInteger, MainForm.MeshCandidate)) As Boolean
+        Return efecto.EffectOwners Is Nothing OrElse efecto.EffectOwners.Any(Function(d) dibujado.ContainsKey(d.ArmorAddonFormID))
     End Function
 
     ''' <summary>S5 F2.1 (A3, P-2; rev-13): THE WRITER of a shape's ActorAssembly - the fact, never the game's order (PreviewModel's
@@ -857,6 +877,10 @@ Friend Class NpcRenderHost
             ensamblaje = ActorAssembly.HeadPart(posicion)
         ElseIf candAsm.Kind = MainForm.MeshCandidateKind.Attachment Then
             ensamblaje = ActorAssembly.Skeleton
+        ElseIf candAsm.Kind = MainForm.MeshCandidateKind.ArtObject Then
+            ' the lowest slot that brings it: the biped creates it there, and the ones after find it made (FO4 0x140DBAC90). An ability's has none: hung after the biped's walk
+            Dim ranuras = If(candAsm.EffectOwners, New List(Of MainForm.MeshCandidate)).Select(Function(d) NpcMeshCollector.EntradaQueCargaElModelo(tabla, d.ArmorAddonFormID)).Where(Function(b) b >= 0).ToList()
+            ensamblaje = ActorAssembly.Effect(If(ranuras.Count = 0, ActorAssembly.EntryNeverWalked, ranuras.Min()))
         Else
             Dim entrada = If(modeloCargado, NpcMeshCollector.EntradaQueCargaElModelo(tabla, candAsm.ArmorAddonFormID), -1)
             ensamblaje = ActorAssembly.Worn(If(entrada < 0, ActorAssembly.EntryNeverWalked, entrada))
@@ -872,23 +896,6 @@ Friend Class NpcRenderHost
         Return True
     End Function
 
-    ''' <summary>Pristine *decoded* pixel layout used by <see cref="NpcRenderHost.PristineDiffusePixels"/>.
-    ''' Pixels are stored as the level-0 mip in BGRA8 order (B, G, R, A in memory) because
-    ''' the source is <c>DirectXTexWrapperCLI.Loader.ConvertForBitmap</c>, which produces
-    ''' the GDI <c>Format32bppArgb</c> layout. Upload with <c>PixelFormat.Bgra</c> (NOT
-    ''' Rgba) so the GL driver swizzles correctly.</summary>
-    Public NotInheritable Class PristinePixels
-        Public Pixels As Byte()
-        Public Width As Integer
-        Public Height As Integer
-        Public DGXFormat_Original As Integer
-        Public DGXFormat_Final As Integer
-        ''' <summary>sRGB-ness of the ORIGINAL load (captured from the dict entry). The rollback must
-        ''' re-upload in the same colour-space (sRGB SRV vs raw Rgba8) and restore entry.IsSRGB to this,
-        ''' otherwise baseDiffuseIsLinearOnGpu desyncs on the next composite → tone/gamma shift on edit.</summary>
-        Public IsSRGB As Boolean
-    End Class
-
 #Region "IDisposable"
 
     Private _disposed As Boolean = False
@@ -899,9 +906,13 @@ Friend Class NpcRenderHost
         End Get
     End Property
 
+    ''' <summary>The view is over: its form closes (every editor disposes its host then).</summary>
+    Public Event Released(host As NpcRenderHost)
+
     Public Sub Dispose() Implements IDisposable.Dispose
         If _disposed Then Return
         _disposed = True
+        RaiseEvent Released(Me)
 
         ' Drop refs so large graphs become GC-eligible. The PreviewControl itself is owned
         ' by the host Form and is NOT disposed here.
@@ -910,8 +921,6 @@ Friend Class NpcRenderHost
         LastSkeletonInstance = Nothing
         LastShapeToSkel = Nothing
         CurrentBaseState = Nothing
-
-        If PristineDiffusePixels IsNot Nothing Then PristineDiffusePixels.Clear()
 
         ' HACER CURRENT EL CONTEXTO PROPIO ANTES DE BORRAR UN SOLO HANDLE GL.
         '

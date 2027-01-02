@@ -33,7 +33,7 @@ Public Class MainForm
     ''' LOADING (PrepareSkeleton) + caches stay in MainForm. IoC: overlay + host-provider delegates.</summary>
     Private ReadOnly _morphPoseResolver As NpcMorphPoseResolver
     ''' <summary>FaceTint compositor EXECUTION (face-tint compose + skin SoftLight/subsurface passes,
-    ''' pristine diffuse snapshot/rollback, live face-tint refresh). Owns the per-process
+    ''' rollback to the loader's textures, live face-tint refresh). Owns the per-process
     ''' _tintBytesCache. The skin-override live-preview fast-path stays in MainForm (coupled to
     ''' CollectArmoCandidates) and calls back into this resolver. IoC: ctx + materialResolver +
     ''' host-provider delegate + shared _appliedPresets.</summary>
@@ -494,7 +494,7 @@ Public Class MainForm
         SseFaceTintComposer.ClearCaches()
     End Sub
 
-    ' _renderHost.TintGpuCache, _renderHost.PristineDiffusePixels and the PristinePixels nested class moved to
+    ' _renderHost.TintGpuCache moved to
     ' NpcRenderHost so each preview surface owns its own caches.
 
     ' HDPT.DATA mapea sus flags POR POSICIÓN dentro del array de bits, no por el valor
@@ -553,6 +553,9 @@ Public Class MainForm
         ''' ChunkOmodFormID>0, SlotMask=0). Bypasea slot conflict resolution (mount via
         ''' socket, no via armor slot) y NO debe forzar SkinTint (ShouldForceSkinTint).</summary>
         Attachment = 3
+        ''' <summary>An art object (ArtObjectLaw): a model of its own hung from the actor. Fallout 4: the one an attached ARMA names; not in the biped's table: shown while one of its owners
+        ''' (<see cref="MeshCandidate.EffectOwners"/>) loads its model. Skyrim SE: the one a permanent ability shows (AbilityVisualsLaw), with no owner.</summary>
+        ArtObject = 4
     End Enum
 
     Friend Class MeshCandidate
@@ -586,6 +589,10 @@ Public Class MainForm
         ''' <summary>Servoarmadura §11.1: the candidate comes from a power armor piece (its ARMO, or the ARMO its chunk hangs from), so it obeys the
         ''' «Armor» box whatever its slot (NpcMeshCollector.ClassifyShapeCategory).</summary>
         Public EsDeServoarmadura As Boolean
+        ''' <summary>A piece of the actor puts it on (NPCVisualState.PutOnByPieces): it is part of the actor, no garment of its outfit, and the garments' boxes do not hide it (NpcMeshCollector.ClassifyShapeCategory).</summary>
+        Public PutOnByPiece As Boolean
+        ''' <summary>With <see cref="PutOnByPiece"/>: it takes slots of the actor's skin, so it is the skin the actor is seen with (a blood bug's) and has its box; a Mister Handy's flame takes none.</summary>
+        Public OverTheSkin As Boolean
         ''' <summary>The worn ARMO the candidate comes from: its own ARMA, or the ARMO whose Object Template brings the chunk (a power armor plate
         ''' draws through its OMOD chunks); 0 for the NPC's own pieces and head parts. Read by the harness ([pa-entry]: every worn piece is drawn).</summary>
         Public ArmoQueLoTrae As UInteger
@@ -656,6 +663,12 @@ Public Class MainForm
         ''' <summary>The skin texture a GARMENT left in the slot this ARMA's model hangs from (NpcMeshCollector.InstanciasDelAttach, from the attach's table): the one of its SkinTint shapes. 0 = no
         ''' garment wrote one there: the actor's skin.</summary>
         Public PielDeSuRanura As UInteger = 0UI
+        ''' <summary>For an ARMA: the ARTO it names (ArtObjectLaw.ArtObjectOf), 0 = none. For an art object: its own ARTO.</summary>
+        Public ArtObjectFormID As UInteger
+        ''' <summary>For an art object of Fallout 4: the attached ARMA that name its ARTO, one effect for all of them (0x140DBAC90); Nothing for an ability's and for any other candidate.</summary>
+        Public EffectOwners As List(Of MeshCandidate)
+        ''' <summary>Its NIF loaded and gave no shape the app draws (an empty model the ARMA uses to occupy its slots or to bring an art object). Written by NpcMeshCollector.LoadNifShapes.</summary>
+        Public ModelWithoutShapes As Boolean
         ''' <summary>Effective PartType: HDPT.PartType, falling back to the parent HNAM-chain
         ''' part type for sub-parts whose own PartType=0 (Misc). Used by skinning / FBNS
         ''' resolution / FaceTint candidacy where a Misc child of Face must behave Face-like.</summary>
@@ -703,12 +716,8 @@ Public Class MainForm
         ''' Set for HDPT type=7 Meatcaps (inner-mouth geometry occluded by teeth; vanilla CK declares
         ''' them but normally not visible in static pose). Filtered out in SelectWinningCandidates.</summary>
         Public Hide As Boolean = False
-        ''' <summary>HeadPart candidates only: True cuando un headwear aceptado oculta este head
-        ''' part por la occlusion matrix vanilla (Hair ocluido por HairTop/HairLong/FaceGenHead;
-        ''' FacialHair ocluido por FaceGenHead/Beard/Mouth; Eyebrows por FaceGenHead; HeadRear por
-        ''' HairTop AND (HairLong OR FaceGenHead)). Se acepta con flag (no se descarta) para que
-        ''' "Render headwear OFF" pueda destaparlo runtime.</summary>
-        Public IsOccludedByHeadwear As Boolean = False
+        ''' <summary>HeadPart candidates only: the slots its own mesh is tagged with, as the law of what the garments hide reads them (NpcMeshCollector.TagsDeCabezaDe, TapadoPorLoPuesto).</summary>
+        Public TagsDeCabeza As UInteger = 0UI
         ''' <summary>HeadPart candidates only: True cuando el candidato fue colectado via la
         ''' recursión HNAM de un parent (parentPartType≥0 en CollectHeadPartCandidate), no como
         ''' entry top-level de NPC.PNAM/RACE defaults. Vanilla engine renderiza HNAM-extras aunque
@@ -717,14 +726,6 @@ Public Class MainForm
         ''' addon, no su PartType. Contraejemplo: un hair cuya HNAM declara una hairline raw=3
         ''' (no Misc) — sin este flag cae en la rama Hair de occlusion y la gorra lo oculta.</summary>
         Public IsHnamExtra As Boolean = False
-        ''' <summary>Hair candidates {30,31} only: qué particiones (Top=v30−v31, Long=v31−v30) se ZAPEAN
-        ''' este render, según el modelo complementario main/hairline (ver <see cref="HairZapParts"/>).
-        ''' MAIN bajo gorra [30] → Top; MAIN bajo casco [30,31] cae en IsOccludedByHeadwear (hide entero).
-        ''' HAIRLINE bajo gorra [30] → Long (su top forehead queda); HAIRLINE bajo casco [30,31] → None
-        ''' (under-helmet, entera visible). Mutuamente excluyente con IsOccludedByHeadwear (full-mask 32
-        ''' u cobertura total del main). Plumbed a result.ShapeZapHairParts y consumido por
-        ''' HairTopZapResolver (render) + ButtonSaveSceneNif_Click (export compacta los zapeados).</summary>
-        Public ZapParts As HairZapParts = HairZapParts.None
     End Class
 
     Friend Class PreviewVariantDefinition
@@ -740,10 +741,21 @@ Public Class MainForm
         ''' <summary>When True, <see cref="CollectMeshCandidates"/> collects ONLY the outfit (skips Skin,
         ''' HeadParts and robot chunks) — used by the Edit Outfit "selected piece only" preview.</summary>
         Public OnlyOutfitCollect As Boolean = False
+        ''' <summary>The view shows the actor's effects and, in the bar, their notices. Fallout 4: every view, with the pieces that hang them. Skyrim SE, what its abilities do - their shader, their art objects -: not the views of a part of the actor: a piece by itself is on no
+        ''' actor, and the face by itself is not the whole body the texture is laid over (0x1415582E6..324).</summary>
+        Public ReadOnly Property ShowsEffects As Boolean
+            Get
+#If DEBUG Then
+                ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+                If NpcGateMutant.Activo("only-face-shows-effects") Then Return Not OnlyOutfitCollect
+#End If
+                Return Config_App.Current.Game <> Config_App.Game_Enum.Skyrim OrElse Not OnlyOutfitCollect AndAlso Not OnlyFaceCollect
+            End Get
+        End Property
         ''' <summary>Preview-only: collect THIS ARMA even if its race doesn't match the actor's
         ''' (<see cref="NpcRenderHost.RaceFilterBypassArmaFormID"/>). 0 = the engine rule applies to every ARMA.</summary>
         Public RaceFilterBypassArmaFormID As UInteger = 0UI
-        Public ReadOnly Warnings As New List(Of String)
+        Public ReadOnly Warnings As New List(Of ResolutionNotice)
     End Class
 
     Friend Class TemplateDependencyEdge
@@ -800,6 +812,8 @@ Public Class MainForm
 
     Friend Class PreviewResolutionResult
         Public ReadOnly Shapes As New List(Of IRenderableShape)
+        ''' <summary>Skyrim SE: the shader an ability keeps on the actor's body (NPCVisualState.AbilityVisuals), Nothing without one. Every NIF of the actor carries it (Nifcontent_Class_Manolo.ActorShader).</summary>
+        Public ActorShader As ActorEffectShader
         ''' <summary>pre-S7 paso 7a (rev7a-04): the actor's instance this render sealed on its candidates (NpcMeshCollector.InstanciaDelActor;
         ''' Nothing = none). The skin's fast path reads it from the host's LastRenderData: it does not build it again (no draw of the session's
         ''' generator from a gesture that is not a draw, and the same instance as the full render).</summary>
@@ -807,11 +821,14 @@ Public Class MainForm
         ''' <summary>Every NIF the collector loaded for the preview, also one that gives no shape (S5 X16: the preview lists the shapes
         ''' its loader leaves out - RenderRequest.SourceNifs -, as with the pieces that do give shapes).</summary>
         Public ReadOnly SourceNifs As New List(Of Nifcontent_Class_Manolo)
+        ''' <summary>The skin's and the worn ARMA whose model loaded, WITH SHAPES OR NOT, in the attach's order (the skin first): what the biped's writer walks (NpcRenderHost.ConstruirAdjuntos) and
+        ''' what brings the art objects. Written by NpcMeshCollector.LoadNifShapes and by the skin's fast path (CambiarAdjunto).</summary>
+        Public ReadOnly AttachedCandidates As New List(Of MeshCandidate)
         ''' <summary>S5 F2.1: each drawn head part's position in its list, by HDPT FormID (NpcMeshCollector.HeadPartPositionsOf), read by the
         ''' writer of IRenderableShape.ActorAssembly (NpcRenderHost.ApplyRenderToggleVisibility).</summary>
         Public ReadOnly HeadPartPositions As New Dictionary(Of UInteger, Integer)
         Public SkeletonKey As String = ""
-        Public ReadOnly Warnings As New List(Of String)
+        Public ReadOnly Warnings As New List(Of ResolutionNotice)
         ''' <summary>Shape reference -> mesh dictionary key path (for TRI file lookup).</summary>
         Public ReadOnly MeshDictKeys As New Dictionary(Of IRenderableShape, String)
         ''' <summary>Camino head-bake (gate ON): shape del NIF PLANO -> dictKey de su hermano
@@ -835,10 +852,8 @@ Public Class MainForm
         ''' <summary>Per-shape categoría para toggles diagnósticos de visibilidad. Ver
         ''' ApplyRenderToggleVisibility.</summary>
         Public ReadOnly ShapeCategory As New Dictionary(Of IRenderableShape, ShapeRenderCategory)
-        ''' <summary>Per-shape: True cuando el shape proviene de un HeadPart ocluido por algún
-        ''' headwear aceptado (occlusion matrix vanilla — pelo bajo casco, etc.). Usado por
-        ''' ApplyRenderToggleVisibility: con "Render headwear" ON el head part ocluido se oculta;
-        ''' OFF lo destapa para mostrar el pelo/barba/etc bajo el headwear oculto.</summary>
+        ''' <summary>Per-shape: True while the garments IN VIEW hide the whole head part it comes from (NpcMeshCollector.TapadoPorLoPuesto: hair under a helmet, a head inside a power armor's). Written each
+        ''' time a box changes, by NpcRenderHost.DecidirLaCabeza, its one writer.</summary>
         Public ReadOnly ShapeOccludedByHeadwear As New Dictionary(Of IRenderableShape, Boolean)
         ''' <summary>Per-shape: the OWN worn biped-slot mask of the candidate this shape came from
         ''' (bit N-30 = biped slot N).
@@ -888,13 +903,10 @@ Public Class MainForm
         ''' cualquier otra y también gana slots. Ver NpcRenderHost.ApplyRenderToggleVisibility (mapa de
         ''' dueños por-slot SSE, pase 0).</summary>
         Public ReadOnly ShapePriority As New Dictionary(Of IRenderableShape, Integer)
-        ''' <summary>Per-shape occlusion group id (uno por candidate; todas sus shapes comparten el mismo).
-        ''' ⛔ YA NO ES el mecanismo de "un ítem nunca se ocluye a sí mismo": esa rama —el OR de los OTROS
-        ''' grupos— se fue cuando la oclusión pasó a resolverse por DUEÑO DE SLOT (identidad de model path,
-        ''' NpcMeshCollector.TablaDeDuenosPorSlot), donde el self-exclude sale por construcción. Hoy este id
-        ''' sólo sirve como clave para deduplicar el aporte de un candidate a `groupSlots`, o sea a
-        ''' `occupiedVisible`, que es el análogo de la máscara worn del motor.</summary>
-        Public ReadOnly ShapeSlotGroup As New Dictionary(Of IRenderableShape, Integer)
+        ''' <summary>THE GARMENTS THE ACTOR WEARS, in the order of the tournament's winners: each ARMO's BOD2, whatever its models bring, and its ARMA (their categories say which box shows it).
+        ''' The engine's worn mask walks the inventory before any model loads (FO4 0x14051F530, SSE 0x14022B5A0). Written only by NpcMeshCollector.SeleccionDeLaVista; read by
+        ''' NpcRenderHost.ConstruirAdjuntos.</summary>
+        Public WornGarments As New List(Of (EquipMask As UInteger, Addons As List(Of MeshCandidate)))
         ''' <summary>The biped slot THIS NPC's race reserves for the Pipboy, as a slot-30-relative bit mask,
         ''' from RACE.DATA 'Pipboy Biped Object' via
         ''' <see cref="RaceUtil.RacePipboyMask"/>. Es dato POR RAZA, no la constante 60. Lo consume el
@@ -902,9 +914,6 @@ Public Class MainForm
         ''' saca ese bit de la máscara worn — ver NpcRenderHost).
         ''' 0 when the race declares None, and always 0 on Skyrim (no such field; slot 60 is generic there).</summary>
         Public PipboySlotMask As UInteger = 0UI
-        ''' <summary>Monotonic seed for <see cref="ShapeSlotGroup"/> ids. LoadNifShapes runs once per
-        ''' candidate; it claims one id per call via the post-increment below.</summary>
-        Public OcclusionGroupSeq As Integer = 0
         ' ⛔ ACA VIVIA `HeadOcclusionMask`, la UNION plana de los tres canales (A|B|B+1|C) que el render le
         ' aplicaba igual a todo head-part. Se borro, no se dejo al lado del modelo nuevo: el motor NO aplica
         ' una union —el driver 0x140506460 recorre los canales por separado y cada uno va a un TIPO distinto
@@ -945,9 +954,8 @@ Public Class MainForm
         ''' A diferencia de ShapeOccludedByHeadwear (oculta la mesh entera), esto zapea SÓLO los vértices
         ''' de la(s) partición(es) indicada(s). Consumido por HairTopZapResolver (emite un canal de zap
         ''' con la unión de los vertex-sets) y por ButtonSaveSceneNif_Click (compacta los vértices
-        ''' zapeados al exportar, agnóstico a la partición). Gated por "Render headwear": OFF descarta el
-        ''' zap (BuildCompositeMorphResolver no engancha el resolver) y la mesh se destapa entera, igual
-        ''' que el resto de la oclusión. Shapes ausentes / con valor None no tienen zap.</summary>
+        ''' zapeados al exportar, agnóstico a la partición). By the garments in view, as <see cref="ShapeOccludedByHeadwear"/> and with it (NpcRenderHost.DecidirLaCabeza); HairTopZapResolver reads this same
+        ''' dictionary in every morph pass. Shapes ausentes / con valor None no tienen zap.</summary>
         Public ReadOnly ShapeZapHairParts As New Dictionary(Of IRenderableShape, HairZapParts)
         ''' <summary>Per-shape: clasificación de meatcap. Confirmed (enum NIF SECTIONCAP/TORSOCAP)
         ''' o Tentative (BS-OS-only, userSlotID 100/102/103) → la shape es geometría interna del
@@ -1113,6 +1121,13 @@ Public Class MainForm
         ''' <summary>Servoarmadura: the plates drawn from the stand (anchored like the outfit's realization: kept while the stand is the same, drawn
         ''' again when the NPC is resolved again). Not public: the bake does not see PFRN (§2), so render and bake are not compared on it.</summary>
         Friend PlacasDelMueble As PlacasSorteadas
+        ''' <summary>What the actor's pieces put on it (ForcedInventoryLaw), drawn: anchored like the stand's plates, kept while its pieces ask for the same. Not public, as they: the bake is a head's
+        ''' business and does not see it.</summary>
+        Friend ForcedItems As ForcedItems
+        ''' <summary>Skyrim SE: what the actor's permanent abilities show on it (AbilityVisualsLaw), from the leaf of its Spell List slot. Not public, as they: the bake does not see it.</summary>
+        Friend AbilityVisuals As IReadOnlyList(Of AbilityVisualsLaw.Visual) = Array.Empty(Of AbilityVisualsLaw.Visual)()
+        ''' <summary>The worn ARMO that came from <see cref="ForcedItems"/> alone (not the outfit's too), at the end of <see cref="LoadoutArmorFormIDs"/>. Written only by VestirParaRender.</summary>
+        Friend PutOnByPieces As IReadOnlyList(Of UInteger) = Array.Empty(Of UInteger)()
         ''' <summary>pre-S7 paso 6 (rev6-13; rv-66, pre_s7\propuesta_pre_s7.md:603; rev6-36): per worn ARMO that came through LVLI of the
         ''' outfit, the context of ITS RESULT of the leveled-list law (LeveledListLaw.Calcular: the innermost roll's level or the epic one, the
         ''' epic flag, the LLKC pairs in the engine's order, 0x140316CD0) - what the alta 0x140504040 hands to 0x140502C70 (0x140504419..445).
@@ -1158,7 +1173,7 @@ Public Class MainForm
         ''' <summary>pre-S7 paso 6 (P-LTPT, rv-84): the anchored legendary template (LTPT), 0 = none. Never drawn.</summary>
         Public Legendaria As UInteger
         ''' <summary>pre-S7 paso 6: the notices of this resolution (an anchor that could not come out and was re-rolled, P6-2 / rv-87).</summary>
-        Public Avisos As New List(Of String)
+        Public Avisos As New List(Of ResolutionNotice)
         Public WeightThin As Single
         Public WeightMuscular As Single
         Public WeightFat As Single
@@ -1380,24 +1395,12 @@ Public Class MainForm
 
     ''' <summary>Toggle "Render headwear". OFF oculta cualquier prenda de cabeza/cara (helmets,
     ''' caps, glasses, bandanas, masks — Outfit con bits 30-32/46-49 puros) Y destapa los head parts
-    ''' que estaban ocluidos por la occlusion matrix vanilla (pelo bajo casco, barba bajo gas mask,
-    ''' etc.). Replica el efecto in-game de quitar el headgear.</summary>
+    ''' que ésas tapaban (pelo bajo casco, barba bajo gas mask, etc.). What another box shows keeps hiding what it covers: a power armor's helmet, a hooded suit.</summary>
     Private Sub CheckBoxRenderHeadwear_CheckedChanged(sender As Object, e As EventArgs) Handles CheckBoxRenderHeadwear.CheckedChanged
         UniversoDeLaCarga.Tocado("MainForm.CheckBoxRenderHeadwear_CheckedChanged")
         If _renderHost Is Nothing Then Return
         _renderHost.Toggles = RenderToggles.FromMainCheckBoxes(Me)
-        ' Rebuild + re-apply morphs so the hair-top zap follows the toggle: headwear ON re-injects the
-        ' zap channel (corona zapeada), OFF drops the HairTopZapResolver and ApplyMorphPlan clears the
-        ' mask next pass (corona destapada). Same granular Intent.MarkDirty(Morphs) path the vertex-
-        ' morph checkboxes use — no full reload. ApplyRenderToggleVisibility still runs afterwards to
-        ' hide/show the headwear meshes themselves and the fully-occluded head parts.
-        If _renderHost.LastRenderedState IsNot Nothing AndAlso _renderHost.LastRenderData IsNot Nothing Then
-            Dim newResolver = BuildCompositeMorphResolver(_renderHost.LastRenderedState, _renderHost.LastRenderData)
-            Dim intent = _previewControl.Intent
-            intent.MorphResolver = newResolver
-            intent.MarkDirty(RenderDirtyFlags.Morphs, _renderHost.LastRenderData.Shapes)
-            _previewControl.InvalidateRender()
-        End If
+        ' the hair's cut follows the garments in view: ApplyRenderToggleVisibility decides it for every box
         _renderHost.ApplyRenderToggleVisibility()
     End Sub
 
@@ -1920,7 +1923,7 @@ Public Class MainForm
 
     ''' <summary>The notice of a clip that is not played, in the status bar, with the text it covered: the next clip that plays, or "(None - static)", takes it away
     ''' (<see cref="QuitarAvisoDeClip"/>).</summary>
-    Private _avisoDeClip As String, _estadoAntesDelAviso As String
+    Private _avisoDeClip As String, _estadoAntesDelAviso As String, _globoAntesDelAviso As String
 
     Private Sub AvisarClipNoReproducido(aviso As String)
         QuitarAvisoDeClip()
@@ -1929,14 +1932,17 @@ Public Class MainForm
         ' CierreEnLoteNpcGate --mode clip-notice directed mutant: the abort says nothing on screen (the app before 19-dec)
         If NpcGateMutant.Activo("clip-notice-silent") Then Return
 #End If
-        _estadoAntesDelAviso = ToolStripStatusLabel1.Text
+        _estadoAntesDelAviso = ToolStripStatusLabel1.Text : _globoAntesDelAviso = ToolStripStatusLabel1.ToolTipText
         ' the combo shows the clip that was asked for and the view keeps the pose it had: the notice says it
         _avisoDeClip = aviso & If(aviso.EndsWith("."c), "", ".") & " The view keeps its previous pose."
         SetStatus(_avisoDeClip)
     End Sub
 
     Private Sub QuitarAvisoDeClip()
-        If _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip Then SetStatus(_estadoAntesDelAviso)
+        If _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip Then
+            SetStatus(_estadoAntesDelAviso)
+            ToolStripStatusLabel1.ToolTipText = _globoAntesDelAviso
+        End If
         _avisoDeClip = Nothing
     End Sub
 
@@ -1971,30 +1977,18 @@ Public Class MainForm
         ' Clip seleccionado = PAUSADO en frame 0 (no es "playing"). PlayingAnimation sigue la lógica
         ' del botón Play (True solo al reproducir), igual que WM — si no, el RenderTimer queda parado
         ' en pausa y no se puede rotar/zoom. Acá NO se setea True.
-        ' El motor NO reproduce el tramo que el hkbClipGenerator recorta (cropStart/cropEnd), ni loopea un
-        ' clip PING_PONG: rebota. Las dos cosas las resuelve el player; acá solo se le pasan los SEGUNDOS
-        ' declarados y se lee el rango que salga. ⛔ Este metodo NO divide: toda la aritmetica vive en
-        ' SetPlayableRange, para que el snap y el clamp esten en un solo lugar.
-        _animPlayer.SetPlayableRange(clip.CropStartLocalTime, clip.CropEndLocalTime)
+        ' El archivo se reproduce ENTERO (la lista no ofrece recortes: decision del usuario del 31-dic); un clip PING_PONG no loopea, rebota: lo resuelve el player.
         _animPlayer.PingPong = clip.IsPingPong
-        Dim primerFrame = _animPlayer.FirstPlayableFrame
-        Dim ultimoFrame = _animPlayer.LastPlayableFrame
+        Dim ultimoFrame = Math.Max(0, _animPlayer.FrameCount - 1)
         _animSuppress = True
-        ' ⛔ Maximum PRIMERO: el setter de Minimum hace `If _maximum < _minimum Then _maximum = _minimum`
-        ' (TinySliderTextBox.vb:104), asi que subir el minimo con el maximo viejo abajo lo ARRASTRA. Y el
-        ' setter de Value levanta ValueChanged (:146): por eso las tres van dentro del mismo _animSuppress.
+        ' El setter de Value levanta ValueChanged (TinySliderTextBox.vb:146): por eso las tres van dentro del mismo _animSuppress.
         SliderAnimFrame.Maximum = ultimoFrame
-        SliderAnimFrame.Minimum = primerFrame
-        SliderAnimFrame.Value = primerFrame
+        SliderAnimFrame.Minimum = 0
+        SliderAnimFrame.Value = 0
         _animSuppress = False
-        ' ⛔ > Minimum, no > 0: con crop el minimo deja de ser 0, y un clip cuyo rango honrado sea de UN
-        ' solo frame en un indice > 0 habilitaria Play sobre algo congelado (OnAppIdle girando en Sleep(1)).
-        ' Medido: 155 de 212 clips con crop dejan Minimum > 0, y hay 3 clips vanilla con rango de 1 frame
-        ' (Actors\LibertyPrime\Animations\Idle.hkx, clips Equip y Unequip). Que esos queden sin transporte
-        ' es engine-faithful: el motor tampoco tiene nada que reproducir ahi.
-        SliderAnimFrame.Enabled = ultimoFrame > primerFrame
-        NumericAnimFrameMs.Enabled = ultimoFrame > primerFrame
-        ButtonAnimPlay.Enabled = ultimoFrame > primerFrame
+        SliderAnimFrame.Enabled = ultimoFrame > 0
+        NumericAnimFrameMs.Enabled = ultimoFrame > 0
+        ButtonAnimPlay.Enabled = ultimoFrame > 0
         ' Velocidad AUTORADA del clip. ⛔ La ley de "que velocidad se reproduce de verdad" (0/NaN/Inf => x1,
         ' el resto tal cual CON SIGNO) vive en UN solo lugar: BehaviorClipEnumerator.VelocidadEfectiva, que
         ' deja el resultado en clip.VelocidadReproduccion. Es la MISMA que usa la clave del dedup. Repetirla
@@ -2002,7 +1996,7 @@ Public Class MainForm
         ' reproducen igual (o al reves) y ningun gate lo veria.
         _animClipSpeed = CDbl(clip.VelocidadReproduccion)
         ApplyAnimPlaybackInterval()   ' FPS por defecto = FPS nativo × playbackSpeed (editable después)
-        ApplyAnimFrame(primerFrame)
+        ApplyAnimFrame(0)
         ' Al cambiar de clip, re-encuadra la cámara RESPETANDO los flags de cámara (Settings_Camara:
         ' FreezeCamera / ResetZoom / ResetAngles) — igual que WM/el pipeline en selección. ResetCamera()
         ' sin Force honra esos flags (si FreezeCamera está on, no toca la cámara).
@@ -2342,7 +2336,7 @@ Public Class MainForm
         ' Se limpian los caracteres que no sobreviven a un nombre de pose (la flecha y el punto medio).
         ' the mirrored entry keeps its words without the parentheses the name adds around the suffix
         Dim rotulo = If(clip Is Nothing OrElse clip.Generador Is Nothing, "", BehaviorClipEnumerator.RotuloDeEspejos(clip.Generador.CuantosEspejos))
-        Dim v = If(clip Is Nothing, "", clip.VarianteSufijo).Replace(" · ", " ").Replace("◀", "rev").Replace("↔", "pp")
+        Dim v = If(clip Is Nothing, "", clip.VarianteSufijo).Replace(" · ", " ").Replace("◀ reversed", "reversed").Replace("◀", "reversed").Replace("↔ ", "")
         If rotulo <> "" Then v = v.Replace(rotulo, rotulo.Trim("("c, ")"c))
         v = v.Trim()
         Return If(v = "", $"{nm}_f{frame}", $"{nm} ({v})_f{frame}")
@@ -2522,6 +2516,8 @@ Public Class MainForm
         ' already exist. The Func delegates below are lazy (not invoked here); _appliedPresets and
         ' _lvlnDataCache are field initializers (already set before the ctor body runs).
         _pluginManager = pluginManager
+        AddHandler Config_App.RenderEffectsChanged, AddressOf ReescribirLineaDeLaVista
+        AddHandler Disposed, Sub() RemoveHandler Config_App.RenderEffectsChanged, AddressOf ReescribirLineaDeLaVista
         ' ⛔ LAS FOTOS Y LA SEDE, ANTES DEL CONTEXTO. El contexto recibe la sede por constructor (ver
         ' NpcRenderContext.HeadParts), así que tiene que existir antes. Las otras cinco fotos siguen
         ' armándose más abajo, donde estaban, porque sus resolvedores se cablean por campo.
@@ -2947,8 +2943,8 @@ Public Class MainForm
     ''' y la cara sale oscura. La libreria levanta SkinningModeToggled justo para que la app
     ''' re-corra SU pipeline, y no lo escuchaba nadie.</para>
     ''' <para>Fix: se re-arma el hook post-upload; cuando el re-render de geometria termina con las texturas
-    ''' listas, la libreria lo dispara SYNC y ahi se restaura el pristine y se RE-COMPONE el face-tint sobre el
-    ''' MaterialData nuevo, in-place y sin recargar el NIF. Si el refresh liviano no puede (sin pristine), cae a
+    ''' listas, la libreria lo dispara SYNC y ahi se repone lo que subio el loader y se RE-COMPONE el face-tint sobre el
+    ''' MaterialData nuevo, in-place y sin recargar el NIF. Si el refresh liviano no puede (sin estado o sin contexto), cae a
     ''' una recarga completa de ESE host. Un handler por (control, host).</para></summary>
     Friend Sub HookSkinningToggleRefresh(ctl As PreviewControl, host As NpcRenderHost)
         If ctl Is Nothing OrElse host Is Nothing Then Return
@@ -2963,7 +2959,7 @@ Public Class MainForm
                         ' Si se disparó una request nueva (cambio de NPC en algún host) entretanto, no tocar nada.
                         If capturedVersion <> _previewRequestVersion Then Return
                         If RefreshFaceTintLivePreview(host) Then Return
-                        ' No se pudo refrescar in-place (sin estado/pristine) ⇒ recarga completa de ESTE host.
+                        ' No se pudo refrescar in-place (sin estado o sin contexto) ⇒ recarga completa de ESTE host.
                         Dim st = host.LastRenderedState
                         If st Is Nothing Then Return
                         Dim fid = If(st.ModelSourceFormID <> 0UI, st.ModelSourceFormID, st.FormID)
@@ -3695,7 +3691,6 @@ Public Class MainForm
     ''' intact). Returns 0 if the NPC has no resolvable HCLF anywhere up the chain.</summary>
     Friend Function ResolveEffectiveHairColorFormID(npcFormID As UInteger) As UInteger
         If npcFormID = 0UI Then Return 0UI
-        Dim warnings As New List(Of String)
         ' Lo llama EditFace_Form para pre-seleccionar el combo de color. Sin el ancla hacia su PROPIO
         ' sorteo de la LVLN y el swatch mostraba el pelo de una hoja distinta a la del preview.
         ' pre-S7 paso 6d (rv6-09): la fuente de Traits por la politica de hoja de la app (HojaDeListaPara: la hoja de la ranura Traits
@@ -4800,14 +4795,13 @@ Public Class MainForm
     ''' <see cref="NpcMeshCollector.EmisionDeArmo"/>, que trae el porqué y el límite declarado.</summary>
     Friend Function EmisionDeArmo(armoFid As UInteger, state As NPCVisualState,
                                   Optional ctx As ObjectTemplateSelectorLaw.Contexto = Nothing) _
-            As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger,
-                GeometryMask As UInteger, OcclusionMask As UInteger)
+            As (Dibuja As Boolean, Compite As Boolean, EquipMask As UInteger, OcclusionMask As UInteger)
         ' pre-S7 paso 6d (user decision of 9-dic, pre_s7\decisiones_usuario.md:143): a garment without an election takes the one of the
         ' session's store (NpcStateResolver.EleccionDePrendaSinEleccion); if the stored one could no longer come out it is drawn again and
         ' the notice goes to the bar, as the view's (P6-2)
-        Dim avisos As New List(Of String)
+        Dim avisos As New List(Of ResolutionNotice)
         Dim r = _meshCollector.EmisionDeArmo(armoFid, state, ctx, avisos)
-        If avisos.Count > 0 Then SetStatus(String.Join(" | ", avisos))
+        If avisos.Count > 0 Then SetStatus("", avisos)
         Return r
     End Function
 
@@ -4938,9 +4932,11 @@ Public Class MainForm
         ' archivo. `ArmoDraftParaRender` es el mismo que consulta el render (foto primero).
         ' rev6-36 (diseno §3.6): the leveled item of a draft is drawn with the law, at the session's List level (N = the player's, P36-1)
         ' and on the session's generator; stable until its Reroll (the draft caches it)
-        Return OutfitResolver.SampleItemWithKeywords(fid, _pluginManager, NpcStateResolver.Generador, NpcStateResolver.NivelDeLaSesion,
-                                                     leveledResolver:=AddressOf ResolveLeveledDraftView,
-                                                     armoResolver:=AddressOf ArmoDraftParaRender)
+        Dim avisos As New List(Of ResolutionNotice), sorteo As New SorteoDePrendas(avisos)
+        sorteo.AddRange(OutfitResolver.SampleItemWithKeywords(fid, _pluginManager, NpcStateResolver.Generador, NpcStateResolver.NivelDeLaSesion, avisos,
+                                                              leveledResolver:=AddressOf ResolveLeveledDraftView,
+                                                              armoResolver:=AddressOf ArmoDraftParaRender))
+        Return sorteo
     End Function
 
     ''' <summary>Determinista: TODOS los ARMO terminales que una lista por nivel puede producir —reales
@@ -6057,6 +6053,8 @@ Public Class MainForm
         ''' <summary>pre-S7 paso 6 (rev6-13): per ARMO, the chain of LVLI it came out of with its LLKC (keyword, chance) pairs, the outermost
         ''' list winning (OutfitArmorPick.Camino); no entry = the outfit brings it directly. The Object Template selector's context.</summary>
         Public SampledArmorCaminos As New Dictionary(Of UInteger, CaminoDeLvli)
+        ''' <summary>What this realization could not find (OutfitResolver); for a draft, its garments that are not there (AvisosDelBorrador). The view says it (AvisarDelAtuendo).</summary>
+        Public Avisos As New List(Of ResolutionNotice)
         ''' <summary>pre-S7 paso 6 §3t (user decision of 10-dic, pre_s7\decisiones_usuario.md:148, «Conservar el atuendo»): the entry was built
         ''' from an outfit DRAFT (AddOutfitEntryIfPresent), not drawn from a record's OTFT. A draft entry is never kept by a gesture that is not
         ''' a draw: it is rebuilt from the draft, whose leveled items keep their own cached realization (stable until Reroll), so rebuilding
@@ -6082,6 +6080,7 @@ Public Class MainForm
                 .OutfitFormID = Me.OutfitFormID,
                 .SampledArmorFormIDs = New List(Of UInteger)(Me.SampledArmorFormIDs),
                 .SampledArmorCaminos = New Dictionary(Of UInteger, CaminoDeLvli)(Me.SampledArmorCaminos),
+                .Avisos = New List(Of ResolutionNotice)(Me.Avisos),
                 .DelBorrador = Me.DelBorrador,
                 .Nivel = Me.Nivel,
                 .Version = Me.Version
@@ -6107,6 +6106,16 @@ Public Class MainForm
         Public Sub New(mueble As UInteger, picks As IEnumerable(Of OutfitArmorPick))
             Me.Mueble = mueble
             Me.Picks = picks.ToList().AsReadOnly()
+        End Sub
+    End Class
+
+    ''' <summary>What the pieces of an actor put on it (ForcedInventoryLaw): the operations its instance asked for, and the list they left - the leveled lists drawn once. Immutable.</summary>
+    Friend NotInheritable Class ForcedItems
+        Public ReadOnly Operations As IReadOnlyList(Of (Operation As Byte, Item As UInteger))
+        Public ReadOnly Items As IReadOnlyList(Of UInteger)
+        Public Sub New(operations As IEnumerable(Of (Operation As Byte, Item As UInteger)), items As IEnumerable(Of UInteger))
+            Me.Operations = operations.ToList().AsReadOnly()
+            Me.Items = items.ToList().AsReadOnly()
         End Sub
     End Class
 
@@ -6875,7 +6884,7 @@ Public Class MainForm
                 gesto = _stateResolver.SortearListaDelArbol(lvlnData)
             End If
             ' rv-87: the node's leaf could not come out at the new «List level» and was rolled again: its notice goes with the gesture's
-            If avisoPrevio IsNot Nothing Then gesto = New NpcStateResolver.GestoDeLista(gesto.Hoja, gesto.Contexto, {avisoPrevio}.Concat(gesto.Avisos).ToList())
+            If avisoPrevio IsNot Nothing Then gesto = New NpcStateResolver.GestoDeLista(gesto.Hoja, gesto.Contexto, {ResolutionNotice.Info(avisoPrevio)}.Concat(gesto.Avisos).ToList())
             Dim pickedFormID = gesto.Hoja
             ' pre-S7 paso 6e: the leaf the bar's «Variant» shows for this list (RearmarVariant), and whether it was chosen by hand in it
             ' (rev6e-11: NumericListLevel_ValueChanged keeps an «[after quest]» leaf only if so)
@@ -6885,7 +6894,7 @@ Public Class MainForm
                 ' pre-S7 paso 6c (P-LVLN, propuesta §2.10.4): SSE «no actor» (the reference is deleted, 0x1401DCEE0): the view shows nothing
                 ' and the notice
                 ClearPreviewImmediate()
-                SetStatus(If(gesto.Avisos.Count > 0, String.Join(" | ", gesto.Avisos), $"No NPCs found in {lvlnData.EditorID}"))
+                SetStatus(If(gesto.Avisos.Count > 0, "", $"No NPCs found in {lvlnData.EditorID}"), gesto.Avisos)
                 Return
             End If
 
@@ -6996,6 +7005,7 @@ Public Class MainForm
         Dim conMueble = MuebleQueSeVe(_renderHost.CurrentBaseState, _renderHost) <> 0UI
         If Not hasOutfit AndAlso Not hasObte AndAlso Not conMueble Then Return
         If conMueble Then _renderHost.CurrentBaseState.PlacasDelMueble = Nothing
+        _renderHost.CurrentBaseState.ForcedItems = Nothing      ' and the leveled lists of what its pieces put on it
 
         If hasOutfit Then
             Dim draft = TryGetOutfitDraft(entry.OutfitFormID)
@@ -7015,13 +7025,12 @@ Public Class MainForm
                 entry.SampledArmorCaminos = proy.Caminos
             Else
                 ' Real OTFT: draw the outfit again with the leveled-list law (rev6-36), on the session's generator at the session's List level
-                Dim warnings As New List(Of String)
+                Dim warnings As New List(Of ResolutionNotice)
                 Dim picks = OutfitResolver.SampleOutfitWithKeywords(entry.OutfitFormID, _pluginManager, NpcStateResolver.Generador,
                                                                     NpcStateResolver.NivelDeLaSesion, warnings)
                 entry.SampledArmorFormIDs = picks.Select(Function(p) p.ArmoFormID).ToList()
                 entry.SampledArmorCaminos = CaminosDe(picks)
-                For Each w In warnings
-                Next
+                entry.Avisos = warnings
             End If
         End If
 
@@ -7642,13 +7651,19 @@ Public Class MainForm
             If _previewControl IsNot Nothing Then form.ActiveViewSize = _previewControl.ClientSize
             AddHandler form.LightsChanged, AddressOf OnLightRigChanged
             AddHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+            AddHandler form.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             Try
                 form.ShowDialog(Me)
             Finally
                 RemoveHandler form.LightsChanged, AddressOf OnLightRigChanged
                 RemoveHandler form.RenderSettingsChanged, AddressOf OnRenderSettingsChanged
+                RemoveHandler form.GlowCutoffChanged, AddressOf OnGlowCutoffChanged
             End Try
         End Using
+    End Sub
+
+    Private Sub OnGlowCutoffChanged()
+        If _previewControl IsNot Nothing AndAlso Not _previewControl.IsDisposed Then _previewControl.FrameForGlowCutoff()
     End Sub
 
     Private Sub OnLightRigChanged()
@@ -7731,26 +7746,29 @@ Public Class MainForm
     ''' de una prenda y esta funcion no la toca. La rama de abajo es solo para "no hay entrada".</para></summary>
     Friend Function PrendasParaRender(state As NPCVisualState, host As NpcRenderHost) _
             As (Armos As List(Of UInteger), Caminos As Dictionary(Of UInteger, CaminoDeLvli))
+        Dim e = EntradaParaRender(state, host)
+        If e Is Nothing Then Return (New List(Of UInteger), New Dictionary(Of UInteger, CaminoDeLvli))
+        Return (e.SampledArmorFormIDs, e.SampledArmorCaminos)
+    End Function
+
+    ''' <summary>The realization <see cref="PrendasParaRender"/> dresses the view with, with its notices; Nothing without an outfit.</summary>
+    Private Function EntradaParaRender(state As NPCVisualState, host As NpcRenderHost) As OutfitComboEntry
         Dim entry As OutfitComboEntry = Nothing
         If host IsNot Nothing Then entry = SelectedOutfitEntryForHost(host)
-        If entry IsNot Nothing Then Return (entry.SampledArmorFormIDs, entry.SampledArmorCaminos)
-        Dim vacio = (New List(Of UInteger), New Dictionary(Of UInteger, CaminoDeLvli))
-        If state Is Nothing Then Return vacio
+        If entry IsNot Nothing OrElse state Is Nothing Then Return entry
         ' ⛔⛔ UNA SOLA REALIZACION, Y ESTABLE. Resolver aca vuelve a SORTEAR la OTFT con listas por nivel, asi
         ' que hacerlo en cada render cambiaba las prendas solo. Se sortea UNA vez por atuendo y se reusa hasta
         ' que se instalen entradas nuevas (ahi `OlvidarRespaldoDeRealizacion` la da de baja).
         Dim clave = If(state.DefaultOutfitFormID <> 0UI, state.DefaultOutfitFormID, state.SleepOutfitFormID)
-        If clave = 0UI Then Return vacio
+        If clave = 0UI Then Return Nothing
         Dim guardada As OutfitComboEntry = Nothing
         SyncLock _respaldoDeRealizacion
-            If _respaldoDeRealizacion.TryGetValue(clave, guardada) AndAlso guardada IsNot Nothing Then
-                Return (guardada.SampledArmorFormIDs, guardada.SampledArmorCaminos)
-            End If
+            If _respaldoDeRealizacion.TryGetValue(clave, guardada) AndAlso guardada IsNot Nothing Then Return guardada
         End SyncLock
         Dim entradas = BuildOutfitComboEntries(state)
         Dim elegida = entradas.FirstOrDefault(Function(e) e.SlotKind = OutfitSlotKind.DefaultOutfit)
         If elegida Is Nothing Then elegida = entradas.FirstOrDefault()
-        If elegida Is Nothing Then Return vacio
+        If elegida Is Nothing Then Return Nothing
         SyncLock _respaldoDeRealizacion
             ' Si otro render llego primero, gana el suyo: los dos tienen que dibujar LO MISMO.
             If _respaldoDeRealizacion.TryGetValue(clave, guardada) AndAlso guardada IsNot Nothing Then
@@ -7759,8 +7777,38 @@ Public Class MainForm
                 _respaldoDeRealizacion(clave) = elegida
             End If
         End SyncLock
-        Return (elegida.SampledArmorFormIDs, elegida.SampledArmorCaminos)
+        Return elegida
     End Function
+
+    ''' <summary>The garments an outfit being edited names and the load order does not have (user decision of 31-dec-2026), with the texts the saved outfit has (OutfitResolver.NoGarmentNotice).
+    ''' What one of its leveled lists names and is not there comes with the draw the draft keeps of it (SorteoDePrendas).</summary>
+    Private Function AvisosDelBorrador(draft As OutfitDraft) As List(Of ResolutionNotice)
+        Dim r As New List(Of ResolutionNotice)
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-draft]'s directed mutant: the draft says nothing, as before
+        If NpcGateMutant.Activo("draft-garment-untold") Then Return r
+#End If
+        Dim prendas = draft.Prendas()
+        For i = 0 To prendas.Count - 1
+            If IsLeveledItem(prendas(i)) Then
+                Dim sorteo = TryCast(draft.RealizacionEn(i), SorteoDePrendas)
+                If sorteo IsNot Nothing Then r.AddOnce(sorteo.Avisos)
+            Else
+                Dim falta = OutfitResolver.NoGarmentNotice(prendas(i), _pluginManager, AddressOf ArmoDraftParaRender)
+                If falta IsNot Nothing Then r.AddOnce(falta)
+            End If
+        Next
+        Return r
+    End Function
+
+    ''' <summary>What the outfit of the view is missing, for the bar: the notices of its realization, and the NPC's own outfit when the load order does not have it - then it has no entry
+    ''' (AddOutfitEntryIfPresent) and nothing else would say why the actor is undressed.</summary>
+    Private Sub AvisarDelAtuendo(state As NPCVisualState, entrada As OutfitComboEntry)
+        If entrada IsNot Nothing Then state.Avisos.AddOnce(entrada.Avisos)
+        Dim suyo = state.DefaultOutfitFormID
+        If suyo = 0UI OrElse _pluginManager Is Nothing OrElse OutfitDraftParaRender(suyo) IsNot Nothing Then Return
+        If _pluginManager.GetRecord(suyo)?.Header.Signature <> "OTFT" Then state.Avisos.AddOnce(OutfitResolver.MissingOutfit(suyo))
+    End Sub
 
     ''' <summary>Servoarmadura (propuesta_servoarmadura.md §11.2, decisions of the user of 18 and 20-dec): what the user did with an NPC's power
     ''' armor in this session - a state of the view, apart from the record and the overlay. Not there = untouched (the NPC's own stand is seen and
@@ -7840,12 +7888,12 @@ Public Class MainForm
         If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI OrElse obj.Raza = 0UI OrElse obj.MarcoPorDefecto = 0UI Then
             Dim faltan = {("PowerArmorArmorKeyword_DO", obj.KeywordDeArmadura), ("PowerArmorFrameKeyword_DO", obj.KeywordDeMarco),
                           ("PowerArmorDefaultFrameArmor_DO", obj.MarcoPorDefecto), ("PowerArmorRace_DO", obj.Raza)}.Where(Function(x) x.Item2 = 0UI).Select(Function(x) x.Item1)
-            state.Avisos.Add($"Power armor: the load order has no {String.Join(", ", faltan)}; drawn without it.")
+            state.Avisos.AddOnce(ResolutionNotice.Fault($"Power armor: the load order has no {String.Join(", ", faltan)}; drawn without it."))
             Return prendas
         End If
         Dim recM = _pluginManager.GetRecord(mueble)
         If recM Is Nothing OrElse recM.Header.Signature <> "FURN" Then
-            state.Avisos.Add($"Power armor: the stand {mueble:X8} cannot be read; drawn without it.")
+            state.Avisos.AddOnce(ResolutionNotice.Fault($"Power armor: the stand {mueble:X8} cannot be read; drawn without it."))
             Return prendas
         End If
         Dim base As NPCVisualState = If(host Is Nothing, Nothing, host.CurrentBaseState)
@@ -7859,7 +7907,7 @@ Public Class MainForm
             state.PlacasDelMueble = placas
             If base IsNot Nothing AndAlso base IsNot state Then base.PlacasDelMueble = placas
         End If
-        If placas.Picks.Count = 0 Then state.Avisos.Add($"Power armor: the stand {If(recM.EditorID <> "", recM.EditorID, mueble.ToString("X8"))} gives no plates.")
+        If placas.Picks.Count = 0 Then state.Avisos.AddOnce(ResolutionNotice.Info($"Power armor: the stand {If(recM.EditorID <> "", recM.EditorID, mueble.ToString("X8"))} gives no plates."))
         Dim razas = _ctx.GetEffectiveArmorRaces(state.RaceFormID)
         Dim pieza = Function(f As UInteger) LeyDeServoarmadura.PiezaDeArmo(_pluginManager, f, state.RaceFormID, razas)
         Dim atuendo = prendas.Armos.Select(pieza).Where(Function(p) p IsNot Nothing).ToList()
@@ -7883,7 +7931,8 @@ Public Class MainForm
         Dim antes = fuente?.Record?.Items IsNot Nothing AndAlso fuente.Record.Items.Any(Function(it) _pluginManager.GetRecord(it.Item)?.Header.Signature = "LVLI")
         Dim marco = LeyDeServoarmadura.ElegirMarco(marcos, defecto, LeyDeServoarmadura.Puestas(atuendo), directos, obj.KeywordDeMarco)
         Dim marcoDeLaEntrada = LeyDeServoarmadura.MarcoDeLaEntrada(marcos, defecto, directos, obj.KeywordDeMarco)
-        Dim puestas = LeyDeServoarmadura.Puestas(LeyDeServoarmadura.Secuencia(atuendo, pl, marcoDeLaEntrada, marco, antes, obj.KeywordDeArmadura, obj.KeywordDeMarco))
+        Dim puestas = LeyDeServoarmadura.Puestas(LeyDeServoarmadura.Secuencia(atuendo, pl, marcoDeLaEntrada, marco, antes, obj.KeywordDeArmadura, obj.KeywordDeMarco),
+                                                 LeyDeServoarmadura.InventarioDeLaSegunda(atuendo, pl, marcoDeLaEntrada, marco, antes, obj.KeywordDeMarco))
         Dim caminos As New Dictionary(Of UInteger, CaminoDeLvli)(prendas.Caminos)
         For Each kv In CaminosDe(placas.Picks)
             If Not caminos.ContainsKey(kv.Key) Then caminos(kv.Key) = kv.Value
@@ -7892,30 +7941,63 @@ Public Class MainForm
         Return (puestas.Select(Function(p) p.FormID).ToList(), caminos)
     End Function
 
-    ''' <summary>Servoarmadura (decision of the user of 21-dec): an actor outside the power armor that wears power armor pieces and no frame -
-    ''' loose plates its outfit brings - is drawn as the game hangs them (§11.4, re_segunda_vestida.md §4: the bones its skeleton lacks hang from
-    ''' [biped+8], §11.7), and the bar says that those plates need the frame. Fallout 4 only (no other game has the keywords).</summary>
-    Private Sub AvisarPlacasSinMarco(state As NPCVisualState, puestas As IEnumerable(Of UInteger))
-        If Config_App.Current Is Nothing OrElse Config_App.Current.Game <> Config_App.Game_Enum.Fallout4 OrElse _pluginManager Is Nothing Then Return
-        Dim obj = LeyDeServoarmadura.Objetos(_pluginManager)
-        If obj.KeywordDeArmadura = 0UI OrElse obj.KeywordDeMarco = 0UI Then Return
-        Dim sueltas As New List(Of String)
-        For Each f In puestas
-            Dim a = _ctx.GetParsedArmoEfectivo(f)
-            If Not LeyDeServoarmadura.EsDeServoarmadura(a, obj.KeywordDeArmadura) Then Continue For
-            If LeyDeServoarmadura.KeywordsDe(a).Contains(obj.KeywordDeMarco) Then Return       ' a frame is worn: no loose plates
-            Dim r = _pluginManager.GetRecord(f)
-            sueltas.Add(If(r IsNot Nothing AndAlso r.EditorID <> "", r.EditorID, f.ToString("X8")))
-        Next
-        If sueltas.Count > 0 Then state.Avisos.Add($"Power armor: {String.Join(", ", sueltas)} need the power armor frame; drawn without it, as the game does.")
+    ''' <summary>The ARMO the pieces of the actor <paramref name="state"/> put on it (ForcedInventoryLaw over its instance), in their order, each once. A leveled list is drawn with the outfit's law at the
+    ''' session's List level (0x14065FE9F..FED0: the player's) and the result stays on the state - and on <paramref name="base"/>, the host's - while the pieces ask for the same; the random gestures drop it.
+    ''' What is not armor is not drawn: the weapons, the ammunition.</summary>
+    Private Function PrendasDeLasPiezas(state As NPCVisualState, base As NPCVisualState) As List(Of UInteger)
+        Dim operaciones = ForcedInventoryLaw.OperationsOf(_meshCollector.InstanciaDelActor(state, Nothing))
+        If operaciones.Count = 0 Then Return New List(Of UInteger)
+        Dim f = state.ForcedItems
+        If f Is Nothing OrElse Not f.Operations.SequenceEqual(operaciones) Then
+            f = New ForcedItems(operaciones, ForcedInventoryLaw.ItemsOf(operaciones, AddressOf ResultadoDeLaLista))
+            state.ForcedItems = f
+            If base IsNot Nothing AndAlso base IsNot state Then base.ForcedItems = f
+        End If
+        Return f.Items.Where(Function(x) _pluginManager.GetRecord(x)?.Header.Signature = "ARMO").Distinct().ToList()
+    End Function
+
+    ''' <summary>What the leveled list <paramref name="item"/> gives now, its armors; Nothing when it is not a leveled list.</summary>
+    Private Function ResultadoDeLaLista(item As UInteger) As IReadOnlyList(Of UInteger)
+        If _pluginManager.GetRecord(item)?.Header.Signature <> "LVLI" Then Return Nothing
+        Return SampleLeveledPicks(item).Select(Function(p) p.ArmoFormID).ToList()
+    End Function
+
+    ''' <summary>pre-S7 paso 6a (6.0.2 (c), P-ROPA / P-CASCO, rv-84): THE COMBINATION OF A WORN ARMO: the context of its LVLI chain <paramref name="camino"/> (rev6-13; Nothing when it is worn directly), the
+    ''' election of the published state kept while it can come out (ResolveNPCBaseState left the anchors in the state; a random gesture left none), else Ent(n) and its «Don't Use All» from the game's
+    ''' generator. It goes back to <paramref name="base"/>, the host's state, too, so a repaint of the same resolution keeps it.</summary>
+    Private Sub ElegirCombinacion(state As NPCVisualState, base As NPCVisualState, armoFid As UInteger, camino As CaminoDeLvli)
+        If camino IsNot Nothing Then state.ContextoLlkcDeRopa(armoFid) = camino.Contexto
+        Dim rec = _pluginManager.GetRecord(armoFid)
+        Dim armoFo4 = If(rec Is Nothing OrElse rec.Header.Signature <> "ARMO", Nothing, TryCast(Canon.CanonRecords.Armo(rec, _pluginManager), Canon.ArmoFO4))
+        If armoFo4?.Combinations Is Nothing OrElse armoFo4.Combinations.Count = 0 Then Return
+        Dim ancla As ObjectTemplateSelectorLaw.Eleccion = Nothing
+        state.EleccionesDeRopa.TryGetValue(armoFid, ancla)
+        ' rev6-36: the context of its result of the leveled-list law (LeveledListLaw.Calcular: level, epic flag, pairs); null when it is worn directly: the outfit's (0x14034FC7F..88) and a
+        ' piece's, whose list keeps the forms alone (0x140504776..799 -> 0x140502C70, the same entrance)
+        Dim ctx = If(camino Is Nothing, ObjectTemplateSelectorLaw.Contexto.Nulo, camino.Contexto)
+        Dim aviso As String = Nothing
+        Dim eleccion As ObjectTemplateSelectorLaw.Eleccion
+        ' §3q (rev6-19): each worn ARMO's (c) is one uninterrupted sequence of the session's generator, under its one lock
+        Dim gen = NpcStateResolver.Generador
+        SyncLock gen.Bloque
+            eleccion = ObjectTemplateSelectorLaw.ResolverArmo(armoFo4, ctx, ancla, gen, _pluginManager, aviso)
+        End SyncLock
+        state.EleccionesDeRopa(armoFid) = eleccion
+        If aviso IsNot Nothing Then state.Avisos.AddOnce(ResolutionNotice.Info($"{If(rec.EditorID <> "", rec.EditorID, armoFid.ToString("X8"))}: {aviso}").OfGarment(armoFid))
+        If base IsNot Nothing AndAlso base IsNot state Then
+            base.EleccionesDeRopa(armoFid) = eleccion
+            If camino IsNot Nothing Then base.ContextoLlkcDeRopa(armoFid) = camino.Contexto
+        End If
     End Sub
 
     ''' <summary>⛔⛔ LA SEDE UNICA de "vestir el estado como lo dibuja el render": la realizacion de <see cref="PrendasParaRender"/>
     ''' entra al loadout del estado (las prendas) y a su contexto (ContextoLlkcDeRopa). La llaman el render (RenderCurrentStateAsync) y los
     ''' arneses que reproducen ese render (Tools\OclusionRenderGate: el barrido y los casos vestidos); ola 8, sv-03: estaba copiada
-    ''' en dos lugares y un tercero no la llamaba (el NPC salia desnudo en el arnes). Devuelve la realizacion aplicada.</summary>
+    ''' en dos lugares y un tercero no la llamaba (el NPC salia desnudo en el arnes). Devuelve la realizacion aplicada, la del atuendo: lo que
+    ''' ponen las piezas del actor (<see cref="PrendasDeLasPiezas"/>) entra al final del loadout y queda en PutOnByPieces.</summary>
     Friend Function VestirParaRender(state As NPCVisualState, host As NpcRenderHost) _
             As (Armos As List(Of UInteger), Caminos As Dictionary(Of UInteger, CaminoDeLvli))
+        AvisarDelAtuendo(state, EntradaParaRender(state, host))
         Dim prendas = PrendasParaRender(state, host)
 #If DEBUG Then
         ' CierreEnLoteNpcGate --mode bones --vestir: the ARMO the harness puts on (NpcGateMutant.ArmosPuestas), instead of the outfit's.
@@ -7934,52 +8016,73 @@ Public Class MainForm
         ' the outfit's ARMO before the power armor: the pieces the second dressing takes off are still the outfit (§3: «la ropa no se habia
         ' perdido»), so their elections stay (taking it off draws them as before)
         Dim delAtuendo As New List(Of UInteger)(prendas.Armos)
-        If mueble <> 0UI Then
-            prendas = VestirServoarmadura(state, host, mueble, prendas)
-        Else
-            AvisarPlacasSinMarco(state, prendas.Armos)
-        End If
+        If mueble <> 0UI Then prendas = VestirServoarmadura(state, host, mueble, prendas)
         state.LoadoutArmorFormIDs.AddRange(prendas.Armos)
-        ' pre-S7 paso 6a (6.0.2 (c), P-ROPA / P-CASCO, rv-84): EACH WORN ARMO'S COMBINATION, in the outfit's order, after the NPC's (b): the
-        ' context of its LVLI chain (rev6-13; null when the outfit brings it directly), the election of the published state kept while it
-        ' can come out (ResolveNPCBaseState left the anchors in the state; a random gesture left none), else Ent(n) and its «Don't Use All»
-        ' from the game's generator. The elections go back to the host's base state too, so a repaint of the same resolution keeps them.
+        ' each worn ARMO's combination (ElegirCombinacion), in the outfit's order, after the NPC's (b)
         Dim base As NPCVisualState = If(host Is Nothing, Nothing, host.CurrentBaseState)
         For Each armoFid In prendas.Armos
             Dim camino As CaminoDeLvli = Nothing
-            If prendas.Caminos.TryGetValue(armoFid, camino) Then state.ContextoLlkcDeRopa(armoFid) = camino.Contexto
-            Dim rec = _pluginManager.GetRecord(armoFid)
-            Dim armoFo4 = If(rec Is Nothing OrElse rec.Header.Signature <> "ARMO", Nothing, TryCast(Canon.CanonRecords.Armo(rec, _pluginManager), Canon.ArmoFO4))
-            If armoFo4?.Combinations Is Nothing OrElse armoFo4.Combinations.Count = 0 Then Continue For
-            Dim ancla As ObjectTemplateSelectorLaw.Eleccion = Nothing
-            state.EleccionesDeRopa.TryGetValue(armoFid, ancla)
-            ' rev6-36: the context of its result of the leveled-list law (LeveledListLaw.Calcular: level, epic flag, pairs); null when the outfit
-            ' brings it directly (0x14034FC7F..88)
-            Dim ctx = If(camino Is Nothing, ObjectTemplateSelectorLaw.Contexto.Nulo, camino.Contexto)
-            Dim aviso As String = Nothing
-            Dim eleccion As ObjectTemplateSelectorLaw.Eleccion
-            ' §3q (rev6-19): each worn ARMO's (c) is one uninterrupted sequence of the session's generator, under its one lock
-            Dim gen = NpcStateResolver.Generador
-            SyncLock gen.Bloque
-                eleccion = ObjectTemplateSelectorLaw.ResolverArmo(armoFo4, ctx, ancla, gen, _pluginManager, aviso)
-            End SyncLock
-            state.EleccionesDeRopa(armoFid) = eleccion
-            If aviso IsNot Nothing Then state.Avisos.Add($"{If(rec.EditorID <> "", rec.EditorID, armoFid.ToString("X8"))}: {aviso}")
-            If base IsNot Nothing AndAlso base IsNot state Then
-                base.EleccionesDeRopa(armoFid) = eleccion
-                If camino IsNot Nothing Then base.ContextoLlkcDeRopa(armoFid) = camino.Contexto
-            End If
+            prendas.Caminos.TryGetValue(armoFid, camino)
+            ElegirCombinacion(state, base, armoFid, camino)
         Next
+        ' and last what the actor's pieces put on, which the inventory has once (ForcedInventoryLaw). A preview of one garment alone has no actor
+        Dim soloLaPrenda = host IsNot Nothing AndAlso host.OnlyOutfitCollect
+        Dim deLasPiezas = If(soloLaPrenda, New List(Of UInteger), PrendasDeLasPiezas(state, base).Where(Function(x) Not prendas.Armos.Contains(x)).ToList())
+        For Each armoFid In deLasPiezas
+            Dim camino As CaminoDeLvli = Nothing
+            prendas.Caminos.TryGetValue(armoFid, camino)      ' an outfit's ARMO the power armor took off is in the inventory already, with its own combination
+            ElegirCombinacion(state, base, armoFid, camino)
+        Next
+        Dim lugar = state.LoadoutArmorFormIDs.Count
+#If DEBUG Then
+        ' EstadoAbGate --pieces [frc-order]'s directed mutant: put on before the outfit
+        If NpcGateMutant.Activo("frc-before-outfit") Then lugar -= prendas.Armos.Count
+#End If
+        state.LoadoutArmorFormIDs.InsertRange(lugar, deLasPiezas)
+        state.PutOnByPieces = deLasPiezas
         ' §3l: the elections and contexts are of the ARMO WORN by this resolution only. An anchor carries the previous view's (rv-84), and a
         ' gesture that is not a draw can change what is worn (the legendary template's outfit, another Inventory leaf at a new «List level»):
         ' an ARMO no longer worn keeps no election (measured: LvlTriggermanHumanOnlyPistol with its LTPT kept 0FC102's, not worn).
         Dim puestas As New HashSet(Of UInteger)(prendas.Armos)
         puestas.UnionWith(delAtuendo)
+        puestas.UnionWith(deLasPiezas)
         For Each d In If(base Is Nothing OrElse base Is state, {state}, {state, base})
             For Each k In d.EleccionesDeRopa.Keys.Where(Function(x) Not puestas.Contains(x)).ToList() : d.EleccionesDeRopa.Remove(k) : Next
             For Each k In d.ContextoLlkcDeRopa.Keys.Where(Function(x) Not puestas.Contains(x)).ToList() : d.ContextoLlkcDeRopa.Remove(k) : Next
         Next
         Return prendas
+    End Function
+
+    ''' <summary>What a view of <paramref name="state"/> in <paramref name="host"/> collects: the render's one definition of it.</summary>
+    Friend Function VarianteDeLaVista(state As NPCVisualState, host As NpcRenderHost) As PreviewVariantDefinition
+        ' Gate de FaceGen = RACE.DATA bit 0x2 "FaceGen Head", el discriminador canónico de 0 excepciones
+        ' (RaceUtil.RaceSupportsFaceGen) — el MISMO que habilita el botón Edit Face (UpdateEditFaceEnabled),
+        ' que gatea el bake (FaceGenBuilder) y que deja entrar las head parts (NpcMeshCollector.
+        ' RaceBuildsFaceGenHead). NO usar "¿existe el FaceGeom horneado?" (HasFaceGenAssets) como
+        ' heurística: el motor tiene DOS ramas aguas abajo del bit (cargar el NIF horneado o armar la
+        ' cabeza desde head parts), así que la falta del NIF elige rama, no apaga el FaceGen.
+        ' "Show other gender" (editores ARMA/ARMO): se dibuja una cabeza race-default del género destino, NO
+        ' la del NPC fuente (que es la del género ORIGINAL) — ahí sí se suprime el FaceGen a mano.
+        Dim useFaceGen = RaceUtil.RaceSupportsFaceGen(state.RaceFormID, _pluginManager) AndAlso Not host.PreviewGenderOverride.HasValue
+
+        ' OnlyFace collect-time filter: editor hosts set host.OnlyFaceCollect=True so their
+        ' embedded preview matches MainForm's "Only Face" PreviewMode (skin + outfit skipped at
+        ' CollectMeshCandidates, only HeadParts enter the pipeline). For the MainForm host the
+        ' value comes from its ComboBoxPreviewMode. Either path funnels into the same flag on
+        ' the variant — no parallel rendering paths.
+        Dim onlyFaceCollect = host.OnlyFaceCollect OrElse (host Is _renderHost AndAlso CurrentPreviewMode = PreviewMode.OnlyFace)
+        Dim onlyOutfitCollect = host.OnlyOutfitCollect
+
+        Return New PreviewVariantDefinition With {
+            .RootNpcFormID = state.FormID,
+            .VariantId = 1,
+            .DisplayName = $"{NpcManagerFormat.DescribeNpc(_ctx.GetParsedNpc(state.FormID))} | {ComboBoxOutfit.Text}",
+            .State = state,
+            .UseFaceGen = useFaceGen,
+            .OnlyFaceCollect = onlyFaceCollect,
+            .OnlyOutfitCollect = onlyOutfitCollect,
+            .RaceFilterBypassArmaFormID = host.RaceFilterBypassArmaFormID
+        }
     End Function
 
     Private Async Function RenderCurrentStateAsync(requestVersion As Integer, Optional host As NpcRenderHost = Nothing) As Task
@@ -8000,7 +8103,7 @@ Public Class MainForm
             host.LastSkeletonInstance = Nothing
             host.LastShapeToSkel = Nothing
             PublicarEstadoMostrado(host, state)
-            SetStatus(String.Join(" | ", state.Avisos))
+            AvisarSinPersonaje(state, host)
             Return
         End If
         ' ⛔⛔ UNA sola resolucion del atuendo, la de `PrendasParaRender`, aplicada por su sede `VestirParaRender`. Ver su doc: leer
@@ -8014,36 +8117,8 @@ Public Class MainForm
         If host Is _renderHost Then RefreshAnimBarForCurrentNpc(state)
         Logger.LogLazy(Function() $"[PERF-R] RefreshAnimBar @ {_swR.ElapsedMilliseconds}ms")
 
-        ' Gate de FaceGen = RACE.DATA bit 0x2 "FaceGen Head", el discriminador canónico de 0 excepciones
-        ' (RaceUtil.RaceSupportsFaceGen) — el MISMO que habilita el botón Edit Face (UpdateEditFaceEnabled),
-        ' que gatea el bake (FaceGenBuilder) y que deja entrar las head parts (NpcMeshCollector.
-        ' RaceBuildsFaceGenHead). NO usar "¿existe el FaceGeom horneado?" (HasFaceGenAssets) como
-        ' heurística: el motor tiene DOS ramas aguas abajo del bit (cargar el NIF horneado o armar la
-        ' cabeza desde head parts), así que la falta del NIF elige rama, no apaga el FaceGen.
-        ' "Show other gender" (editores ARMA/ARMO): se dibuja una cabeza race-default del género destino, NO
-        ' la del NPC fuente (que es la del género ORIGINAL) — ahí sí se suprime el FaceGen a mano.
-        Dim useFaceGen = RaceUtil.RaceSupportsFaceGen(state.RaceFormID, _pluginManager) AndAlso Not host.PreviewGenderOverride.HasValue
-
-        ' OnlyFace collect-time filter: editor hosts set host.OnlyFaceCollect=True so their
-        ' embedded preview matches MainForm's "Only Face" PreviewMode (skin + outfit skipped at
-        ' CollectMeshCandidates, only HeadParts enter the pipeline). For the MainForm host the
-        ' value comes from its ComboBoxPreviewMode. Either path funnels into the same flag on
-        ' the variant — no parallel rendering paths.
-        Dim onlyFaceCollect = host.OnlyFaceCollect OrElse (host Is _renderHost AndAlso CurrentPreviewMode = PreviewMode.OnlyFace)
-        Dim onlyOutfitCollect = host.OnlyOutfitCollect
-
-        Dim previewVariant As New PreviewVariantDefinition With {
-            .RootNpcFormID = state.FormID,
-            .VariantId = 1,
-            .DisplayName = $"{NpcManagerFormat.DescribeNpc(_ctx.GetParsedNpc(state.FormID))} | {ComboBoxOutfit.Text}",
-            .State = state,
-            .UseFaceGen = useFaceGen,
-            .OnlyFaceCollect = onlyFaceCollect,
-            .OnlyOutfitCollect = onlyOutfitCollect,
-            .RaceFilterBypassArmaFormID = host.RaceFilterBypassArmaFormID
-        }
-
-        SetStatus($"Rendering {previewVariant.DisplayName}...")
+        Dim previewVariant = VarianteDeLaVista(state, host)
+        AvisarQueSeDibuja(previewVariant, host)
         ' Serialize the CPU compute (no two BuildRenderPlan concurrently) and freeze the render toggles
         ' for the main host while it runs, so a checkbox toggle can't reassign host.Toggles mid-compute
         ' (BuildRenderPlan + the morph resolvers read host.Toggles on the background thread). The gate is
@@ -8061,7 +8136,7 @@ Public Class MainForm
         Logger.LogLazy(Function() $"[PERF-R] BuildRenderPlan (Task.Run) returned @ {_swR.ElapsedMilliseconds}ms")
         If requestVersion <> _previewRequestVersion Then Return
         If plan Is Nothing OrElse plan.RenderData Is Nothing OrElse plan.RenderData.Shapes.Count = 0 Then
-            SetStatus($"No meshes found{NpcManagerFormat.BuildWarningSuffix(plan?.RenderData?.Warnings)}")
+            EscribirLineaDeLaVista("No meshes found", AvisosDeLaVista(state, plan?.RenderData), host, previewVariant.ShowsEffects)
             Return
         End If
         Dim renderData = plan.RenderData
@@ -8192,9 +8267,8 @@ Public Class MainForm
         ' entries. RevealAllShapes is called inside the hook — shapes stay RenderHide=True until then.
 
         ' pre-S7 paso 6c (rv-87, rv-88, P6-2): the notices of the resolution (an anchor re-rolled, the gender filter with no leaf, the
-        ' fallback actor) go to the bar, in English, after the render line
-        SetStatus($"Rendered {previewVariant.DisplayName} ({renderData.Shapes.Count} shapes)" &
-                  If(state.Avisos.Count = 0, "", " | " & String.Join(" | ", state.Avisos)))
+        ' fallback actor) and what is missing (user decision of 28-dec-2026: always, not only when nothing is drawn) go to the bar, in English, after the render line
+        EscribirLineaDeLaVista($"Rendered {previewVariant.DisplayName} ({renderData.Shapes.Count} shapes)", AvisosDeLaVista(state, renderData), host, previewVariant.ShowsEffects)
         Logger.LogLazy(Function() $"[PERF-R] ========== RenderCurrentStateAsync TOTAL = {_swR.ElapsedMilliseconds}ms ==========")
     End Function
 
@@ -8712,7 +8786,7 @@ Public Class MainForm
             If preguntar AndAlso Not OutfitResolver.PuedeSalir(r.Otft, enPantalla.SampledArmorFormIDs, enPantalla.SampledArmorCaminos, _pluginManager, nivel) Then
                 seConserva = False
                 Dim recO = _pluginManager.GetRecord(r.Otft)
-                state.Avisos.Add($"{If(recO IsNot Nothing AndAlso recO.EditorID <> "", recO.EditorID, r.Otft.ToString("X8"))}: outfit cannot come out at list level {nivel}; re-rolled.")
+                state.Avisos.AddOnce(ResolutionNotice.Info($"{If(recO IsNot Nothing AndAlso recO.EditorID <> "", recO.EditorID, r.Otft.ToString("X8"))}: outfit cannot come out at list level {nivel}; re-rolled."))
             End If
             If seConserva Then
                 If enPantalla Is seleccionada Then indice = entries.Count
@@ -8760,7 +8834,7 @@ Public Class MainForm
                 pin = New NpcStateResolver.LeveledLeafPin(pin.OtEleccion, pin.EleccionesDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
                                                           pin.HojasPorRanura.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value), Nothing,
                                                           pin.Legendaria, pin.NivelDeLista, pin.ContextoLlkcDeRopa.ToDictionary(Function(kv) kv.Key, Function(kv) kv.Value),
-                                                          ranurasAMano:=pin.RanurasAMano, placasDelMueble:=pin.PlacasDelMueble)
+                                                          ranurasAMano:=pin.RanurasAMano, placasDelMueble:=pin.PlacasDelMueble, forcedItems:=pin.ForcedItems)
             End If
             ' mutant vuelta-sin-atuendo-anclado (R5 con la ropa): the load does not pass the anchor's outfit
             If NpcGateMutant.Activo("vuelta-sin-atuendo-anclado") Then atuendo = Nothing
@@ -8787,11 +8861,7 @@ Public Class MainForm
                                      gesto As NpcStateResolver.GestoDeLista) _
             As (Estado As NPCVisualState, Atuendo As (Entradas As List(Of OutfitComboEntry), Reconstruidas As Boolean, Indice As Integer))
         Dim st = _stateResolver.ResolveNPCBaseState(npc, host, carga.Pin, If(carga.Anclada, Nothing, gesto))
-        If carga.Anclada AndAlso gesto IsNot Nothing AndAlso st IsNot Nothing Then
-            For Each av In gesto.Avisos
-                If Not st.Avisos.Contains(av) Then st.Avisos.Add(av)
-            Next
-        End If
+        If carga.Anclada AndAlso gesto IsNot Nothing AndAlso st IsNot Nothing Then st.Avisos.AddOnce(gesto.Avisos)
         Return (st, AtuendoDelGesto(st, carga.Atuendo))
     End Function
 
@@ -8878,6 +8948,7 @@ Public Class MainForm
                 .OutfitFormID = otftFormID,
                 .SampledArmorFormIDs = proy.Armos,
                 .SampledArmorCaminos = proy.Caminos,
+                .Avisos = AvisosDelBorrador(draft),
                 .DelBorrador = True
             })
             Return
@@ -8891,11 +8962,9 @@ Public Class MainForm
 
         ' rev6-36: the outfit with the leveled-list law (OutfitResolver over LeveledListLaw.Calcular), on the session's generator (its Bloque
         ' held for the whole OTFT) at the session's List level (N = the player's level, P36-1, pre_s7\decisiones_usuario.md:151)
-        Dim warnings As New List(Of String)
+        Dim warnings As New List(Of ResolutionNotice)
         Dim nivel = NpcStateResolver.NivelDeLaSesion
         Dim picks = OutfitResolver.SampleOutfitWithKeywords(otftFormID, _pluginManager, NpcStateResolver.Generador, nivel, warnings)
-        For Each w In warnings
-        Next
 
         Dim sampled = picks.Select(Function(p) p.ArmoFormID).ToList()
         Dim otftLabel = If(otftRec.EditorID <> "", otftRec.EditorID, otftFormID.ToString("X8"))
@@ -8905,6 +8974,7 @@ Public Class MainForm
             .OutfitFormID = otftFormID,
             .SampledArmorFormIDs = sampled,
             .SampledArmorCaminos = CaminosDe(picks),
+            .Avisos = warnings,
             .Nivel = nivel,
             .Version = version
         })
@@ -9221,10 +9291,9 @@ Public Class MainForm
         ' SSE HEAD/HAIR weight morph is now folded into the FACE resolver's plan (SkinnyMorph channel added by
         ' BuildFaceMorphPlanFromNam9 from each shape's own mesh tri), so head+hair track the body neck across
         ' weight per-part and race-aware — no separate head-weight resolver / hardcoded delta table.
-        ' Hair zap resolver: emite el/los canal(es) de zap para las shapes Hair {30,31} marcadas con
-        ' ZapParts (Top/Long/Both) según el modelo complementario main/hairline. Gated por "Render
-        ' headwear": OFF → no se engancha → la mesh se destapa en el próximo pase de morphs (igual que la
-        ' oclusión de la mesh entera). Se incluye INDEPENDIENTE de los morphs face/body (un NPC con ambos
+        ' Hair zap resolver: emite el/los canal(es) de zap para las shapes Hair {30,31} que lo puesto recorta
+        ' (Top/Long). Lee en cada pase lo que decidió la última casilla (NpcRenderHost.DecidirLaCabeza), así que no
+        ' hay que rearmarlo cuando una cambia. Se incluye INDEPENDIENTE de los morphs face/body (un NPC con ambos
         ' morphs OFF igual debe zapear bajo gorra), y debe ser el ÚLTIMO delegate del composite así su
         ' canal de zap se agrega después de los canales de posición — el orden no afecta el resultado
         ' (zap = mask, position = vertex) pero mantiene el zap visible al final del plan.
@@ -9979,6 +10048,7 @@ Public Class MainForm
     ''' <summary>⛔ Costura de arnes (T3): deja el MainForm de arnes como estaba (sin preview).</summary>
     Friend Sub QuitarPreviewDeArnes()
         _renderHost = Nothing
+        _vistas.Clear()
     End Sub
 #End If
 
@@ -10038,12 +10108,162 @@ Public Class MainForm
     End Sub
 
     Private Sub SetStatus(text As String)
+        SetStatus(text, Nothing)
+    End Sub
+
+    ''' <summary>The bar's one line: <paramref name="text"/> and the notices that fit after it, the gravest first; all of them, one per line, in its tooltip and in the log.</summary>
+    Private Sub SetStatus(text As String, notices As IReadOnlyList(Of ResolutionNotice))
         If InvokeRequired Then
-            BeginInvoke(Sub() SetStatus(text))
+            BeginInvoke(Sub() SetStatus(text, notices))
             Return
         End If
-        ToolStripStatusLabel1.Text = text
+        Dim font = ToolStripStatusLabel1.Font, ancho = ToolStripStatusLabel1.ContentRectangle.Width
+        ToolStripStatusLabel1.Text = ResolutionNotices.StatusLine(text, notices, Function(s) TextRenderer.MeasureText(s, font).Width <= ancho)
+        ToolStripStatusLabel1.ToolTipText = ResolutionNotices.FullText(text, notices)
+        If notices Is Nothing OrElse notices.Count = 0 Then Return
+        Dim todo = ToolStripStatusLabel1.ToolTipText
+        Logger.LogLazy(Function() "[VIEW-NOTICES] " & todo)
     End Sub
+
+    ''' <summary>A line a view wrote in the bar: whose view, its text, every notice of it, whether that view has effects to show, and the bar as the line left it.</summary>
+    Private NotInheritable Class LineaDeVista
+        Public Host As NpcRenderHost
+        Public Texto As String
+        Public Avisos As IReadOnlyList(Of ResolutionNotice)
+        Public ConEfectos As Boolean
+        ''' <summary>The view is being drawn: the line is not of anything it shows.</summary>
+        Public Dibujando As Boolean
+        Public Barra As String
+    End Class
+
+    ''' <summary>The line in the bar now, whatever view wrote it; and every view that is open with the line of what it has drawn, in the order they opened - the main one and, over it, an editor and the one it
+    ''' opened -: when a view closes the bar goes back to the last one (<see cref="AlSoltarUnEditor"/>). A view being drawn has no line: what it had is no longer of anyone.</summary>
+    Private _lineaEnLaBarra As LineaDeVista
+    Private ReadOnly _vistas As New List(Of (Host As NpcRenderHost, Linea As LineaDeVista))
+    ''' <summary>The bar had the notice of a clip when an editor took it: it comes back over the main view's line.</summary>
+    Private _clipTapado As Boolean
+
+    ''' <summary>The line of what <paramref name="host"/> has drawn: <paramref name="text"/> and its notices, without the ones about effects when the view shows none - it has none (<paramref name="conEfectos"/>
+    ''' False, PreviewVariantDefinition.ShowsEffects) or «Render effects / art objects» is off.</summary>
+    Private Sub EscribirLineaDeLaVista(text As String, avisos As IReadOnlyList(Of ResolutionNotice), host As NpcRenderHost, conEfectos As Boolean)
+        EscribirEnLaBarra(New LineaDeVista With {.Host = host, .Texto = text, .Avisos = avisos, .ConEfectos = conEfectos})
+    End Sub
+
+    ''' <summary>A view begins to be drawn.</summary>
+    Private Sub AvisarQueSeDibuja(previewVariant As PreviewVariantDefinition, host As NpcRenderHost)
+        EscribirEnLaBarra(New LineaDeVista With {.Host = host, .Texto = $"Rendering {previewVariant.DisplayName}...", .Avisos = Array.Empty(Of ResolutionNotice)(), .Dibujando = True})
+    End Sub
+
+    ''' <summary>A list gave no actor: nothing is drawn, whatever its abilities.</summary>
+    Private Sub AvisarSinPersonaje(state As NPCVisualState, host As NpcRenderHost)
+        Dim conEfectos = False
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("no-actor-says-effects") Then conEfectos = True
+#End If
+        EscribirLineaDeLaVista("", state.Avisos, host, conEfectos)
+    End Sub
+
+    ''' <summary>The one writing of a view's line. Nothing for a view that closed while it was being resolved or drawn: its load comes back after <see cref="AlSoltarUnEditor"/>, and nobody would take its line
+    ''' away.</summary>
+    Private Sub EscribirEnLaBarra(v As LineaDeVista, Optional bajoElClip As Boolean = False)
+        Dim cerrada = v.Host.IsDisposed
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("closed-editor-writes") Then cerrada = False
+#End If
+        If cerrada Then Return
+        Dim i = _vistas.FindIndex(Function(x) x.Host Is v.Host), suya = (v.Host, If(v.Dibujando, Nothing, v))
+        If i >= 0 Then _vistas(i) = suya Else _vistas.Add(suya)
+        If v.Host Is _renderHost Then
+            _clipTapado = False
+        Else
+            If _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip Then _clipTapado = True
+            RemoveHandler v.Host.Released, AddressOf AlSoltarUnEditor
+            AddHandler v.Host.Released, AddressOf AlSoltarUnEditor
+        End If
+        Dim seVen = v.ConEfectos AndAlso Config_App.RenderEffectsEfectivo()
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("effects-notice-always") Then seVen = True
+#End If
+        SetStatus(v.Texto, v.Avisos.Where(Function(n) seVen OrElse Not n.AboutEffects).ToList())
+        v.Barra = ToolStripStatusLabel1.Text
+        _lineaEnLaBarra = v
+        If bajoElClip Then
+            _estadoAntesDelAviso = ToolStripStatusLabel1.Text : _globoAntesDelAviso = ToolStripStatusLabel1.ToolTipText
+            SetStatus(_avisoDeClip)
+        End If
+    End Sub
+
+    ''' <summary>The line of the view that is in the bar, again: «Render effects / art objects» (Config_App.RenderEffectsChanged), whatever view's menu or window changed it, changes what is shown without resolving the view
+    ''' again. Only if the bar still has that line, or the notice of a clip has it under (<see cref="AvisarClipNoReproducido"/>): another message stays.</summary>
+    Private Sub ReescribirLineaDeLaVista()
+        Dim v = _lineaEnLaBarra
+        If v Is Nothing Then Return
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant: only the main view's line
+        If v.Host IsNot _renderHost AndAlso NpcGateMutant.Activo("editor-box-not-said") Then Return
+#End If
+        Dim tapada = _avisoDeClip IsNot Nothing AndAlso ToolStripStatusLabel1.Text = _avisoDeClip AndAlso _estadoAntesDelAviso = v.Barra
+        If tapada OrElse ToolStripStatusLabel1.Text = v.Barra Then EscribirEnLaBarra(v, tapada)
+    End Sub
+
+    ''' <summary>The one place a view gives the bar back when it closes (every editor disposes its host then, with OK or without): the line of the view that is left in sight, the last one still open.
+    ''' Another message stays.</summary>
+    Private Sub AlSoltarUnEditor(host As NpcRenderHost)
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant
+        If NpcGateMutant.Activo("editor-keeps-the-bar") Then Return
+#End If
+        _vistas.RemoveAll(Function(x) x.Host Is host)
+        Dim v = _lineaEnLaBarra
+        If v Is Nothing OrElse v.Host IsNot host Then Return
+        _lineaEnLaBarra = Nothing
+        If ToolStripStatusLabel1.Text <> v.Barra Then Return
+        Dim queda = _vistas.LastOrDefault().Linea
+#If DEBUG Then
+        ' EstadoAbGate --ability-visuals [av-bar]'s directed mutant: always the main view's
+        If NpcGateMutant.Activo("nested-editor-gives-the-main") Then queda = _vistas.FirstOrDefault().Linea
+#End If
+        If queda Is Nothing Then SetStatus("") Else EscribirEnLaBarra(queda, queda.Host Is _renderHost AndAlso _clipTapado AndAlso _avisoDeClip IsNot Nothing)
+    End Sub
+
+#If DEBUG Then
+    ''' <summary>Costura de arnes (EstadoAbGate --ability-visuals [av-bar]): a view of <paramref name="state"/> as the render takes it to the bar, with what the render itself decides of it
+    ''' (<see cref="VarianteDeLaVista"/>); <paramref name="host"/> Nothing = the main view's, <paramref name="datos"/> Nothing = a list that gave no actor.</summary>
+    Friend Sub LlevarALaBarraParaArnes(state As NPCVisualState, datos As PreviewResolutionResult, host As NpcRenderHost)
+        If host Is Nothing Then
+            PublicarEstadoMostradoParaArnes(state)
+            host = _renderHost
+        End If
+        If datos Is Nothing Then AvisarSinPersonaje(state, host) : Return
+        Dim previewVariant = VarianteDeLaVista(state, host)
+        AvisarQueSeDibuja(previewVariant, host)
+        EscribirLineaDeLaVista($"Rendered {previewVariant.DisplayName}", AvisosDeLaVista(state, datos), host, previewVariant.ShowsEffects)
+    End Sub
+#End If
+
+    ''' <summary>Every notice of a view, each once: its resolution's (the state) and its render's; without the ones about a garment that another one took off (user decision of 31-dec-2026): it is not on the actor.</summary>
+    Friend Shared Function AvisosDeLaVista(state As NPCVisualState, renderData As PreviewResolutionResult) As List(Of ResolutionNotice)
+        Dim r As New List(Of ResolutionNotice)
+        If state IsNot Nothing Then r.AddOnce(state.Avisos)
+        If renderData IsNot Nothing Then r.AddOnce(renderData.Warnings)
+        Dim filtra = renderData IsNot Nothing
+#If DEBUG Then
+        ' EstadoAbGate --notices [ntc-worn]'s directed mutant: the notices of the whole outfit
+        If NpcGateMutant.Activo("notices-of-the-whole-outfit") Then filtra = False
+#End If
+        If filtra AndAlso r.Any(Function(n) n.Garment <> 0UI) Then
+            Dim puestas = renderData.WornGarments.SelectMany(Function(p) p.Addons).Select(Function(c) c.SourceFormID).ToHashSet()
+            r.RemoveAll(Function(n) n.Garment <> 0UI AndAlso Not puestas.Contains(n.Garment))
+        End If
+#If DEBUG Then
+        ' EstadoAbGate --notices' directed mutant: one class for the whole list, instead of each notice's own
+        If NpcGateMutant.Activo("notices-one-class") Then r = r.Select(Function(n) ResolutionNotice.Fault(n.Text)).ToList()
+#End If
+        Return r
+    End Function
 
 #Region "Record Details Panel"
 
@@ -10229,7 +10449,7 @@ Public Class MainForm
         NPC_Config.SaveConfig()
 
         ' Quiesce the render loop FIRST so the safety-repaint heartbeat cannot drain
-        ' a paint while the host disposes its GL caches (TintGpuCache, PristineDiffusePixels).
+        ' a paint while the host disposes its GL caches (TintGpuCache).
         ' Same rationale as EditFace_Form / EditBody_Form.
         ' The one release of the preview (PreviewControl.Release, ola 7g round 2b): quiesced, then the host (its GL caches)
         ' with the context alive, then the control.
@@ -10829,7 +11049,7 @@ Public Class MainForm
         ' Tint caches are per-NPC: paths/keys tied to one actor's race/skin TXST are not
         ' valid for another, and a poisoned entry (negative cache, GL upload that came back
         ' silently corrupt) would otherwise leak into every subsequent NPC. ClearFaceTintCaches
-        ' drops _tintBytesCache + TintGpuCache + PristineDiffusePixels in one shot — the three
+        ' drops _tintBytesCache + TintGpuCache in one shot — the two
         ' caches share the same per-NPC invariant. Keep them across same-NPC reloads
         ' (overlay edits, paste look) so live tint refreshes stay fast on the second click.
         If host.CurrentBaseState IsNot Nothing AndAlso baseState IsNot Nothing _
@@ -11110,6 +11330,8 @@ Public Class MainForm
 #End If
         Next
         Dim pm = _pluginManager
+        ' the ARMO being edited, copied now too: a skin that is one of them is there (NpcStateResolver.PielOLaDeLaRaza)
+        Dim prendasEnEdicion = _armoDrafts.Select(Function(d) d.FormID).ToHashSet()
         ' «Hornear lo que se veia al editar» 2.5 (hl-03): the VIEWS copied now, as the records above - every anchor of a pending NPC and the
         ' root on screen, by the one reading order (VistaPara) -, and the bake reads ONLY this copy: nothing of the window is read from the
         ' bake's thread (before, HojaPara -> ResolveLvlnPick_Friend read _renderHost.LastRenderedState from Task.Run / Parallel.ForEach). A
@@ -11148,6 +11370,7 @@ Public Class MainForm
                       End Function
         Return New LecturaDeCadena With {
             .PluginManager = pm,
+            .EsPrenda = Function(f As UInteger) prendasEnEdicion.Contains(f) OrElse NpcStateResolver.EsArmoDelOrdenDeCarga(pm, f),
             .Leer = Function(f As UInteger) As NPC_Data
                         Dim c As NPC_Data = Nothing
                         If congeladas.TryGetValue(f, c) Then Return c
@@ -14681,7 +14904,7 @@ Public Class MainForm
 
         If result.ShapesWritten = 0 Then
             MessageBox.Show("No visible shapes were exported." & vbCrLf & result.FailureDetails,
-                            "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                            "NPC Model to NIF", MessageBoxButtons.OK, MessageBoxIcon.Error)
             Return
         End If
 
@@ -14698,8 +14921,8 @@ Public Class MainForm
 
     ''' <summary>The boxes an export that wrote its file shows, in their order. Sólo se informa lo que el usuario tiene que resolver: un export limpio no da
     ''' ninguna decisión, y un resumen largo para decir "no pasó nada" enseña a cerrar el cuadro sin leerlo — incluido el que sí traía un error. The face's
-    ''' notices are shown always, also with failed shapes or pieces not assembled (N2 of 23-dec-2026: the user asked to be told); the other notices end at the
-    ''' first of those two.</summary>
+    ''' notices are shown always, also with failed shapes or pieces not assembled (N2 of 23-dec-2026: the user asked to be told), as warnings (user decision of 29-dec-2026: the file's face is
+    ''' not the view's); the other notices end at the first of those two.</summary>
     Friend Shared Function MensajesDelExport(result As SceneNifExporter.ExportResult) As List(Of (Texto As String, Icono As MessageBoxIcon))
         Dim r As New List(Of (Texto As String, Icono As MessageBoxIcon))
         ' The face without a bake (user decision 22-dec-2026): the game's textures instead of paths to files that do not exist. The face edited and not baked
@@ -14711,7 +14934,7 @@ Public Class MainForm
 #End If
         If result.ShapesFailed > 0 Then
             r.Add(($"{result.ShapesFailed} shape{If(result.ShapesFailed = 1, "", "s")} failed:" & vbCrLf & result.FailureDetails, MessageBoxIcon.Error))
-            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Information)))
+            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Warning)))
             Return r
         End If
 
@@ -14719,7 +14942,7 @@ Public Class MainForm
         If result.ArmadoAvisos > 0 Then
             r.Add(($"Export OK, but {result.ArmadoAvisos} piece{If(result.ArmadoAvisos = 1, " is", "s are")} not assembled as the view shows:" &
                    vbCrLf & result.ArmadoDetails, MessageBoxIcon.Warning))
-            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Information)))
+            r.AddRange(caras.Select(Function(c) (c, MessageBoxIcon.Warning)))
             Return r
         End If
 
@@ -14728,7 +14951,8 @@ Public Class MainForm
             r.Add(($"Export OK. On {result.EscalaHorneada} piece{If(result.EscalaHorneada = 1, "", "s")} the NPC's body weight/neck/sculpt scaling was baked into the vertices at rest:" &
                    vbCrLf & result.EscalaHorneadaDetails, MessageBoxIcon.Information))
         End If
-        r.AddRange(caras.Select(Function(c) ("Export OK. " & c, MessageBoxIcon.Information)))
+        r.AddRange(caras.Select(Function(c) ("Export OK. " & c, MessageBoxIcon.Warning)))
+        If result.ConShaderDeHabilidad Then r.Add(("Export OK. The ability's effect is not in the file: a NIF cannot hold it.", MessageBoxIcon.Warning))
 
         ' Residuo del skin tone: el export salió bien igual (los shapes se escribieron), pero en esos el
         ' modelo NO va a matchear al preview, que es justo lo que la opción prometía. Silenciarlo sería

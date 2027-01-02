@@ -1495,6 +1495,7 @@ Partial Class MainForm
         StatusStrip1.Items.AddRange(New ToolStripItem() {ToolStripStatusLabel1, ToolStripProgressBar1})
         StatusStrip1.Location = New Point(0, 1019)
         StatusStrip1.Name = "StatusStrip1"
+        StatusStrip1.ShowItemToolTips = True
         StatusStrip1.Size = New Size(1904, 22)
         StatusStrip1.TabIndex = 1
         ' 

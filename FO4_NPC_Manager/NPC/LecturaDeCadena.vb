@@ -31,6 +31,9 @@ Public NotInheritable Class LecturaDeCadena
     ''' La legendaria de la propuesta (`LegendariaPara`) es el campo <c>Legendaria</c> de esta misma ancla: un solo dueño.</summary>
     Friend EleccionesPara As Func(Of UInteger, NpcStateResolver.LeveledLeafPin)
 
+    ''' <summary>The form is an ARMO, one being edited included (NpcStateResolver.PielOLaDeLaRaza). Nothing = by the load order.</summary>
+    Public EsPrenda As Func(Of UInteger, Boolean)
+
     ''' <summary>⛔ LA UNICA SEDE DE LOS DEFAULTS: el lector, la hoja y las elecciones con los que se camina la cadena de
     ''' <paramref name="raiz"/>. <c>Elecciones</c> Nothing = sin pantalla; <c>Legendaria</c> = la LTPT anclada (0 = sin legendaria, y
     ''' siempre 0 sin pantalla: la legendaria es una variante que solo se elige a mano, P-LTPT).</summary>

@@ -1578,12 +1578,12 @@ For Each d In hdptByFid.Values
                     Dim par = TryCast(exIni, EscrituraDelParBodyGen.ParDeBodyGenException)
                     If par IsNot Nothing AndAlso Not par.Consistente Then
                         ctx.AvisosDeGuardado.Add(
-                            $"BodyGen .ini de '{IO.Path.GetFileName(target.TargetPath)}': {par.Message} " &
+                            $"BodyGen .ini of '{IO.Path.GetFileName(target.TargetPath)}': {par.Message} " &
                             "The .esp WAS saved. ⛔ Save again with BodyGen enabled to leave the pair " &
                             "consistent before entering the game.")
                     ElseIf par IsNot Nothing Then
                         ctx.AvisosDeGuardado.Add(
-                            $"BodyGen .ini de '{IO.Path.GetFileName(target.TargetPath)}': {par.Message} " &
+                            $"BodyGen .ini of '{IO.Path.GetFileName(target.TargetPath)}': {par.Message} " &
                             "The .esp WAS saved; what did not get updated is BodyGen.")
                     Else
                         ctx.AvisosDeGuardado.Add(
@@ -1681,8 +1681,8 @@ For Each d In hdptByFid.Values
         ' contrato de SaveContext ya dice que los campos son obligatorios. Se rompe FUERTE y con nombre.
         If ctx.ApplyPresetOverlayToNpcData Is Nothing Then
             Throw New InvalidOperationException(
-                "SaveContext.ApplyPresetOverlayToNpcData es Nothing. Sin el overlay, la sombra de guardado " &
-                "seria el record crudo y toda edicion de LooksMenu se perderia sin aviso.")
+                "SaveContext.ApplyPresetOverlayToNpcData is Nothing. Without the overlay, the save shadow " &
+                "would be the raw record and every LooksMenu edit would be lost without a warning.")
         End If
         ' ⛔⛔ Los otros DOS, con la misma guarda dura y por la misma razon. Partir el applier en dos DUPLICA
         ' la superficie de olvido: antes habia un delegado para olvidar, ahora hay dos, y un arnes que wiree uno
@@ -1690,8 +1690,8 @@ For Each d In hdptByFid.Values
         ' raza, ACBS, altura, DNAM, keywords, facciones, inventario, ventajas, propiedades, APPR y OBTS.
         If ctx.MaterializarCategorias Is Nothing OrElse ctx.AplicarEscalares Is Nothing Then
             Throw New InvalidOperationException(
-                "SaveContext.MaterializarCategorias/AplicarEscalares es Nothing. Sin ellos el record se " &
-                "guarda SIN las categorias materializadas y SIN los escalares del editor, EN SILENCIO.")
+                "SaveContext.MaterializarCategorias/AplicarEscalares is Nothing. Without them the record is " &
+                "saved WITHOUT the materialized categories and WITHOUT the editor's scalars, SILENTLY.")
         End If
         ' ⛔⛔ EL ORDEN ES LA LEY: materializar -> overlay -> escalares.
         ' Antes el overlay iba PRIMERO, asi que la materializacion tenia que saltear lo que el overlay ya habia
@@ -1756,8 +1756,8 @@ For Each d In hdptByFid.Values
         ' a medio materializar. O sea, la forma exacta del defecto que esta tanda vino a cerrar.
         If falloOverride IsNot Nothing Then
             Throw New InvalidOperationException(
-                $"ComposeSaveShadow devolvio un motivo con strict:=True ({falloOverride}). Es una asercion: " &
-                "con strict el applier tiene que lanzar, no reportar.")
+                $"ComposeSaveShadow returned a reason with strict:=True ({falloOverride}). It is an assertion: " &
+                "with strict the applier must throw, not report.")
         End If
 
         ' Phase 1a'': attach (or strip) our Papyrus apply-script on the NPC_'s VMAD, so the engine applies on
@@ -2373,10 +2373,10 @@ For Each d In hdptByFid.Values
     Private Function ExigirSedeDeHeadParts(ctx As SaveContext) As ResolucionDeHeadParts
         If ctx Is Nothing OrElse ctx.HeadParts Is Nothing Then
             Throw New InvalidOperationException(
-                "SaveContext.HeadParts (ResolucionDeHeadParts) es obligatoria: la Fase 1c compone el PNAM " &
-                "y la composición DESCARTA lo que el resolvedor no resuelve, así que sin la sede un head " &
-                "part borrador desaparecería del record guardado sin un error. La arma MainForm " &
-                "(HeadPartsResolution) y la pasa NuevoContextoDeGuardado.")
+                "SaveContext.HeadParts (ResolucionDeHeadParts) is required: Phase 1c composes the PNAM " &
+                "and the composition DROPS what the resolver does not resolve, so without it a draft head " &
+                "part would vanish from the saved record without an error. MainForm builds it " &
+                "(HeadPartsResolution) and NuevoContextoDeGuardado passes it.")
         End If
         Return ctx.HeadParts
     End Function
@@ -2897,7 +2897,7 @@ For Each d In hdptByFid.Values
                 Dim rec = Canon.CanonRecords.LvlnNuevo(juegoLvln)
                 ' Misma ley que los borradores: la fábrica devuelve Nothing cuando el esquema no declara
                 ' el record, y la línea de abajo lo desreferencia. Hoy LVLN está en los dos esquemas.
-                Borradores.ExigirRecord(rec, "LVLN", $"el formato de {juegoLvln} no declara ese record")
+                Borradores.ExigirRecord(rec, "LVLN", $"the {juegoLvln} format does not declare that record")
                 rec.EditorID = edid
                 rec.ChanceNone = 0
                 rec.Flags = 0
@@ -3234,7 +3234,7 @@ For Each d In hdptByFid.Values
                 ' guard de arriba) y los mismos valores medidos de antes, escritos sobre el record.
                 Dim rec = DirectCast(Canon.CanonRecords.ClfmNuevo(Canon.WbGame.Skyrim), Canon.ClfmSSE)
                 ' `DirectCast(Nothing, ClfmSSE)` es Nothing, no tira: sin esto la línea de abajo NREa.
-                Borradores.ExigirRecord(rec, "CLFM", "el formato de Skyrim no declara ese record")
+                Borradores.ExigirRecord(rec, "CLFM", "the Skyrim format does not declare that record")
                 rec.EditorID = finalEdid
                 rec.Name = finalFull
                 rec.ColorRed = CByte((rgb >> 16) And &HFF)

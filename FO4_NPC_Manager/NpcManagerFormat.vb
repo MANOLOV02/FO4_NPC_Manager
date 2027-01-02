@@ -31,17 +31,6 @@ Friend NotInheritable Class NpcManagerFormat
         Return $"{rec.Header.Signature} {rec.Header.FormID:X8}"
     End Function
 
-    Public Shared Sub DeduplicateWarnings(warnings As List(Of String))
-        If warnings Is Nothing OrElse warnings.Count <= 1 Then Return
-        Dim unique = warnings.Distinct(StringComparer.OrdinalIgnoreCase).ToList()
-        warnings.Clear()
-        warnings.AddRange(unique)
-    End Sub
-
-    Public Shared Function BuildWarningSuffix(warnings As IList(Of String)) As String
-        If warnings Is Nothing OrElse warnings.Count = 0 Then Return ""
-        Return $" ({warnings(0)})"
-    End Function
 
 ''' <summary>Etiqueta del clip para el combo de la barra de animacion.
 ''' <para>⛔ El orden es: insignias → nombre → variante → roles → 1a persona. Las insignias y la variante
@@ -53,10 +42,7 @@ Friend NotInheritable Class NpcManagerFormat
 ''' el filtro. Leer un campo ya calculado es gratis.</para></summary>
     Public Shared Function AnimClipLabel(c As ResolvedAnimationClip) As String
         Dim nm = If(String.IsNullOrWhiteSpace(c.ClipName), System.IO.Path.GetFileNameWithoutExtension(c.AnimationFile), c.ClipName)
-        ' ⚠ = el crop declarado no se puede honrar y el clip se reproduce entero. Mismo lexico que el
-        ' picker (AnimationPicker_Form.Insignias). El guard de HkxFlagsKnown evita afirmar que esta bien
-        ' antes de que la pasada lazy haya leido el .hkx.
-        Dim ins = If(c.IsAdditive, "⊕ ", "") & If(c.HkxFlagsKnown AndAlso c.CropIgnorado, "⚠ ", "")
+        Dim ins = If(c.IsAdditive, "⊕ ", "")
         Dim roles = If(c.Roles.Count > 0, $"  [{String.Join(",", c.Roles)}]", "")
         Return $"{ins}{nm}{c.VarianteSufijo}{roles}"
     End Function
